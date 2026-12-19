@@ -284,7 +284,10 @@ Renderer<Backend>::Renderer(ExecutorRole role, PreparedSourceCache::UnpackFn unp
       unpack_(unpack ? unpack
                      : PreparedSourceCache::UnpackFn{[](std::span<const std::byte> encoded,
                                                         DecodeRes                  decode_res) {
-                         return LoadEncodedImage(encoded, decode_res);
+                         // The unpack of a batch render: the render releases each result at its
+                         // end, so no store finds this source again and the file needs no hash.
+                         return LoadEncodedImage(encoded, decode_res,
+                                                 NextUncachedSourceIdentity());
                        }}),
       // Without a function of the caller the cache uses its default loader, which takes the file
       // hash of the cache lookup.

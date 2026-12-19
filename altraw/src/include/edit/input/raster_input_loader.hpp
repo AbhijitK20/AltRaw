@@ -29,8 +29,8 @@ class RasterInputLoader {
  public:
   /**
    * @brief Decode @p encoded. JPEG uses TurboJPEG DCT scaling for HALF, QUARTER and EIGHTH;
-   * PNG, TIFF and OpenEXR decode at full size. @p encoded_hash is HashContentBytes of
-   * @p encoded when the caller has it; without a value the loader computes it.
+   * PNG, TIFF and OpenEXR decode at full size. @p encoded_hash is the source identity of the
+   * caller (see LoadEncodedImage); without a value the loader computes the hash.
    * @throws std::runtime_error on a corrupt or unsupported (CMYK) pixel stream.
    */
   [[nodiscard]] static auto LoadEncoded(std::span<const std::byte> encoded, DecodeRes decode_res,
@@ -49,9 +49,10 @@ class RasterInputLoader {
 /**
  * @brief Default unpack: classify @p encoded once and call exactly one loader. Raster content
  * goes to RasterInputLoader, everything else to RawInputLoader. A failure reports that loader's
- * error; there is no retry with the other loader. @p encoded_hash is HashContentBytes of
- * @p encoded when the caller has it (PreparedSourceCache computes it for its lookup); without a
- * value the loader computes it.
+ * error; there is no retry with the other loader. @p encoded_hash is the source identity of the
+ * caller: HashContentBytes of @p encoded when the caller has it (PreparedSourceCache computes it
+ * for its lookup), or NextUncachedSourceIdentity when the caller keeps no result of the source
+ * after its render. Without a value the loader computes the hash.
  */
 [[nodiscard]] auto LoadEncodedImage(std::span<const std::byte> encoded, DecodeRes decode_res,
                                     std::optional<std::uint64_t> encoded_hash = std::nullopt)

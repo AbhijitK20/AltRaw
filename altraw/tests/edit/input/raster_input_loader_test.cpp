@@ -341,6 +341,16 @@ TEST(RasterInputLoaderTest, LoadEncodedImageTakesTheFileHashOfTheCaller) {
   EXPECT_EQ(given.source_key.encoded_byte_count, bytes.size());
 }
 
+// The identity of a caller without a cache: two loads of one file are two sources.
+TEST(RasterInputLoaderTest, UncachedSourceIdentitiesDiffer) {
+  const auto bytes  = Fixture("srgb_icc_8bit.jpg");
+  const auto first  = LoadEncodedImage(bytes, DecodeRes::FULL, NextUncachedSourceIdentity());
+  const auto second = LoadEncodedImage(bytes, DecodeRes::FULL, NextUncachedSourceIdentity());
+  EXPECT_NE(first.source_key.encoded_content_hash, second.source_key.encoded_content_hash);
+  EXPECT_NE(first.content_key.content_hash, second.content_key.content_hash);
+  EXPECT_FALSE(first.source_key == second.source_key);
+}
+
 TEST(RasterInputLoaderTest, LoadEncodedImageRoutesRasterContentToTheRasterLoader) {
   const auto jpeg = LoadEncodedImage(Fixture("srgb_icc_8bit.jpg"), DecodeRes::FULL);
   EXPECT_EQ(jpeg.input_kind, RawInputKind::RasterRgb);

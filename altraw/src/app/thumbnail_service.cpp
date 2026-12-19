@@ -1130,7 +1130,8 @@ void ThumbnailService::State::DecodeTakenJob(const std::shared_ptr<State>& st, D
         // uses the scaled JPEG decode at reduced resolutions.
         source = std::make_shared<const PreparedRawInput>(
             LoadEncodedImage(std::as_bytes(std::span<const uint8_t>(encoded)),
-                             ResolutionToDecodeRes(request->resolution)));
+                             ResolutionToDecodeRes(request->resolution),
+                             NextUncachedSourceIdentity()));
         st->source_decodes_.fetch_add(1, std::memory_order_relaxed);
       }
       ScheduleRenditionRender(st, request, std::move(job.snapshot), std::move(job.disk_key),
