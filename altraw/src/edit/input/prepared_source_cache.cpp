@@ -11,10 +11,6 @@
 namespace altraw {
 namespace {
 
-auto DefaultUnpack(std::span<const std::byte> encoded, DecodeRes decode_res) -> PreparedRawInput {
-  return LoadEncodedImage(encoded, decode_res);
-}
-
 auto HostBytes(const PreparedRawInput& input) -> std::size_t { return input.pixels.ByteCount(); }
 
 }  // namespace
@@ -56,10 +52,9 @@ auto PreparedSourceCache::Lease::Shared() const -> std::shared_ptr<const Prepare
   return entry_->input;
 }
 
-PreparedSourceCache::PreparedSourceCache() : unpack_(DefaultUnpack) {}
+PreparedSourceCache::PreparedSourceCache() = default;
 
-PreparedSourceCache::PreparedSourceCache(UnpackFn unpack)
-    : unpack_(unpack ? std::move(unpack) : UnpackFn{DefaultUnpack}) {}
+PreparedSourceCache::PreparedSourceCache(UnpackFn unpack) : unpack_(std::move(unpack)) {}
 
 auto PreparedSourceCache::HashEncoded(std::span<const std::byte> encoded) -> std::uint64_t {
   if (encoded.data() == memo_ptr_ && encoded.size() == memo_size_) {
@@ -120,7 +115,9 @@ auto PreparedSourceCache::AcquireEncoded(std::span<const std::byte> encoded, Dec
 
   ++stats_.misses;
   ++stats_.libraw_open_unpack_count;
-  auto prepared                        = unpack_(encoded, decode_res);
+  // The default loader takes the hash of the lookup: the file is hashed once.
+  auto prepared = unpack_ ? unpack_(encoded, decode_res)
+                          : LoadEncodedImage(encoded, decode_res, lookup.encoded_content_hash);
   prepared.content_key.content_hash    = lookup.encoded_content_hash;
   prepared.source_key.encoded_content_hash = lookup.encoded_content_hash;
   prepared.source_key.encoded_byte_count   = lookup.encoded_byte_count;

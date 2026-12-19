@@ -326,6 +326,21 @@ TEST(RasterInputLoaderTest, CmykJpegPixelsAreRejected) {
   EXPECT_THROW((void)Load("cmyk_icc.jpg", RasterFileKind::Jpeg), std::runtime_error);
 }
 
+// A caller that has the hash of the file gives it to the loader; the loader computes it for a
+// caller without one.
+TEST(RasterInputLoaderTest, LoadEncodedImageTakesTheFileHashOfTheCaller) {
+  const auto bytes = Fixture("srgb_icc_8bit.jpg");
+  const auto own   = LoadEncodedImage(bytes, DecodeRes::FULL);
+  EXPECT_EQ(own.source_key.encoded_content_hash, HashContentBytes(bytes));
+  EXPECT_EQ(own.content_key.content_hash, HashContentBytes(bytes));
+
+  constexpr std::uint64_t kGiven = 0x1615'0000'0000'0001ull;
+  const auto              given  = LoadEncodedImage(bytes, DecodeRes::FULL, kGiven);
+  EXPECT_EQ(given.source_key.encoded_content_hash, kGiven);
+  EXPECT_EQ(given.content_key.content_hash, kGiven);
+  EXPECT_EQ(given.source_key.encoded_byte_count, bytes.size());
+}
+
 TEST(RasterInputLoaderTest, LoadEncodedImageRoutesRasterContentToTheRasterLoader) {
   const auto jpeg = LoadEncodedImage(Fixture("srgb_icc_8bit.jpg"), DecodeRes::FULL);
   EXPECT_EQ(jpeg.input_kind, RawInputKind::RasterRgb);
