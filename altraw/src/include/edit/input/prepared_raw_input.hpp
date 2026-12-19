@@ -4,6 +4,8 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -36,6 +38,27 @@ inline constexpr std::uint32_t kRawInputPreparationVersion = 7;
     hash *= 1099511628211ull;
   }
   return hash;
+}
+
+/**
+ * @brief A source identity for a caller that keeps no result of the source after its render (a
+ *        batch render, a thumbnail, a semantic input image). It takes the place of
+ *        HashContentBytes of the encoded file, which costs about 1 ms for each MiB.
+ *
+ * Each call gives another value, so two sources never have the same identity: a store that is
+ * keyed by the identity finds no result of another source. Not for PreparedSourceCache, which
+ * finds a source again by the hash of its bytes.
+ */
+[[nodiscard]] inline auto NextUncachedSourceIdentity() -> std::uint64_t {
+  // The start value differs between the copies of this function in two modules of a process.
+  static const std::uint64_t seed =
+      static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+  static std::atomic<std::uint64_t> counter{0};
+  std::uint64_t value = seed + counter.fetch_add(1, std::memory_order_relaxed);
+  // splitmix64 finalizer: near values of the counter give far identities.
+  value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ull;
+  value = (value ^ (value >> 27)) * 0x94d049bb133111ebull;
+  return value ^ (value >> 31);
 }
 
 /**

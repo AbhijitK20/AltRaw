@@ -705,8 +705,8 @@ auto RawInputLoader::FromDenoisedBayer(const PreparedRawInput& cfa, HostImagePla
   return result;
 }
 
-auto RawInputLoader::LoadEncoded(std::span<const std::byte> encoded, DecodeRes decode_res)
-    -> PreparedRawInput {
+auto RawInputLoader::LoadEncoded(std::span<const std::byte> encoded, DecodeRes decode_res,
+                                 std::optional<std::uint64_t> encoded_hash) -> PreparedRawInput {
   if (encoded.empty()) {
     throw std::runtime_error("RawInputLoader::LoadEncoded: empty buffer");
   }
@@ -758,7 +758,9 @@ auto RawInputLoader::LoadEncoded(std::span<const std::byte> encoded, DecodeRes d
     input.input_kind  = RawInputKind::DebayeredRgb;
     CollapseSensorToHost(input.sensor, input.host_extent);
     raw->recycle();
-    return FinishPrepared(std::move(input), decode_res, HashContentBytes(encoded), encoded.size());
+    return FinishPrepared(std::move(input), decode_res,
+                          encoded_hash ? *encoded_hash : HashContentBytes(encoded),
+                          encoded.size());
   }
 
   const auto& sizes = raw->imgdata.sizes;
@@ -772,7 +774,8 @@ auto RawInputLoader::LoadEncoded(std::span<const std::byte> encoded, DecodeRes d
   input.host_extent = input.pixels.extent;
   input.input_kind  = RawInputKind::BayerRaw;
   raw->recycle();
-  return FinishPrepared(std::move(input), decode_res, HashContentBytes(encoded), encoded.size());
+  return FinishPrepared(std::move(input), decode_res,
+                        encoded_hash ? *encoded_hash : HashContentBytes(encoded), encoded.size());
 }
 
 auto RawInputLoader::TryLoadEncoded(std::span<const std::byte> encoded, DecodeRes decode_res)

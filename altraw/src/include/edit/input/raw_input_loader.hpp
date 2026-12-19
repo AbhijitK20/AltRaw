@@ -28,11 +28,15 @@ class RawInputLoader {
    * Develop lens calibration can resolve a Lensfun profile. The lens name comes from
    * @ref LensIdentityResolver, the same reader that import uses. White-balance multipliers stay on
    * the unpack color fields, not the lens EXIF fields.
+   * @p encoded_hash is the source identity of the caller: HashContentBytes of @p encoded when the
+   * caller has it, or NextUncachedSourceIdentity when the caller keeps no result of the source.
+   * Without a value the loader computes the hash (about 1 ms for each MiB of the file).
    * @throws std::runtime_error on LibRaw failure or unsupported CFA.
    * @throws FileMetadataError when LibRaw has no lens name and the known container of
    *         @p encoded holds an invalid TIFF structure.
    */
-  [[nodiscard]] static auto LoadEncoded(std::span<const std::byte> encoded, DecodeRes decode_res)
+  [[nodiscard]] static auto LoadEncoded(std::span<const std::byte> encoded, DecodeRes decode_res,
+                                        std::optional<std::uint64_t> encoded_hash = std::nullopt)
       -> PreparedRawInput;
 
   /**

@@ -249,7 +249,8 @@ void SemanticInputImageService::ScheduleRender(
       return;
     }
     source = std::make_shared<const PreparedRawInput>(
-        LoadEncodedImage(std::as_bytes(std::span<const uint8_t>(encoded)), decode_res));
+        LoadEncodedImage(std::as_bytes(std::span<const uint8_t>(encoded)), decode_res,
+                         NextUncachedSourceIdentity()));
   }
 
   auto answer        = std::make_shared<RenderAnswer>();

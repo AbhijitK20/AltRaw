@@ -370,7 +370,9 @@ auto ToPrepared(HostImagePlane plane, Extent2D full_extent, std::uint8_t passes,
 }  // namespace
 
 auto RasterInputLoader::LoadEncoded(std::span<const std::byte> encoded, DecodeRes decode_res,
-                                    RasterFileKind kind) -> PreparedRawInput {
+                                    RasterFileKind               kind,
+                                    std::optional<std::uint64_t> encoded_hash)
+    -> PreparedRawInput {
   DecodedPlane decoded;
   try {
     decoded = kind == RasterFileKind::Jpeg ? DecodeJpeg(encoded, decode_res)
@@ -402,7 +404,8 @@ auto RasterInputLoader::LoadEncoded(std::span<const std::byte> encoded, DecodeRe
     MirrorHorizontally(decoded.plane);
   }
   auto input = ToPrepared(std::move(decoded.plane), decoded.full_extent, decoded.downsample_passes,
-                          flip, HashContentBytes(encoded), encoded.size());
+                          flip, encoded_hash ? *encoded_hash : HashContentBytes(encoded),
+                          encoded.size());
   input.raster_lut_icc_converted = lut_converted;
   input.raster_icc_sha256        = std::move(icc_sha256);
   return input;
@@ -420,12 +423,12 @@ auto RasterInputLoader::FromHostPlane(HostImagePlane plane, int orientation_flip
   return ToPrepared(std::move(plane), full, 0, orientation_flip, hash, bytes);
 }
 
-auto LoadEncodedImage(std::span<const std::byte> encoded, DecodeRes decode_res)
-    -> PreparedRawInput {
+auto LoadEncodedImage(std::span<const std::byte> encoded, DecodeRes decode_res,
+                      std::optional<std::uint64_t> encoded_hash) -> PreparedRawInput {
   if (const auto kind = RasterFileKindFor(ClassifyImageContent(encoded))) {
-    return RasterInputLoader::LoadEncoded(encoded, decode_res, *kind);
+    return RasterInputLoader::LoadEncoded(encoded, decode_res, *kind, encoded_hash);
   }
-  return RawInputLoader::LoadEncoded(encoded, decode_res);
+  return RawInputLoader::LoadEncoded(encoded, decode_res, encoded_hash);
 }
 
 }  // namespace altraw

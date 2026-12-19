@@ -32,7 +32,8 @@ class PreparedSourceCache {
   /**
    * @brief CPU unpack replacement used on a cache miss.
    *
-   * Production uses LibRaw open/unpack. Tests may inject a counting function.
+   * Production uses no function: the cache calls LoadEncodedImage with the hash of its lookup.
+   * Tests may inject a counting function.
    * The cache overwrites encoded-hash identity on the returned input.
    */
   using UnpackFn = std::function<PreparedRawInput(std::span<const std::byte>, DecodeRes)>;

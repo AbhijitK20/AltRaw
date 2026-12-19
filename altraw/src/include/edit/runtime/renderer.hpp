@@ -281,12 +281,17 @@ Renderer<Backend>::Renderer(ExecutorRole role, PreparedSourceCache::UnpackFn unp
                             std::shared_ptr<DenoiseModelSession>       ai_denoise)
     : role_(role),
       device_(),
-      unpack_(unpack ? std::move(unpack)
+      unpack_(unpack ? unpack
                      : PreparedSourceCache::UnpackFn{[](std::span<const std::byte> encoded,
                                                         DecodeRes                  decode_res) {
-                         return LoadEncodedImage(encoded, decode_res);
+                         // The unpack of a batch render: the render releases each result at its
+                         // end, so no store finds this source again and the file needs no hash.
+                         return LoadEncodedImage(encoded, decode_res,
+                                                 NextUncachedSourceIdentity());
                        }}),
-      source_cache_(unpack_),
+      // Without a function of the caller the cache uses its default loader, which takes the file
+      // hash of the cache lookup.
+      source_cache_(std::move(unpack)),
       plan_cache_(Backend::kCapabilityVersion),
       lut_resources_(lut_resources ? std::move(lut_resources) : DefaultLutResourceResolver()),
       mask_assets_(mask_assets ? std::move(mask_assets) : DefaultMaskAssetReader()),
