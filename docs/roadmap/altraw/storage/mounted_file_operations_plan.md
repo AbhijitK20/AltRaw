@@ -2,7 +2,7 @@
 
 Date: 2026-12-19
 
-Status: **planned**. No phase has implementation evidence.
+Status: **in work**. FO1 has its completion record (2026-12-19). FO2 to FO5 are planned.
 
 Parent: [Roadmap](../../README.md).
 
@@ -340,8 +340,8 @@ Result messages, in the snackbar of the Library:
 | Automation | `library_commands.cpp` (`library.delete`), `mount_commands.cpp` | `library.delete` answers `skipped_ids` for mounted photos. | `mounted_files`; `library.mount.move`. |
 | Tests | `MountServiceTest`, `AlbumBrowseServiceMountTest`, `AlbumBackendImageDeleteTest`, `FolderControllerMountTest`, `AutomationLibraryCommandsTest`, `SourceFileUtilsTest` | `AlbumBackendImageDeleteTest` has no mounted case. No test checks `skipped_ids` for a mounted photo. | New tests in each phase. |
 
-Not verified in the audit: whether `QFile::moveToTrash` needs a COM apartment on the calling
-thread on Windows. FO1 measures it on a worker thread.
+The audit did not verify whether `QFile::moveToTrash` needs a COM apartment on the calling
+thread on Windows. FO1 measured it: the caller initializes nothing (section 4.3).
 
 ### 4.2 Measured file system behavior on macOS
 
@@ -363,15 +363,38 @@ in the repository.
 
 A file that returns from the trash to its path has its inode, byte size, and modification time.
 
-### 4.3 Platform commands, from the Qt 6.9 source and the platform documents
+### 4.3 Measured platform commands on Windows and Linux
 
-Not measured on Windows and Linux. FO1 measures them.
+Source: FO1, 2026-12-19, with Qt 6.9.3. Windows: Windows Server 2022 (10.0.20348), MSVC 2022, on
+the system drive and on virtual disks. Linux: Ubuntu 24.04.5, kernel 7.0.0, on loop volumes. The
+probe and its workflow are not in the repository. The FO1 completion record has the run.
 
-| Platform | Trash (`QFile::moveToTrash`) | Exclusive move |
+Exclusive move:
+
+| Operation | Windows, `MoveFileExW` with no flag (NTFS, FAT32, exFAT, SMB share) | Linux, `renameat2` with `RENAME_NOREPLACE` |
 | --- | --- | --- |
-| Windows | `IFileOperation` with `FOFX_RECYCLEONDELETE`. The progress sink of Qt refuses an item that the shell would delete permanently. | `MoveFileExW` with no flag: fails for an existing name (`ERROR_ALREADY_EXISTS`) and for another volume (`ERROR_NOT_SAME_DEVICE`). An open handle without `FILE_SHARE_DELETE` gives `ERROR_SHARING_VIOLATION`. |
-| macOS | `NSFileManager trashItemAtURL` | `renamex_np` with `RENAME_EXCL` |
-| Linux | The XDG trash: the home trash, then `.Trash/<uid>` or `.Trash-<uid>` at the top directory of the volume. No copy to another file system; the call fails. | `renameat2` with `RENAME_NOREPLACE`; `EINVAL` on a file system without it |
+| To an existing name | `ERROR_ALREADY_EXISTS` (183), both files stay | `EEXIST` on ext4, tmpfs, vfat, exfat, and ntfs-3g |
+| To a name that differs in case only | `ERROR_ALREADY_EXISTS` (183) | `EEXIST` on vfat and exfat. ext4 and tmpfs compare names with case: it is another name, and the file moves |
+| To a free name | Moves | Moves on ext4, tmpfs, vfat, and exfat. `EINVAL` on ntfs-3g (FUSE): the read and `rename()` steps of FP6 run, and the file moves |
+| To another volume | `ERROR_NOT_SAME_DEVICE` (17), the file stays | `EXDEV` |
+| The file has an open handle without `FILE_SHARE_DELETE` (also a `std::ifstream`) | `ERROR_SHARING_VIOLATION` (32) | not applicable |
+| The file has an open handle with `FILE_SHARE_DELETE`, or a mapped view whose handle has it | Moves | not applicable |
+| `rename()` to an existing name | not used | Replaces the file, no error, on each file system |
+
+The kernel drivers of FAT32 and exFAT on Linux have `RENAME_NOREPLACE`. The plan expected
+`EINVAL` there; only the FUSE driver of NTFS gave it.
+
+Trash (`QFile::moveToTrash`):
+
+| Case | Windows (`IFileOperation` with the recycle flag) | Linux (XDG trash) |
+| --- | --- | --- |
+| Volume with a trash | NTFS, FAT32, and exFAT fixed disks: the item moves to `$Recycle.Bin` of the volume as `$R<id>` with a record `$I<id>`. 7 ms to 19 ms for one file | The home volume: `~/.local/share/Trash/files`, with a record in `info`. Another volume (ext4, vfat, exfat, ntfs-3g, tmpfs): `.Trash-<uid>/files` at its top directory. Under 2 ms |
+| Volume with no trash | A network share by its UNC path, the same share as a mapped drive, a `subst` drive, and a removable FAT32 volume (ImDisk, drive type 2): the call reports a failure with the text `Unspecified error`, and the file stays. No case deleted a file | No case found. Qt creates `.Trash-<uid>` when the user can write the top directory |
+| The file has an open handle without `FILE_SHARE_DELETE` | Failure `0x80270027`, the file stays | not applicable |
+| The file has a mapped view, each handle with `FILE_SHARE_DELETE` | Failure `0x80270028`, the file stays. The exclusive move of that file succeeds | not applicable |
+| Calling thread | A `std::thread` with no COM call of the caller: success. The same result on a thread that the caller made a single-threaded or a multithreaded apartment. The command initializes nothing | A `std::thread`: success |
+
+No call needed a `QCoreApplication`.
 
 `QFile::rename` is not used: on Unix its last step is a plain `rename()`.
 
@@ -520,7 +543,7 @@ The boolean of a command is for the log only. The service decides from the read 
 
 | Phase | Result | Main modules | Dependency | Expected diff | Status |
 | --- | --- | --- | --- | ---: | --- |
-| FO1 | File commands on three platforms; share mode of the file mapping | `utils/file`, `image/metadata` | none | 500 to 800 | planned |
+| FO1 | File commands on three platforms; share mode of the file mapping | `utils/file`, `image/metadata` | none | 500 to 800 | implemented, 2026-12-19 |
 | FO2 | `MountService::DeleteFiles` and `MoveFiles` | `app` | FO1 | 900 to 1400 | planned |
 | FO3 | Delete from Disk in the Library and in automation | album backend, QML, automation, documents | FO2 | 900 to 1500 | planned |
 | FO4 | Photo drag in the Library; a drop on an ordinary collection links the photos | QML, album backend | none | 700 to 1200 | planned |
@@ -633,10 +656,12 @@ On macOS and Linux, build the test target of the debug preset and run the same `
 
 **Exit criteria**
 
-- [ ] `SourceFileCommandsTest` is discovered and passes on Windows, macOS, and Linux.
-- [ ] The completion record has the measured Windows and Linux rows of section 4.3.
-- [ ] The completion record states the COM result of step 6.
-- [ ] No first-party code outside the commands moves or deletes a user file.
+- [ ] `SourceFileCommandsTest` is discovered and passes on Windows, macOS, and Linux. Open: CTest
+      discovered and passed it on macOS. On Windows and Linux the test passed in a separate build
+      of the same sources; the project build of those platforms did not run.
+- [x] The completion record has the measured Windows and Linux rows of section 4.3.
+- [x] The completion record states the COM result of step 6.
+- [x] No first-party code outside the commands moves or deletes a user file.
 
 **Expected diff**
 
@@ -644,7 +669,134 @@ On macOS and Linux, build the test target of the debug preset and run the same `
 
 **Completion record**
 
-Not filled.
+##### Phase FO1 completion record (2026-12-19)
+
+**Status:** partial. The commands, the share mode, and the test are implemented and measured on
+the three platforms. The project build of Windows and of Linux did not run, and two manual checks
+need hardware (see Residual gaps).
+
+```text
+Phase / date / status: FO1 / 2026-12-19 / partial
+Source revision and branch: feat/source-file-commands, on docs/mounted-file-operations-plan
+Actual changed modules: utils/file (SourceFileCommands), image/metadata (ReadOnlyFileMapping),
+  tests/utils (SourceFileCommandsTest)
+Explicitly unimplemented items: none
+Evidence path: GitHub Actions runs 50569740324 and 50570232331 of the branch
+  probe/source-file-commands-platforms (Windows and Linux); the macOS output is in this record
+```
+
+**Implemented behavior**
+
+- `MoveSourceFileExclusive`, `MoveSourceFileToTrash`, and `DeleteSourceFilePermanently` in the
+  library `SourceFileCommands`. Each command refuses an entry that is not a regular file
+  (`std::filesystem::symlink_status`), so a directory, a symbolic link, and an NTFS junction stay.
+- `ReadOnlyFileMapping` opens its file with `FILE_SHARE_READ | FILE_SHARE_DELETE` on Windows.
+
+**Changes to the plan, with the reason**
+
+- `MoveSourceFileToTrash` has a second parameter, `trash_location`, that receives the path of the
+  item in the trash. The test needs it to remove its item, and FO2 can write it to the log. Each
+  platform gave the location.
+- The Windows move uses the path as it is, with no `\\?\` prefix. Step 2 named a prefix that
+  `source_file_fingerprint.cpp` does not have; the command follows that file.
+- The trash command uses a `QFile` object, not the static function: the object gives the error
+  text for the log (step 5) and the location.
+- COM (step 6): the command initializes nothing. See the measurement below.
+- Tests added to the list of the plan: `MoveOfASymbolicLinkIsRefused`,
+  `MoveToAMissingDirectoryFailsAndKeepsTheFile`,
+  `PermanentDeleteOfASymbolicLinkKeepsTheLinkAndItsTarget`, `TrashOfADirectoryIsRefused`, and
+  `EachCommandFailsForAMissingFile`.
+- The test reads `ALTRAW_SOURCE_FILE_COMMANDS_TEST_ROOT`. When it is set, the files of the test
+  are in that directory. This runs the suite on a volume of each file system.
+
+**Primary success call chain**
+
+```text
+MoveSourceFileExclusive(a/x.NEF, b/x.NEF)
+  -> symlink_status(a/x.NEF) is a regular file
+  -> MoveFileExW(flag 0) / renamex_np(RENAME_EXCL) / renameat2(RENAME_NOREPLACE)
+  -> kMoved; b/x.NEF has the byte size and the modification time, a/x.NEF has no entry
+```
+
+**Primary failure and restore call chain**
+
+```text
+MoveSourceFileExclusive(a/x.NEF, b/x.NEF), b/x.NEF exists
+  -> ERROR_ALREADY_EXISTS / EEXIST -> kNameTaken; both files have their content
+
+MoveSourceFileExclusive on a volume with no exclusive rename (exFAT on macOS, ntfs-3g on Linux)
+  -> ENOTSUP / EINVAL -> lstat(b/x.NEF): an entry -> kNameTaken
+                                          no entry -> rename() -> kMoved
+
+MoveSourceFileToTrash(x.NEF) on a volume with no trash (Windows: share, subst, removable)
+  -> QFile::moveToTrash reports a failure -> false, the error text is in the log, x.NEF stays
+```
+
+**What was proven (executed tests)**
+
+| Platform and volume | Build | Result |
+| --- | --- | --- |
+| macOS 27.0.1, APFS boot volume | `macos_debug`, CTest | 12 discovered, 12 passed |
+| macOS, disk images: APFS, HFS+, exFAT, FAT32 | the same binary | 12 passed on each |
+| macOS, disk image: case-sensitive APFS | the same binary | 11 passed, 1 skipped (case test) |
+| Windows Server 2022: temporary directory, NTFS system drive, NTFS virtual disk | separate build, MSVC 2022, Qt 6.9.3 | 13 passed on each |
+| Windows: FAT32 and exFAT virtual disks | the same binary | 11 passed, 2 skipped (no symbolic link on the volume) |
+| Windows: SMB share by UNC path, the share as a mapped drive, `subst` drive | the same binary | 12 passed, 1 failed: `TrashRemovesTheFileFromItsPath`, the volume has no trash |
+| Windows: removable FAT32 volume (ImDisk) | the same binary | 10 passed, 2 skipped, 1 failed: the same trash test |
+| Ubuntu 24.04: temporary directory, ext4 home, ext4 and ntfs-3g loop volumes | separate build, GCC, Qt 6.9.3 | 11 passed, 1 skipped (case test) |
+| Ubuntu: vfat and exfat loop volumes | the same binary | 10 passed, 2 skipped (no symbolic link on the volume) |
+
+The failed trash test on a volume with no trash is the expected measurement: the command reports
+the failure, and the file stays. It is not a defect of the command.
+
+The Windows suite has 13 tests: the 12 tests and `MappedFileCanBeMovedOnWindows`.
+
+Commands on macOS:
+
+```text
+cmake --preset macos_debug -DALCEDO_BUILD_TESTS=ON                                   exit 0
+cmake --build build/macos-debug --target SourceFileCommandsTest -j 4                 exit 0
+ctest --test-dir build/macos-debug -R 'SourceFileCommandsTest' --output-on-failure   exit 0
+ALTRAW_SOURCE_FILE_COMMANDS_TEST_ROOT=/Volumes/<image>/altraw_test SourceFileCommandsTest
+```
+
+The separate build of Windows and Linux compiled `source_file_commands.cpp`, `source_file.cpp`,
+`log.cpp`, and the test file with Qt 6.9.3 and GoogleTest, with no other part of the project.
+
+**Manual verification and measurements**
+
+- Section 4.3 has the measured Windows and Linux rows. The table of the plan had one error: the
+  kernel drivers of FAT32 and exFAT on Linux have `RENAME_NOREPLACE`.
+- Exclusive move on exFAT on macOS: `renamex_np` gave `ENOTSUP` (45) for a free name and `EEXIST`
+  for a taken name; the command moved the file and refused the taken name.
+- Exclusive move on FAT32 and exFAT on Windows and Linux: section 4.3.
+- COM on Windows: the trash command succeeded on a `std::thread` with no COM call of the caller,
+  two times in sequence, and on threads that the caller made a single-threaded and a
+  multithreaded apartment. `CoGetApartmentType` gave the implicit multithreaded apartment on
+  each thread before the first call.
+- Trash on a network share on Windows: failure, the file stays. The share was an SMB share of
+  the same computer.
+- Trash on a removable drive on Windows: failure, the file stays. The drive was an ImDisk volume
+  that reports the removable drive type. The stop condition of section 12 (a permanent delete
+  with no report) did not occur.
+- A file with a mapped view moves on Windows, and the trash refuses it (`0x80270028`), also with
+  `FILE_SHARE_DELETE` on each handle. The share mode of FP12 removes the block for the move. For
+  the trash, a photo that a metadata read has mapped at that time stays, which is the case of the
+  risk row "A handle of AltRaw without delete sharing" in section 12.
+
+**Checklist / exit condition:** three of four boxes. The first box is open for the project build
+of Windows and of Linux.
+
+**LOC note:** 666 added lines in 6 files. The largest file is the test, 353 lines.
+
+**Residual gaps**
+
+- The project build of Windows (`win_debug`) and of Linux did not run: the Windows computer was
+  in use, and CI builds macOS only. The CMake target `SourceFileCommands`, the test registration,
+  and the callers of `ReadOnlyFileMapping` have a build on macOS only.
+- The trash on a physical removable drive (a USB drive or a card reader) on Windows is not
+  measured. The emulated volume refused the trash.
+- The trash on a share of another computer (a NAS) on Windows is not measured.
 
 ### FO2. Delete and move in the mount service
 
