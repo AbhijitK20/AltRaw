@@ -346,6 +346,13 @@ Item {
             // The inspection of the focused photo shows its path.
             root.refreshFocusedImageInspection()
         }
+        // The move of a mounted folder by a row drag of the Collections panel.
+        function onMountedFolderMoveFinished(message) {
+            if (message) {
+                host.showSnackbar(message)
+            }
+            root.refreshFocusedImageInspection()
+        }
     }
 
     // The photo list of the Editor (LibraryModule.editorPhotos, #1546): the rows of the

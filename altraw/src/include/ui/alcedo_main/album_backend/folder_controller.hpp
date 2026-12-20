@@ -13,6 +13,7 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -25,6 +26,7 @@
 #include "ui/alcedo_main/album_backend/album_types.hpp"
 #include "ui/alcedo_main/album_backend/error_record_service.hpp"
 #include "ui/alcedo_main/album_backend/mount_scan_coordinator.hpp"
+#include "ui/alcedo_main/album_backend/mounted_folder_move.hpp"
 #include "ui/alcedo_main/album_backend/mounted_photo_move.hpp"
 #include "ui/alcedo_main/i18n.hpp"
 
@@ -44,6 +46,10 @@ using MountCommandDone = std::function<void(std::exception_ptr error)>;
 /// Called on the UI thread when a move of mounted photos ended, after the Library refresh.
 using MountedPhotoMoveDone =
     std::function<void(std::exception_ptr error, const MountedPhotoMove& move)>;
+/// Called on the UI thread when a move of a mounted folder ended: after the lock read when a task
+/// locks a photo of the folder, else after the worker and the Library refresh.
+using MountedFolderMoveDone =
+    std::function<void(std::exception_ptr error, const MountedFolderMove& move)>;
 
 /// The text of a mount command error for the status line and the automation answer.
 auto                   MountCommandErrorText(std::exception_ptr error) -> QString;
@@ -125,6 +131,8 @@ class FolderController final : public QObject {
   /// The policy of the move of mounted photos: its agent control refuses MoveMountedPhotos, and
   /// its delete lock of a photo keeps that photo out of StartMoveMountedPhotos. Null refuses
   /// nothing.
+  /// The move of a mounted folder reads the same two answers: MoveMountedFolder and the lock of
+  /// each photo below the folder (StartMoveMountedFolder).
   void SetInteractionPolicy(InteractionPolicyController* interaction_policy) {
     interaction_policy_ = interaction_policy;
   }
@@ -266,6 +274,13 @@ class FolderController final : public QObject {
   /// agent has control, the row is not mounted, no photo, or MountCommandRefusal. Else it
   /// returns an empty text, and MountedPhotoMoveFinished reports the end.
   Q_INVOKABLE QString MoveMountedPhotos(const QVariantList& targets, uint folderUiId);
+  /// Move the mounted row @p folderUiId, with its disk directory, below the row
+  /// @p newParentFolderUiId of the same mount: the drop of a row drag of the Collections panel
+  /// (Mounted File Operations Plan, section 2.3a). Returns the refusal text, also reported
+  /// through the status sink, when the move does not start: an agent has control, a row is not
+  /// a folder row or the moved row is not mounted, or a refusal of StartMoveMountedFolder. Else
+  /// it returns an empty text, and MountedFolderMoveFinished reports the end.
+  Q_INVOKABLE QString MoveMountedFolder(uint folderUiId, uint newParentFolderUiId);
   /// The directory where the file dialog of Locate opens for @p elementId: the last directory
   /// of the photo when it exists, else the root directory of its mount.
   Q_INVOKABLE QUrl MissingPhotoLocateFolder(uint elementId) const;
@@ -310,6 +325,30 @@ class FolderController final : public QObject {
    */
   auto StartMoveMountedPhotos(mount_id_t mount_id, std::vector<sl_element_id_t> element_ids,
                               sl_element_id_t destination_folder_id, MountedPhotoMoveDone done)
+      -> QString;
+  /**
+   * @brief Move the mounted folder @p folder_id of the mount @p mount_id, with its disk
+   *        directory, below the folder @p destination_folder_id of the same mount (Mounted File
+   *        Operations Plan, section 5.5).
+   *
+   * Refused with a text, besides MountCommandRefusal, when the last count read found the mount
+   * offline or @p folder_id as its root folder. Else three steps:
+   * 1. Worker: MountService::ReadFileIdsBelowFolder. An error ends the request with it.
+   * 2. UI thread: the lock of each photo (InteractionCapability::DeleteImages, the capability
+   *    of the delete). One locked photo ends the request with MountedFolderMove::photo_locked;
+   *    no command runs and nothing changes.
+   * 3. Worker: MountService::MoveFolder. Then on the UI thread, when the folder moved: the
+   *    folder tree is read again with the shown folder kept (its element did not change), which
+   *    reads the counts; the Library content is read again; the project is saved. After this
+   *    step, also after a failure, a scan of the mount is requested
+   *    (MountScanTrigger::kDirectoryChange).
+   *
+   * @p done runs last, on the UI thread. With an error the result is the default one. No lock
+   * holds between step 2 and step 3: a task that takes a photo of the folder in that time meets
+   * the moved path, as for a move of photos.
+   */
+  auto StartMoveMountedFolder(mount_id_t mount_id, sl_element_id_t folder_id,
+                              sl_element_id_t destination_folder_id, MountedFolderMoveDone done)
       -> QString;
   /// The mounts of the open project as the last count read found them.
   [[nodiscard]] auto MountSummaries() const -> const std::vector<MountSummary>& {
@@ -369,6 +408,13 @@ class FolderController final : public QObject {
   // QML Connections maps a handler onFoo to the signal foo, so a signal that starts with an
   // uppercase letter needs a lowercase twin for QML.
   void mountedPhotoMoveFinished(const QString& message);
+  /// A move that MoveMountedFolder started ended. @p message is the result message of plan
+  /// section 2.3a or the text of the error. @p moved is true when the folder moved; then
+  /// @p folderElementId is below @p destinationElementId in the tree that is read next.
+  void MountedFolderMoveFinished(const QString& message, bool moved, uint folderElementId,
+                                 uint destinationElementId);
+  void mountedFolderMoveFinished(const QString& message, bool moved, uint folderElementId,
+                                 uint destinationElementId);
 
  private:
   struct FolderNodeState {
@@ -417,6 +463,20 @@ class FolderController final : public QObject {
   /// Clears the Inspector filters and reloads the Library after a tree read moved the selection
   /// to another folder.
   void               ReloadScopeOfMovedSelection();
+  /// Reads the tree again after the folder at the library path @p old_path got the path
+  /// @p new_path. The current folder stays the current folder when it is that folder or a
+  /// folder below it.
+  void               ReloadTreeOfMovedFolder(const std::filesystem::path& old_path,
+                                             const std::filesystem::path& new_path);
+  /// The library path of the loaded row of the folder element @p element_id; nothing when no
+  /// loaded row shows it.
+  [[nodiscard]] auto FolderPathOfElement(sl_element_id_t element_id) const
+      -> std::optional<std::filesystem::path>;
+  /// Step 3 of StartMoveMountedFolder.
+  void               RunMountedFolderMove(std::shared_ptr<MountService> mounts, mount_id_t mount_id,
+                                          sl_element_id_t       folder_id,
+                                          sl_element_id_t       destination_folder_id,
+                                          MountedFolderMoveDone done);
   void               EnsureRootNode();
   void               ResetTreeState();
   /// Marks the folders on @p folderPath expanded.

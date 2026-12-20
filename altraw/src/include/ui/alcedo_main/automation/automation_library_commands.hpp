@@ -37,7 +37,8 @@ namespace altraw::automation {
 /// Registers `library.mount`, `library.mounts`, `library.sync`, `library.unmount` (Mounted Folder
 /// Plan, MF8), `library.mount.locate`, `library.mount.locate_photo`,
 /// `library.mount.remove_missing`, `library.mounts.wait_idle`, and `library.volumes.arrived`
-/// (#1189), and `library.mount.move` (Mounted File Operations Plan, FO5). They call the FolderController mount commands that the Collections panel and the image
+/// (#1189), and `library.mount.move` and `library.mount.move_folder` (Mounted File Operations
+/// Plan). They call the FolderController mount commands that the Collections panel and the image
 /// menu call, MountService::ListMounts for `library.mounts`, and MountScanCoordinator for the scan
 /// states and the idle wait. RegisterAutomationLibraryCommands calls it. @p host must outlive every
 /// dispatch.

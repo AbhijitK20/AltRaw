@@ -3,8 +3,8 @@
 
 // library.mount, library.mounts, library.sync, and library.unmount (Mounted Folder Plan, MF8);
 // library.mount.locate, library.mount.locate_photo, library.mount.remove_missing,
-// library.mounts.wait_idle, and library.volumes.arrived (#1189); library.mount.move (Mounted File
-// Operations Plan, FO5). They call the FolderController
+// library.mounts.wait_idle, and library.volumes.arrived (#1189); library.mount.move and
+// library.mount.move_folder (Mounted File Operations Plan). They call the FolderController
 // mount commands that the Collections panel and the image menu call, which run MountService on
 // the scan worker of MountScanCoordinator.
 
@@ -803,6 +803,112 @@ auto RegisterAutomationMountCommands(AutomationCommandRegistry& registry,
     }
   };
   RegisterOrFail(registry, std::move(move), &ok, error);
+
+  AutomationCommandSpec move_folder;
+  move_folder.method      = QStringLiteral("library.mount.move_folder");
+  move_folder.description = QStringLiteral(
+      "Moves the mounted collection 'folder_id', with its disk directory and each entry in it, "
+      "below the collection 'parent_folder_id' of the same mounted folder: its root collection "
+      "or a collection below it, from library.folders. This command moves a directory of the "
+      "user on the disk. The directory keeps its name. A move never merges two directories and "
+      "never replaces an entry. The collection, its child collections, and its photos keep "
+      "their ids, edit histories, marks, and collection links. Returns 'moved', 'folder_id', "
+      "'photo_count' (the photos whose path changed; 0 when 'moved' is false), 'message', and, "
+      "when 'moved' is false, 'reason': 'name_taken' (the destination has a directory or a "
+      "collection with the name), 'folder_changed' (the path of the collection has no directory "
+      "now, or a link; no command ran), 'folder_stays' (the move failed: an application has a "
+      "file of the directory open, or the directory is read-only), 'other_volume', "
+      "'photo_locked' (a task uses a photo of the collection; no command ran), "
+      "'already_in_folder', or 'into_own_subtree'. A scan of the mounted folder starts after "
+      "the move. A refusal answers -32002 (rejected) with data.error 'unknown_folder', "
+      "'folder_not_mounted', 'folder_not_in_mount' (the root collection of a mounted folder as "
+      "'folder_id', or a parent of another mounted folder or of none), or "
+      "'directory_unreachable'. library.folder.move does not move a mounted collection.");
+  move_folder.changes_state = true;
+  move_folder.params_schema = AutomationClosedParamsSchema(
+      QJsonObject{
+          {"folder_id",
+           AutomationElementIdSchema(1, QStringLiteral("A folder id from library.folders."))},
+          {"parent_folder_id",
+           AutomationElementIdSchema(1, QStringLiteral("The new parent folder."))}},
+      QJsonArray{"folder_id", "parent_folder_id"});
+  move_folder.result_schema = AutomationObjectSchema(
+      QJsonObject{{"moved", QJsonObject{{"type", "boolean"}}},
+                  {"reason", QJsonObject{{"type", "string"}}},
+                  {"folder_id", QJsonObject{{"type", "integer"}}},
+                  {"photo_count", QJsonObject{{"type", "integer"}}},
+                  {"message", QJsonObject{{"type", "string"}}}},
+      QJsonArray{"moved", "folder_id", "photo_count", "message"});
+  move_folder.handler = [host](const QJsonObject& params, AutomationReply reply) {
+    const auto project = AutomationEnteredProject(host, reply);
+    if (!project) {
+      return;
+    }
+    if (!AutomationFolderOfParam(*project, params, QStringLiteral("folder_id"), reply)
+             .has_value() ||
+        !AutomationFolderOfParam(*project, params, QStringLiteral("parent_folder_id"), reply)
+             .has_value()) {
+      return;
+    }
+    const auto                folder_id = *AutomationElementIdOf(params.value("folder_id"));
+    const auto                parent_id = *AutomationElementIdOf(params.value("parent_folder_id"));
+    // The mount of the request is the mount of the folder.
+    std::optional<mount_id_t> mount_id;
+    std::optional<mount_id_t> parent_mount_id;
+    QString                   name;
+    try {
+      for (const auto& view : project->GetAlbumBrowseService()->ListFolderTree()) {
+        if (view.folder_id_ == folder_id) {
+          mount_id = view.mount_id_;
+          name     = ui::album_util::WStringToQString(view.folder_name_);
+        }
+        if (view.folder_id_ == parent_id) {
+          parent_mount_id = view.mount_id_;
+        }
+      }
+    } catch (const std::exception& e) {
+      SendAutomationOwnerError(reply, AutomationErrorCode::Failed, QString::fromUtf8(e.what()));
+      return;
+    }
+    if (!mount_id.has_value()) {
+      const QString message = QStringLiteral("The folder is not a mounted folder.");
+      reply.SendError(AutomationErrorCode::Rejected, message,
+                      QJsonObject{{"reason", message}, {"error", "folder_not_mounted"}});
+      return;
+    }
+    if (parent_mount_id != mount_id || MountFolderId(*project, *mount_id) == folder_id) {
+      const QString message = ui::MountCommandErrorText(std::make_exception_ptr(
+          MountOperationError(MountError::kFolderNotInMount, "The folder is not in the mount.")));
+      reply.SendError(AutomationErrorCode::Rejected, message,
+                      QJsonObject{{"reason", message},
+                                  {"error", MountErrorName(MountError::kFolderNotInMount)}});
+      return;
+    }
+    QPointer<AutomationCommandWait> wait    = new AutomationCommandWait(std::move(reply), host);
+    const auto                      refusal = host->folders()->StartMoveMountedFolder(
+        *mount_id, folder_id, parent_id,
+        [wait, folder_id, name](std::exception_ptr error, const ui::MountedFolderMove& moved) {
+          if (!wait) {
+            return;
+          }
+          if (error) {
+            SendMountError(wait, error);
+            return;
+          }
+          QJsonObject answer{{"moved", moved.Moved()},
+                             {"folder_id", static_cast<double>(folder_id)},
+                             {"photo_count", static_cast<double>(moved.result.photo_count)},
+                             {"message", ui::MountedFolderMoveMessage(moved, name)}};
+          if (!moved.Moved()) {
+            answer.insert("reason", QString::fromLatin1(ui::MountedFolderMoveReasonName(moved)));
+          }
+          wait->SendResult(answer);
+        });
+    if (!refusal.isEmpty()) {
+      wait->SendOwnerError(AutomationErrorCode::Rejected, refusal);
+    }
+  };
+  RegisterOrFail(registry, std::move(move_folder), &ok, error);
 
   AutomationCommandSpec wait_idle;
   wait_idle.method      = QStringLiteral("library.mounts.wait_idle");

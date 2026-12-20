@@ -2365,6 +2365,30 @@ AltRaw 改用 %2。</translation>
         <source>%1 photos stay while a task changes them.</source>
         <translation>有任务正在更改 %1 张照片，这些照片保留在原位置。</translation>
     </message>
+    <message>
+        <source>Moved the folder &quot;%1&quot;.</source>
+        <translation>已移动文件夹“%1”。</translation>
+    </message>
+    <message>
+        <source>The folder &quot;%1&quot; stays: the destination has a folder with the same name.</source>
+        <translation>文件夹“%1”保留在原位置：目标位置已有同名文件夹。</translation>
+    </message>
+    <message>
+        <source>The folder &quot;%1&quot; changed on the disk. The mounted folder is read again. Try the move again.</source>
+        <translation>磁盘上的文件夹“%1”已更改。正在重新读取挂载文件夹。请再次移动。</translation>
+    </message>
+    <message>
+        <source>The folder &quot;%1&quot; stays: the destination is on another volume.</source>
+        <translation>文件夹“%1”保留在原位置：目标位置位于另一个卷上。</translation>
+    </message>
+    <message>
+        <source>The folder &quot;%1&quot; stays: a task uses a photo in it.</source>
+        <translation>文件夹“%1”保留在原位置：有任务正在使用其中的照片。</translation>
+    </message>
+    <message>
+        <source>The folder &quot;%1&quot; could not be moved. An application uses a file in it, or the folder is read-only.</source>
+        <translation>无法移动文件夹“%1”。有应用程序正在使用其中的文件，或文件夹为只读。</translation>
+    </message>
 </context>
 <context>
     <name>AgentSessionCard</name>
