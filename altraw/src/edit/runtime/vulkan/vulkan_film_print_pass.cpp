@@ -171,6 +171,11 @@ void Dispatch(VulkanRenderDevice& device, const vulkan::VulkanKernelDescriptor& 
                        WorkgroupsCovering(width, height, kernels::kGroupSize, kernels::kGroupSize));
 }
 
+/// The threads of a blur pass along a line of @p size pixels: one per ALCEDO_VK_FP_SLIDE pixels.
+constexpr auto SlideThreads(std::uint32_t size) -> std::uint32_t {
+  return (size + ALCEDO_VK_FP_SLIDE - 1U) / ALCEDO_VK_FP_SLIDE;
+}
+
 void BlurHorizontal(const Recording& r, const Plane& src, const Plane& dst, std::uint32_t width,
                     std::uint32_t height, std::size_t blur_member) {
   static const auto          kKernel = kernels::BlurHorizontalDescriptor();
@@ -180,7 +185,7 @@ void BlurHorizontal(const Recording& r, const Plane& src, const Plane& dst, std:
   push.blur        = r.Member(blur_member);
   push.width       = static_cast<std::int32_t>(width);
   push.height      = static_cast<std::int32_t>(height);
-  Dispatch(r.device, kKernel, push, width, height);
+  Dispatch(r.device, kKernel, push, SlideThreads(width), height);
 }
 
 void BlurVertical(const Recording& r, const Plane& src, const Plane& dst, std::uint32_t width,
@@ -194,7 +199,7 @@ void BlurVertical(const Recording& r, const Plane& src, const Plane& dst, std::u
   push.height      = static_cast<std::int32_t>(height);
   push.weight      = weight;
   push.accumulate  = accumulate ? 1 : 0;
-  Dispatch(r.device, kKernel, push, width, height);
+  Dispatch(r.device, kKernel, push, width, SlideThreads(height));
 }
 
 void BlurVerticalToImage(const Recording& r, const Plane& src, const Texture& dst,
@@ -205,7 +210,7 @@ void BlurVerticalToImage(const Recording& r, const Plane& src, const Texture& ds
   push.blur   = r.Member(blur_member);
   push.width  = static_cast<std::int32_t>(width);
   push.height = static_cast<std::int32_t>(height);
-  Dispatch(r.device, kKernel, push, width, height,
+  Dispatch(r.device, kKernel, push, width, SlideThreads(height),
            std::array<VulkanImageBinding, 1>{VulkanImageBinding{kernels::kResultBinding, &dst}});
 }
 
@@ -489,7 +494,7 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
       push.height        = h;
       push.wide_weight   = image.spread_weight[1];
       push.narrow_weight = image.spread_weight[0];
-      Dispatch(device, kKernel, push, width, height);
+      Dispatch(device, kKernel, push, width, SlideThreads(height));
       names.Mark("FP2 vertical, with the narrow Gaussian");
     } else {
       for (std::uint32_t pass = 0; pass < image.spread_passes; ++pass) {
@@ -653,7 +658,7 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
         push.params  = params_address;
         push.width   = w;
         push.height  = h;
-        Dispatch(device, kKernel, push, width, height);
+        Dispatch(device, kKernel, push, width, SlideThreads(height));
         names.Mark("FP4 vertical and FP5 inhibited step");
       }
     }

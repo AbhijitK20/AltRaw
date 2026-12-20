@@ -1324,6 +1324,38 @@ Request: [#718](https://github.com/zidage/AlcedoStudio/issues/718). An agent sel
 - **Reference.** `generate_cli_reference.py` wrote `commands.json`, `editor_catalog.json`, and the generated blocks of the alcedo-skills checkout. The committed reference was also behind earlier work (`search.prewarm`, `skipped_ai_masks` of `adjustments.copy`, `color_wheel`), so the regeneration includes it, and `search.md` has a section for `search.prewarm`.
 - **Verified** (Windows, Debug build, CUDA editor backend, 2026-11-06): `EditorParameterCatalogTest` 43 of 43, `AdjustmentTransferCatalogTest` 12 of 12, `AutomationEditorCommandsTest` 8 of 8 (the balance light case with `ALCEDO_FILM_PRINT_RESOURCE_DIR`), `AutomationEditorE2ETest` 16 of 16 (12 existing and 4 `AutomationFilmPrintE2ETest`), `EditorDisplayTransformSnapshotQmlTest` 38 of 38 with no QML error or `QTRY` message in the log, `AutomationReferenceDocsTest` 2 of 2, and `generate_cli_reference.py --check`. **Not verified:** the Release build, macOS, the running application (the panel through a real click), and the full test suite.
 
+### Issue #1639: blur passes of the Vulkan film print with 8 outputs for each thread
+
+Report: [#1639](https://github.com/zidage/AltRaw/issues/1639) (user, 2026-12-20). On macOS the editor had a low frame rate with method Film Print. The film print pass alone took 39 ms for a preview frame (long edge 2048) of a 6000 x 4000 photo on the Apple M4.
+
+- **Cause.** The blur kernels of `film_print.slang` had the form of the OpenCL kernels: one output for each thread, so a pass read each texel once for each tap. The Apple M4 and the Intel Iris Xe are limited by the bytes that a pass moves. The Halation canvas (2048 x 1366 for this photo, blur radius 27) took 19 ms at each render size, and the four passes of the inhibitor took 12 ms at 2048 and 86 ms at 4096.
+- **Change.** A thread of `film_print_blur_horizontal`, `film_print_blur_vertical`, `film_print_blur_vertical_to_image`, `film_print_step_vertical`, and `film_print_spread_vertical` computes `ALCEDO_VK_FP_SLIDE` (8) outputs along the line of its pass from one window of 8 texels that moves one texel for each tap (`FilmBlurSlide`), the form of `FilmBlurSlide` of the Metal pass of F7. A thread reads each texel of its reach once. A block of 8 outputs that the reach of the blur keeps inside the line reads without rule 'reflect'. The host dispatches one thread for each 8 pixels of the direction of the pass (`SlideThreads`). The weights, the planes, the push constants, and the kernel names do not change.
+- **Arithmetic.** A pass now adds the taps from one end of the kernel to the other, where it added the centre and then each pair of taps. The largest difference of a print is the rounding of that order.
+- **Measured and rejected** (Apple M4, 2048 and 4096; each gave the same times as the change above within 0.2 ms, so the simple form stays):
+  - The weights of the three layers of one tap in adjacent words.
+  - A window with constant places and taps in chunks of 8, which moves no value.
+  - The `log` of GLSL.std.450 in place of `AlcedoLog` in the Gaussian of the grain: 2.5 ms less of the 10 ms that the grain of the negative adds at 2048, with a result that depends on the driver. Not kept.
+- **Cost that stays.** With the change, the passes of a 2048 frame move about 1.1 GB in 17 ms, so the frame is at the memory speed of the M4 for this chain, and the form of the blur arithmetic no longer changes the time. The grain of the negative adds 10 ms at 2048 and is limited by arithmetic, not by memory.
+
+**Times of `ExecuteVulkanDrt` alone** (`VulkanFilmPrintTest.DISABLED_CostRecordOfTheEditorFrames`: a 6000 x 4000 frame, the scene on the device before the clock starts, each frame builds its canvases; Debug host build, validation layer off, best frame; `main` at c12393a5b against the change):
+
+| Device | Case | 2048 x 1365 | 4096 x 2730 |
+| --- | --- | --- | --- |
+| Apple M4 (MoltenVK) | Kodak 5207 on 2383 | 39.1 to 17.0 ms | 144.9 to 57.5 ms |
+| Apple M4 | Kodak 5207 on 2383, grain 1 | 48.9 to 26.8 ms | 160.9 to 73.9 ms |
+| Apple M4 | Portra 400 on 2383 | 39.0 to 17.0 ms | 144.8 to 57.4 ms |
+| Apple M4 | Gold 200 on 2383 (no spread, no inhibitor) | 25.9 to 11.2 ms | 44.1 to 29.1 ms |
+| Apple M4 | negative grade on cine_look | 37.1 to 18.0 ms | 113.6 to 58.0 ms |
+| Apple M4 | Velvia 50 on the light table | 38.4 to 16.3 ms | 143.6 to 56.1 ms |
+| Apple M4 | Kodak 5207, Negative Scan | 42.4 to 21.1 ms | 160.7 to 73.0 ms |
+| Intel Iris Xe | Kodak 5207 on 2383 | 84.9 to 58.8 ms | 317.3 to 215.1 ms |
+| NVIDIA RTX 3080 Laptop GPU | Kodak 5207 on 2383 | 9.3 to 9.7 ms | 29.8 to 28.7 ms |
+
+The RTX 3080 values are the smallest of three runs and are equal within the spread of the runs.
+
+- **Tests.** `VulkanFilmPrintTest.SceneTurnedByAHalfTurnGivesThePrintTurnedByAHalfTurn` is new: each blur kernel is symmetric and the boundary rule is a reflection, so a scene turned by a half turn gives the turned print. A 317 x 203 render gives each pass a last thread with fewer than 8 outputs. The largest difference is about 1e-6 (limit 2e-5); with a window that reads one texel off, the test fails with 0.72. `DISABLED_CostRecordOfTheEditorFrames` is the cost record above.
+- **Verified** (2026-12-20, Debug builds). Apple M4 with the validation layer on: `VulkanFilmPrintTest` 18 of 18, `VulkanFilmGrainTest` 21 of 21 with 1 skipped (no lab grain values), `VulkanComputePipelineCacheTest` 15 of 15 (each catalog kernel has a pipeline, so each kernel compiles as MSL), no validation message. RTX 3080 Laptop GPU: the same three executables pass through `ctest`. Intel Iris Xe (`ALCEDO_VULKAN_DEVICE=Iris`): `VulkanFilmPrintTest` 18 of 18, `VulkanFilmGrainTest` 21 of 21 with 1 skipped. The kernel build ran `spirv-val` and the vendor rules V1 to V4 of `spirv_vendor_lint.py` on each kernel. The five changed kernels compile on the 36 AMD null devices of Adrenalin 26.12.1 (16 devices), 26.12.1-legacy (10), and 26.12.1-pv (10 GCN devices) through `amd_vulkan_check.py`. **Not verified:** a Release build, the running application on macOS, a real AMD GPU, Linux, and the full test suite.
+
 ---
 
 ## 7. Risks

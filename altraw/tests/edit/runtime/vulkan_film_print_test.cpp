@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -27,6 +28,7 @@
 
 #include "color/color_encoding_math.h"
 #include "edit/graph/aldrt_params.hpp"
+#include "edit/operators/models/builtin_type_ids.hpp"
 #include "edit/runtime/drt/aldrt_runtime.hpp"
 #include "edit/runtime/drt/drt_output_resolver.hpp"
 #include "vulkan_film_print_test_support.hpp"
@@ -105,6 +107,67 @@ TEST_F(VulkanFilmPrintTest, ImagePlaneStaysInTheDisplayRange) {
     if (c.flare >= 0.0f) update.film_enlarger_flare = c.flare;
     document.Drt()->Params().ApplyUpdate(update);
     (void)ExpectRenderInRange(c.label, document, plan, linear);
+  }
+}
+
+TEST_F(VulkanFilmPrintTest, SceneTurnedByAHalfTurnGivesThePrintTurnedByAHalfTurn) {
+  // Each blur kernel is symmetric and the boundary rule is a reflection, so the image plane has no
+  // direction: a blur pass that reads its taps one texel off, or that ends a line at another
+  // texel, gives another print for the turned scene. A thread of a blur pass has
+  // ALCEDO_VK_FP_SLIDE outputs; this width and this height give each pass a last thread with
+  // fewer. The flare canvas is off: its cells start at a rounded position, which has a direction.
+  constexpr std::uint32_t kWidth  = 317;
+  constexpr std::uint32_t kHeight = 203;
+  constexpr std::size_t   kPixels = static_cast<std::size_t>(kWidth) * kHeight;
+  // The sums of a turned line add the same taps in the opposite order.
+  constexpr float         kTurnTolerance = 2e-5f;
+  const auto              field          = PatchField(kWidth, kHeight, 150, 80, 12);
+  std::vector<float>      turned(field.size());
+  for (std::size_t pixel = 0; pixel < kPixels; ++pixel) {
+    std::copy_n(field.begin() + static_cast<std::ptrdiff_t>(pixel * 4), 4,
+                turned.begin() + static_cast<std::ptrdiff_t>((kPixels - 1 - pixel) * 4));
+  }
+  ExecutionPlan plan;
+  SetView(plan, {kWidth, kHeight}, {kWidth, kHeight});
+  struct Case {
+    std::string label;
+    std::string negative;
+    std::string material;
+    float       spread;
+    float       halation;
+  };
+  const std::vector<Case> cases = {
+      {"5207: the fused spread of slider 3, Halation", "kodak_5207", "kodak_2383", 3.0f, 8.0f},
+      {"Portra 400: the inhibitor blur and its steps", "kodak_portra_400", "kodak_2383", 1.0f, 8.0f},
+      {"negative grade: the blurred amounts", NegativeGradeStock(), "cine_look", 1.0f, 0.0f},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.label);
+    auto               document = FilmDocument(c.negative, c.material);
+    DrtParameterUpdate update;
+    update.film_light_spread   = c.spread;
+    update.film_halation       = c.halation;
+    update.film_enlarger_flare = 0.0f;
+    document.Drt()->Params().ApplyUpdate(update);
+    const auto image = ImagePlaneOf(plan, document);
+    ASSERT_TRUE(image.image_plane);
+    ASSERT_FALSE(image.flare_active);
+    // The Halation canvas has the pixels of the render, so its reduction has no direction.
+    ASSERT_EQ(image.canvas_extent.width, kWidth);
+    ASSERT_EQ(image.canvas_extent.height, kHeight);
+    const auto upright = ExpectRenderInRange(c.label, document, plan, field);
+    const auto half    = ExpectRenderInRange(c.label + ", turned", document, plan, turned);
+    ASSERT_EQ(upright.size(), kPixels * 4);
+    ASSERT_EQ(half.size(), kPixels * 4);
+    float largest = 0.0f;
+    for (std::size_t pixel = 0; pixel < kPixels; ++pixel) {
+      for (std::size_t channel = 0; channel < 3; ++channel) {
+        largest = (std::max)(largest, std::abs(upright[pixel * 4 + channel] -
+                                               half[(kPixels - 1 - pixel) * 4 + channel]));
+      }
+    }
+    std::printf("%s: largest difference from the turned print %.3g\n", c.label.c_str(), largest);
+    EXPECT_LE(largest, kTurnTolerance);
   }
 }
 
@@ -746,6 +809,81 @@ TEST_F(VulkanFilmPrintTest, NegativeScanAldrtSliderChangesTheScanRendering) {
     EXPECT_EQ(linear_change, 0.0);
     EXPECT_GT(display_change, 0.01);
     EXPECT_LE(ScanDisplayDifferenceFromHostAldrt(label, changed, after), kScanAldrtTolerance);
+  }
+}
+
+// ---- Cost record ----------------------------------------------------------------------------------
+
+// The time of the DRT pass alone for the frames of the editor: a 6000 x 4000 photo at the preview
+// size (long edge 2048) and at the size of the settled frame (long edge 4096). The scene is on
+// the device before the clock starts, and the clock stops when the device has completed the pass.
+// No frame publishes its canvases, so each frame builds them, as a frame after an edit before the
+// DRT does. Run it by name with --gtest_also_run_disabled_tests.
+TEST_F(VulkanFilmPrintTest, DISABLED_CostRecordOfTheEditorFrames) {
+  constexpr Extent2D kReference{6000, 4000};
+  constexpr int      kFrames = 7;
+  const auto         grade   = NegativeGradeStock();
+  struct Case {
+    std::string label;
+    std::string negative;
+    std::string material;
+    float       grain = 0.0f;
+  };
+  const std::vector<Case> cases = {
+      {"5207 on 2383", "kodak_5207", "kodak_2383"},
+      {"5207 on 2383, grain 1", "kodak_5207", "kodak_2383", 1.0f},
+      {"Portra 400 on 2383", "kodak_portra_400", "kodak_2383"},
+      {"Gold 200 on 2383", "kodak_gold_200", "kodak_2383"},
+      {"negative grade on cine_look", grade, "cine_look"},
+      {"Velvia 50 on the light table", "fuji_velvia_50", "kodak_2383"},
+      {"5207 Negative Scan", "kodak_5207", std::string{kFilmNegativeScanId}},
+  };
+  VulkanRenderDevice device;
+  for (const std::uint32_t long_edge : {2048U, 4096U}) {
+    const Extent2D render{long_edge, long_edge * kReference.height / kReference.width};
+    const float    scale = static_cast<float>(kReference.width) / static_cast<float>(long_edge);
+    const auto     field = PatchField(render.width, render.height, render.width / 2,
+                                      render.height / 2, long_edge / 40);
+    for (const auto& c : cases) {
+      auto document = FilmDocument(c.negative, c.material);
+      ExecutionPlan plan;
+      SetView(plan, kReference, render, Matrix3x3::Scale(scale, scale));
+      if (c.grain != 0.0f) {
+        auto& drt   = *document.Drt();
+        auto* grain = dynamic_cast<FilmGrainModel*>(drt.FindAdjustmentByType(type_ids::FilmGrain()));
+        ASSERT_NE(grain, nullptr);
+        grain->SetValue(c.grain);
+        for (std::size_t index = 0; index < drt.AdjustmentCount(); ++index) {
+          plan.drt.post_adjustments.push_back({drt.AdjustmentIdAt(index),
+                                               drt.AdjustmentAt(index).Type(),
+                                               CompiledAdjustmentAlgorithm::Neighborhood});
+        }
+      }
+      std::vector<double> times;
+      for (int frame = 0; frame <= kFrames; ++frame) {
+        PreparedRawInput input;
+        device.BeginRender();
+        auto& workspace = device.Workspace();
+        auto& backend   = workspace.Device();
+        workspace.PrepareResultValidity(plan, document, input);
+        auto& scene = workspace.AcquireImageForWrite(
+            kSceneId, {render.width, render.height, TextureFormat::Rgba32f});
+        backend.UploadTexture2D(scene.Texture(), std::as_bytes(std::span(field)),
+                                device.CommandContext());
+        backend.SynchronizeRecordedWork(device.CommandContext());
+        const auto start = std::chrono::steady_clock::now();
+        (void)ExecuteVulkanDrt(device, plan, document, FrameSceneBinding::CachedImage(kSceneId));
+        backend.SynchronizeRecordedWork(device.CommandContext());
+        const std::chrono::duration<double, std::milli> elapsed =
+            std::chrono::steady_clock::now() - start;
+        device.CancelRender();
+        // The first frame creates the pipelines and uploads the tables.
+        if (frame != 0) times.push_back(elapsed.count());
+      }
+      std::sort(times.begin(), times.end());
+      std::printf("film print cost, %u x %u, %s: best %.2f ms, median %.2f ms\n", render.width,
+                  render.height, c.label.c_str(), times.front(), times[times.size() / 2]);
+    }
   }
 }
 

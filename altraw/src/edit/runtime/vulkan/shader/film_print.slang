@@ -3,10 +3,17 @@
 
 // The kernel group film_print (plan #1036, phase VK13): the kernels of opencl/shader/film_print.cl
 // that a print and a colour reversal film on the light table dispatch (steps FP1 to FP6 of the
-// Film Print DRT Plan), with the same arithmetic in the same order. The names, the bindings, and
-// the push constant layouts are in include/vulkan/vulkan_film_print_kernels.hpp. Phase VK14 adds
-// film_print_display_grain (FP6 with the grain of the negative, film_grain.slangh) and the Negative
-// Scan branch of FP1; the Negative Scan kernels of FP6 are the group film_print_scan.
+// Film Print DRT Plan), with the same arithmetic in the same order, except in the blur passes. The
+// names, the bindings, and the push constant layouts are in
+// include/vulkan/vulkan_film_print_kernels.hpp. Phase VK14 adds film_print_display_grain (FP6 with
+// the grain of the negative, film_grain.slangh) and the Negative Scan branch of FP1; the Negative
+// Scan kernels of FP6 are the group film_print_scan.
+//
+// A thread of a blur pass computes ALCEDO_VK_FP_SLIDE outputs along the line of the pass from one
+// window of texels (FilmBlurSlide), and adds the taps from one end of the kernel to the other. With
+// one output per thread, a pass read each texel once for each tap: on an Apple M4 and an Intel Iris
+// Xe, which the bytes of a pass limit, the blur passes then took most of the time of the film
+// print (issue 1639).
 //
 // The images between the steps are row-major float arrays with 3 floats per pixel in the
 // transient arena of the render (a device address). The canonical Halation and flare results are
@@ -265,23 +272,66 @@ static void FilmFirstStage(float3 value, uint64_t q, uint64_t a, uint index, int
   }
 }
 
-// One tap sum of a vertical pass at column x of row y.
-static float3 FilmBlurColumn(uint64_t src, int x, int y, int width, int height, uint64_t taps) {
-  const float3 center = FilmLoad(src, uint(y * width + x));
-  const uint   w      = ALCEDO_VK_FP_BLUR_WEIGHTS;
-  const uint   n      = ALCEDO_VK_FP_BLUR_TAPS;
-  float        r      = FilmF(taps, w) * center.x;
-  float        g      = FilmF(taps, w + n) * center.y;
-  float        b      = FilmF(taps, w + 2u * n) * center.z;
-  const int    radius = int(FilmU(taps, ALCEDO_VK_FP_BLUR_RADIUS));
-  for (int tap = 1; tap <= radius; ++tap) {
-    const float3 top    = FilmLoad(src, uint(FilmReflect(y - tap, height) * width + x));
-    const float3 bottom = FilmLoad(src, uint(FilmReflect(y + tap, height) * width + x));
-    r += FilmF(taps, w + uint(tap)) * (top.x + bottom.x);
-    g += FilmF(taps, w + n + uint(tap)) * (top.y + bottom.y);
-    b += FilmF(taps, w + 2u * n + uint(tap)) * (top.z + bottom.z);
+// The tap sums of ALCEDO_VK_FP_SLIDE outputs of one blur pass.
+struct FilmSlideSums {
+  float3 v[ALCEDO_VK_FP_SLIDE];
+};
+
+// Position p of the line whose position 0 is texel `base` of `image` and whose next position is
+// `step` texels on. An interior line keeps p inside by `min`, another line by rule 'reflect'.
+static float3 FilmLineLoad(uint64_t image, uint base, int step, int size, int p, bool interior) {
+  const int q = interior ? min(p, size - 1) : FilmReflect(p, size);
+  return FilmLoad(image, base + uint(q * step));
+}
+
+// The tap sums of the outputs at positions p0 to p0 + ALCEDO_VK_FP_SLIDE - 1 of one line. At tap t
+// the window holds the positions p0 + k + t, and it moves one position per tap, so one thread
+// reads each texel of its reach once for its ALCEDO_VK_FP_SLIDE outputs.
+static FilmSlideSums FilmBlurSlideOf(uint64_t image, uint base, int step, int size, int p0,
+                                     uint64_t taps, bool interior) {
+  const int     radius = int(FilmU(taps, ALCEDO_VK_FP_BLUR_RADIUS));
+  const uint    w      = ALCEDO_VK_FP_BLUR_WEIGHTS;
+  const uint    n      = ALCEDO_VK_FP_BLUR_TAPS;
+  FilmSlideSums sums;
+  float3        window[ALCEDO_VK_FP_SLIDE];
+  [ForceUnroll]
+  for (int k = 0; k < ALCEDO_VK_FP_SLIDE; ++k) {
+    sums.v[k] = float3(0.0f, 0.0f, 0.0f);
+    window[k] = FilmLineLoad(image, base, step, size, p0 - radius + k, interior);
   }
-  return float3(r, g, b);
+  for (int t = -radius; t <= radius; ++t) {
+    const uint   tap    = uint(t < 0 ? -t : t);
+    const float3 weight = float3(FilmF(taps, w + tap), FilmF(taps, w + n + tap),
+                                 FilmF(taps, w + 2u * n + tap));
+    [ForceUnroll]
+    for (int k = 0; k < ALCEDO_VK_FP_SLIDE; ++k) {
+      sums.v[k] += weight * window[k];
+    }
+    [ForceUnroll]
+    for (int k = 0; k + 1 < ALCEDO_VK_FP_SLIDE; ++k) {
+      window[k] = window[k + 1];
+    }
+    window[ALCEDO_VK_FP_SLIDE - 1] =
+        FilmLineLoad(image, base, step, size, p0 + t + ALCEDO_VK_FP_SLIDE, interior);
+  }
+  return sums;
+}
+
+// A block that the reach of the blur keeps inside the line has no reflect: its one read past that
+// reach has no output and stays inside the line by `min`.
+static FilmSlideSums FilmBlurSlide(uint64_t image, uint base, int step, int size, int p0,
+                                   uint64_t taps) {
+  const int radius = int(FilmU(taps, ALCEDO_VK_FP_BLUR_RADIUS));
+  if (p0 - radius >= 0 && p0 + ALCEDO_VK_FP_SLIDE + radius <= size) {
+    return FilmBlurSlideOf(image, base, step, size, p0, taps, true);
+  }
+  return FilmBlurSlideOf(image, base, step, size, p0, taps, false);
+}
+
+// The vertical pass of column x at rows y0 to y0 + ALCEDO_VK_FP_SLIDE - 1.
+static FilmSlideSums FilmBlurDown(uint64_t src, int x, int y0, int width, int height,
+                                  uint64_t taps) {
+  return FilmBlurSlide(src, uint(x), width, height, y0, taps);
 }
 
 // ---- FP1 ---------------------------------------------------------------------------------------
@@ -423,14 +473,19 @@ void film_print_step_to_reduced(uint3 id: SV_DispatchThreadID, uniform StepPush 
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void film_print_step_vertical(uint3 id: SV_DispatchThreadID, uniform StepVerticalPush push) {
-  const int x = int(id.x);
-  const int y = int(id.y);
-  if (x >= push.width || y >= push.height) return;
-  const uint   index   = uint(y * push.width + x);
-  const float3 blurred = FilmBlurColumn(push.middle, x, y, push.width, push.height, push.blur);
-  FilmStore(push.amounts, index,
-            FilmStep(push.params, push.values, ALCEDO_VK_FP_INHIBITION_IMAGE_K,
-                     FilmLoad(push.log_q, index), blurred));
+  const int x  = int(id.x);
+  const int y0 = int(id.y) * ALCEDO_VK_FP_SLIDE;
+  if (x >= push.width || y0 >= push.height) return;
+  const FilmSlideSums sums = FilmBlurDown(push.middle, x, y0, push.width, push.height, push.blur);
+  [ForceUnroll]
+  for (int k = 0; k < ALCEDO_VK_FP_SLIDE; ++k) {
+    if (y0 + k < push.height) {
+      const uint index = uint((y0 + k) * push.width + x);
+      FilmStore(push.amounts, index,
+                FilmStep(push.params, push.values, ALCEDO_VK_FP_INHIBITION_IMAGE_K,
+                         FilmLoad(push.log_q, index), sums.v[k]));
+    }
+  }
 }
 
 // ---- Blurs and reductions ----------------------------------------------------------------------
@@ -438,25 +493,15 @@ void film_print_step_vertical(uint3 id: SV_DispatchThreadID, uniform StepVertica
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void film_print_blur_horizontal(uint3 id: SV_DispatchThreadID, uniform BlurPush push) {
-  const int x = int(id.x);
-  const int y = int(id.y);
-  if (x >= push.width || y >= push.height) return;
-  const uint   row    = uint(y * push.width);
-  const float3 center = FilmLoad(push.source, row + uint(x));
-  const uint   w      = ALCEDO_VK_FP_BLUR_WEIGHTS;
-  const uint   n      = ALCEDO_VK_FP_BLUR_TAPS;
-  float        r      = FilmF(push.blur, w) * center.x;
-  float        g      = FilmF(push.blur, w + n) * center.y;
-  float        b      = FilmF(push.blur, w + 2u * n) * center.z;
-  const int    radius = int(FilmU(push.blur, ALCEDO_VK_FP_BLUR_RADIUS));
-  for (int tap = 1; tap <= radius; ++tap) {
-    const float3 left  = FilmLoad(push.source, row + uint(FilmReflect(x - tap, push.width)));
-    const float3 right = FilmLoad(push.source, row + uint(FilmReflect(x + tap, push.width)));
-    r += FilmF(push.blur, w + uint(tap)) * (left.x + right.x);
-    g += FilmF(push.blur, w + n + uint(tap)) * (left.y + right.y);
-    b += FilmF(push.blur, w + 2u * n + uint(tap)) * (left.z + right.z);
+  const int x0 = int(id.x) * ALCEDO_VK_FP_SLIDE;
+  const int y  = int(id.y);
+  if (x0 >= push.width || y >= push.height) return;
+  const uint          row  = uint(y * push.width);
+  const FilmSlideSums sums = FilmBlurSlide(push.source, row, 1, push.width, x0, push.blur);
+  [ForceUnroll]
+  for (int k = 0; k < ALCEDO_VK_FP_SLIDE; ++k) {
+    if (x0 + k < push.width) FilmStore(push.destination, row + uint(x0 + k), sums.v[k]);
   }
-  FilmStore(push.destination, row + uint(x), float3(r, g, b));
 }
 
 // `dst = weight * blur`, or with `accumulate`, `dst += weight * blur`. The first form does not
@@ -464,19 +509,21 @@ void film_print_blur_horizontal(uint3 id: SV_DispatchThreadID, uniform BlurPush 
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void film_print_blur_vertical(uint3 id: SV_DispatchThreadID, uniform BlurPush push) {
-  const int x = int(id.x);
-  const int y = int(id.y);
-  if (x >= push.width || y >= push.height) return;
-  const uint   index = uint(y * push.width + x);
-  const float3 blur  = FilmBlurColumn(push.source, x, y, push.width, push.height, push.blur);
-  if (push.accumulate != 0) {
-    const float3 out = FilmLoad(push.destination, index);
-    FilmStore(push.destination, index,
-              float3(out.x + push.weight * blur.x, out.y + push.weight * blur.y,
-                     out.z + push.weight * blur.z));
-  } else {
-    FilmStore(push.destination, index,
-              float3(push.weight * blur.x, push.weight * blur.y, push.weight * blur.z));
+  const int x  = int(id.x);
+  const int y0 = int(id.y) * ALCEDO_VK_FP_SLIDE;
+  if (x >= push.width || y0 >= push.height) return;
+  const FilmSlideSums sums = FilmBlurDown(push.source, x, y0, push.width, push.height, push.blur);
+  [ForceUnroll]
+  for (int k = 0; k < ALCEDO_VK_FP_SLIDE; ++k) {
+    if (y0 + k < push.height) {
+      const uint index = uint((y0 + k) * push.width + x);
+      if (push.accumulate != 0) {
+        FilmStore(push.destination, index,
+                  FilmLoad(push.destination, index) + push.weight * sums.v[k]);
+      } else {
+        FilmStore(push.destination, index, push.weight * sums.v[k]);
+      }
+    }
   }
 }
 
@@ -484,43 +531,52 @@ void film_print_blur_vertical(uint3 id: SV_DispatchThreadID, uniform BlurPush pu
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void film_print_blur_vertical_to_image(uint3 id: SV_DispatchThreadID, uniform BlurPush push) {
-  const int x = int(id.x);
-  const int y = int(id.y);
-  if (x >= push.width || y >= push.height) return;
-  const float3 blur  = FilmBlurColumn(push.source, x, y, push.width, push.height, push.blur);
-  result_image[id.xy] = float4(blur.x, blur.y, blur.z, 1.0f);
+  const int x  = int(id.x);
+  const int y0 = int(id.y) * ALCEDO_VK_FP_SLIDE;
+  if (x >= push.width || y0 >= push.height) return;
+  const FilmSlideSums sums = FilmBlurDown(push.source, x, y0, push.width, push.height, push.blur);
+  [ForceUnroll]
+  for (int k = 0; k < ALCEDO_VK_FP_SLIDE; ++k) {
+    if (y0 + k < push.height) {
+      result_image[uint2(id.x, uint(y0 + k))] = float4(sums.v[k], 1.0f);
+    }
+  }
 }
 
 // FP2 in one vertical dispatch: `dst = wide_weight * wide + narrow_weight * narrow`.
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void film_print_spread_vertical(uint3 id: SV_DispatchThreadID, uniform SpreadVerticalPush push) {
-  const int x = int(id.x);
-  const int y = int(id.y);
-  if (x >= push.width || y >= push.height) return;
-  const float3 wide    = FilmBlurColumn(push.middle, x, y, push.width, push.height, push.wide);
-  const uint   nx      = ALCEDO_VK_FP_NARROW_X;
-  const uint   ny      = ALCEDO_VK_FP_NARROW_Y;
-  const uint   n       = ALCEDO_VK_FP_NARROW_TAPS;
-  float        nr      = 0.0f;
-  float        ng      = 0.0f;
-  float        nb      = 0.0f;
-  const int    nradius = int(FilmU(push.narrow, ALCEDO_VK_FP_NARROW_RADIUS));
-  for (int dy = -nradius; dy <= nradius; ++dy) {
-    const uint row = uint(FilmReflect(y + dy, push.height) * push.width);
-    const uint ay  = uint(dy < 0 ? -dy : dy);
-    for (int dx = -nradius; dx <= nradius; ++dx) {
-      const float3 value = FilmLoad(push.exposure, row + uint(FilmReflect(x + dx, push.width)));
-      const uint   ax    = uint(dx < 0 ? -dx : dx);
-      nr += FilmF(push.narrow, ny + ay) * FilmF(push.narrow, nx + ax) * value.x;
-      ng += FilmF(push.narrow, ny + n + ay) * FilmF(push.narrow, nx + n + ax) * value.y;
-      nb += FilmF(push.narrow, ny + 2u * n + ay) * FilmF(push.narrow, nx + 2u * n + ax) * value.z;
+  const int x  = int(id.x);
+  const int y0 = int(id.y) * ALCEDO_VK_FP_SLIDE;
+  if (x >= push.width || y0 >= push.height) return;
+  const FilmSlideSums wide = FilmBlurDown(push.middle, x, y0, push.width, push.height, push.wide);
+  const uint          nx      = ALCEDO_VK_FP_NARROW_X;
+  const uint          ny      = ALCEDO_VK_FP_NARROW_Y;
+  const uint          n       = ALCEDO_VK_FP_NARROW_TAPS;
+  const int           nradius = int(FilmU(push.narrow, ALCEDO_VK_FP_NARROW_RADIUS));
+  [ForceUnroll]
+  for (int k = 0; k < ALCEDO_VK_FP_SLIDE; ++k) {
+    const int y = y0 + k;
+    if (y < push.height) {
+      float3 narrow = float3(0.0f, 0.0f, 0.0f);
+      for (int dy = -nradius; dy <= nradius; ++dy) {
+        const uint   row = uint(FilmReflect(y + dy, push.height) * push.width);
+        const uint   ay  = uint(dy < 0 ? -dy : dy);
+        const float3 wy  = float3(FilmF(push.narrow, ny + ay), FilmF(push.narrow, ny + n + ay),
+                                  FilmF(push.narrow, ny + 2u * n + ay));
+        for (int dx = -nradius; dx <= nradius; ++dx) {
+          const uint   ax = uint(dx < 0 ? -dx : dx);
+          const float3 wx = float3(FilmF(push.narrow, nx + ax), FilmF(push.narrow, nx + n + ax),
+                                   FilmF(push.narrow, nx + 2u * n + ax));
+          narrow += wy * wx *
+                    FilmLoad(push.exposure, row + uint(FilmReflect(x + dx, push.width)));
+        }
+      }
+      FilmStore(push.destination, uint(y * push.width + x),
+                push.wide_weight * wide.v[k] + push.narrow_weight * narrow);
     }
   }
-  FilmStore(push.destination, uint(y * push.width + x),
-            float3(push.wide_weight * wide.x + push.narrow_weight * nr,
-                   push.wide_weight * wide.y + push.narrow_weight * ng,
-                   push.wide_weight * wide.z + push.narrow_weight * nb));
 }
 
 // Box mean with cells that cover the image exactly.

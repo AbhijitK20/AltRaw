@@ -70,6 +70,10 @@
 #define ALCEDO_VK_FP_NARROW_Y                (1 + 3 * ALCEDO_VK_FP_NARROW_TAPS)
 #define ALCEDO_VK_FP_NARROW_WORDS            (1 + 6 * ALCEDO_VK_FP_NARROW_TAPS)
 
+// The outputs of one thread of a blur pass, along the line of the pass: the host dispatches one
+// thread per ALCEDO_VK_FP_SLIDE pixels of that direction.
+#define ALCEDO_VK_FP_SLIDE                   8
+
 // The values of `mode` of film_print_canvas_reduce (FILM_CANVAS_* of film_print.cl).
 #define ALCEDO_VK_FP_CANVAS_VALUE            0  // The exposure, for Halation
 #define ALCEDO_VK_FP_CANVAS_TRANSMITTANCE    1  // 10^-a of the amounts, for the Enlarger flare
