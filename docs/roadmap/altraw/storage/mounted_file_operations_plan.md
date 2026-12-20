@@ -2,9 +2,8 @@
 
 Date: 2026-12-19
 
-Status: **in work**. FO1 has its completion record (2026-12-19). FO2 is in work: its delete
-part has a completion record (2026-12-19), and its move part is the next pull request. FO3 to FO5
-are planned.
+Status: **in work**. FO1 and FO2 have their completion records (2026-12-19). FO3 to FO5 are
+planned.
 
 Parent: [Roadmap](../../README.md).
 
@@ -545,6 +544,10 @@ Both service functions change state. They throw `MountOperationError` with `kUnk
 `kDirectoryUnreachable`) changes nothing. The constructor of `MountService` takes the port as its
 last parameter, with a default.
 
+FO2 added `MountError::kFolderNotInMount`: `MoveFiles` throws it for a destination that is not
+the root folder or a mounted folder of the mount. That call changes nothing. `MoveFiles` throws
+`kDirectoryUnreachable` also when the directory of the destination folder does not exist.
+
 The boolean of a command is for the log only. The service decides from the read of the disk
 (FD2).
 
@@ -555,7 +558,7 @@ The boolean of a command is for the log only. The service decides from the read 
 | Phase | Result | Main modules | Dependency | Expected diff | Status |
 | --- | --- | --- | --- | ---: | --- |
 | FO1 | File commands on three platforms; share mode of the file mapping | `utils/file`, `image/metadata` | none | 500 to 800 | implemented, 2026-12-19 |
-| FO2 | `MountService::DeleteFiles` and `MoveFiles` | `app` | FO1 | 900 to 1400 | in work: the delete is implemented, 2026-12-19 |
+| FO2 | `MountService::DeleteFiles` and `MoveFiles` | `app` | FO1 | 900 to 1400 | implemented, 2026-12-19 |
 | FO3 | Delete from Disk in the Library and in automation | album backend, QML, automation, documents | FO2 | 900 to 1500 | planned |
 | FO4 | Photo drag in the Library; a drop on an ordinary collection links the photos | QML, album backend | none | 700 to 1200 | planned |
 | FO5 | A drop on a mounted folder moves the files; `library.mount.move` | album backend, QML, automation, documents | FO2, FO4 | 700 to 1200 | planned |
@@ -943,11 +946,13 @@ ctest --test-dir build/debug -R 'MountServiceTest|MountScanChangeListTest' --out
 
 **Exit criteria**
 
-- [ ] Each test above is discovered and passes.
-- [ ] The earlier `MountServiceTest` cases pass with no change to their assertions.
-- [ ] `MountService` reads the result of a command from the disk only: no branch of
-      `DeleteFiles` or `MoveFiles` writes library data from a command return value.
-- [ ] No table, column, or project file version changed.
+- [x] Each test above is discovered and passes. `ScanAfterDeleteFilesAndMoveFilesChangesNothing`
+      is two cases (see the records).
+- [x] The earlier `MountServiceTest` cases pass with no change to their assertions.
+- [x] `MountService` reads the result of a command from the disk only: no branch of
+      `DeleteFiles` or `MoveFiles` writes library data from a command return value. The answer
+      of the move command selects only the reason of a photo that the comparison did not move.
+- [x] No table, column, or project file version changed.
 
 **Expected diff**
 
@@ -1113,6 +1118,147 @@ lines are moved code: the fixture (308 lines) and the apply step (147 lines).
 - The cases ran on Windows only. macOS and Linux did not build this part.
 - The trash of the platform took no file in a `MountServiceTest` case on this computer. The
   command itself is measured in FO1.
+
+##### Phase FO2 completion record, part 2: the move (2026-12-19)
+
+**Status:** complete. `MoveFiles` is implemented and tested. With part 1, each step of the phase
+is done.
+
+```text
+Phase / date / status: FO2, move part / 2026-12-19 / complete
+Source revision and branch: feat/mount-file-move, on feat/mount-file-delete
+Actual changed modules: app (MountService, mount_file_operation), the mount error text of the
+  album backend and of the automation commands, tests/app, tests/support, tests/ui
+Explicitly unimplemented items: none
+Evidence path: the test output of this record; build/tmp is not kept
+```
+
+**Implemented behavior**
+
+- `MountService::MoveFiles` holds the operation lock, checks the root directory, reads the
+  destination directory from the root folder or from `ReadMountFolders`, checks that the directory
+  exists and is no link, and runs `MountFileOperationRun::Move`.
+- The run gives each photo its result before a command: `kNotInMount`, `kPhotoIsMissing`,
+  `kAlreadyInFolder`, `kNameTaken`, or `kFileChanged`. Each other photo gets the exclusive move
+  command. The comparison reads the source path and the destination path of each command. The run
+  applies the `moved` list only: the home link and the element name, `Image.image_path`, and the
+  source record.
+
+**Changes to the plan, with the reason**
+
+- `MountError::kFolderNotInMount` is new. The plan named three errors, and none says that the
+  destination is no folder of the mount. The error text of the album backend and the error name
+  of the automation commands (`folder_not_in_mount`) have the value, so their `switch` statements
+  stay complete. The Chinese text is one entry, edited by hand.
+- A destination path that another photo of the mount has as its recorded path gives `kNameTaken`
+  with no command, also when that photo is missing or its file is gone. The comparison of a scan
+  gives a file at the recorded path of a record to that record (returned, or changed in place),
+  and the moved photo would become missing. The data rule "the record of each other mounted file
+  whose relative path is a destination path" is not needed: no command has such a path as its
+  destination, so the comparison input is the records of the commanded photos only.
+- A photo whose file is not at its recorded path gets `kFileChanged` and no command. A delete
+  needs no file; a move has nothing to move.
+- A source record of another fingerprint version gets `kFileChanged`: the comparison pairs it
+  with no path, so a scan would make the moved photo missing. Only version 1 exists today.
+- A move that the comparison pairs with another path than the destination of its command is not
+  applied. The photo gets `kFileStays`, and the scan after the operation places it.
+- `MoveFiles` calls no thumbnail function. The scan calls `invalidate_thumbnail` for a moved
+  file; the caller of FO5 has the moved ids in the result.
+- Cases added to the list of the plan: `MoveFilesToTheMountRootPlacesThePhotoInTheRootFolder`,
+  `MoveFilesToANameOfAFileWithNoPhotoKeepsBothFiles`,
+  `MoveFilesToTheRecordedPathOfAMissingPhotoRunsNoCommand`,
+  `MoveFilesRefusesADestinationDirectoryThatIsGone`, `MoveFilesGivesEachPhotoThatStaysItsReason`,
+  `MoveFilesKeepsThePhotoWhoseFileStays`,
+  `MoveFilesMovesAPhotoWhoseCommandFailedButWhoseFileMoved`,
+  `MoveFilesRefusesWhenTheRootIsOnAnotherVolume`, and
+  `StateAfterMoveFilesIsEqualAfterProjectReopen`.
+
+**Primary success call chain**
+
+```text
+MountService::MoveFiles(mount, ids, destination folder)
+  -> operation lock; FindMount; RequireReachableRoot
+  -> destination directory: the root folder, or ReadMountFolders; symlink_status is a directory
+  -> MountFileOperationRun::Move
+       -> ReadRequest: the photos, and the recorded paths of the other files of the mount
+       -> the photo is present, not in the destination directory, and no record has the
+          destination path
+       -> ReadMountDirectoryFile(source) equals the source record
+       -> port.move_exclusive(source, destination)
+       -> ReadMountDirectoryFile(source): no entry; ReadMountDirectoryFile(destination): an entry
+       -> BuildMountScanChangeList -> moved{element, previous path, new path, values}
+       -> ApplyMountChanges(moved only): ApplyMountTreeChanges, WriteMountImageLocations,
+          UpsertSourceFiles
+  -> result.element_ids = {element}, result.image_ids = {image}
+```
+
+**Primary failure and restore call chain**
+
+```text
+the destination directory has a file with the name, and the library has no photo for it
+  -> port.move_exclusive -> kNameTaken; both files are as they were
+  -> the read finds the source entry; BuildMountScanChangeList -> unchanged
+  -> no apply; result.failures = {element, kNameTaken}
+
+the command reports kMoved, and the file did not move
+  -> the read finds the source entry -> unchanged -> result.failures = {element, kFileStays}
+
+the command reports kFailed, and the file moved
+  -> the read finds the destination entry -> moved -> the photo is in result.element_ids
+
+the destination is no folder of the mount -> MountOperationError(kFolderNotInMount); no command
+the destination directory is gone -> MountOperationError(kDirectoryUnreachable); no command
+
+a storage write of the apply step fails
+  -> MountOperationError(kStorageFailure); the moved files stay moved; the next scan finds each
+     photo at its new path by its fingerprint
+```
+
+**What was proven (executed tests)**
+
+| Case (`MountServiceFileOperationTest`) | Verifies | Result |
+| --- | --- | --- |
+| `MoveFilesKeepsTheElementAndItsEditData` | With the platform command of the project service: the element id, the image id, the fingerprint, the edit history root, the rating, and the collection link stay; `Image.image_path`, the home link, and the relative path are those of the destination; the file has its bytes | PASS |
+| `MoveFilesToTheMountRootPlacesThePhotoInTheRootFolder` | The root folder as the destination: the file is in the root directory, and the home link is the root folder | PASS |
+| `MoveFilesToATakenNameKeepsBothPhotos` | Two photos with one file name: `kNameTaken`; both photos and the directory are unchanged | PASS |
+| `MoveFilesToANameOfAFileWithNoPhotoKeepsBothFiles` | A file that no scan saw has the name: the platform command refuses, `kNameTaken`, and both files have their bytes | PASS |
+| `MoveFilesToTheRecordedPathOfAMissingPhotoRunsNoCommand` | The recorded path of a missing photo is taken: `kNameTaken`, no command | PASS |
+| `MoveFilesOfTwoPhotosWithOneFingerprintMovesTheRequestedPhoto` | Two files with equal content: the requested element moves, and the other is unchanged | PASS |
+| `MoveFilesToTheFolderOfThePhotoIsRefused` | `kAlreadyInFolder` for a mounted folder and for the root folder; no command | PASS |
+| `MoveFilesRefusesAFolderOfAnotherMount` | A folder and the root folder of another mount, and an ordinary collection: `kFolderNotInMount`; no command | PASS |
+| `MoveFilesRefusesADestinationDirectoryThatIsGone` | A stored folder whose directory is gone: `kDirectoryUnreachable`; no command | PASS |
+| `MoveFilesGivesEachPhotoThatStaysItsReason` | A changed file and a file that is gone get `kFileChanged`, a missing photo `kPhotoIsMissing`, a photo of another mount `kNotInMount`; no command | PASS |
+| `MoveFilesKeepsThePhotoWhoseFileStays` | Commands that report `kMoved` and `kOtherVolume` and move no file: `kFileStays` and `kOtherVolume`; the photos are unchanged | PASS |
+| `MoveFilesMovesAPhotoWhoseCommandFailedButWhoseFileMoved` | A command that moves the file and reports `kFailed`: the photo is moved | PASS |
+| `MoveFilesRefusesWhenTheRootIsOnAnotherVolume` | An injected volume identity: `kDirectoryUnreachable`, no command, no change | PASS |
+| `ScanAfterMoveFilesChangesNothing` | A scan after the operation stores no change and reads no fingerprint | PASS |
+| `StateAfterMoveFilesIsEqualAfterProjectReopen` | Paths, the state of the moved photo, and source records are equal after a reopen, and each stored path has its file | PASS |
+| `ScanFindsTheFilesOfAnOperationThatStoppedBeforeItsApplyStep` | The commands alone, then a scan: the deleted file is a missing photo with its rating and edit history; the moved file is the same element with its edit history root | PASS |
+
+`MountCommandErrorRecordTest.CategoryFollowsTheMountError` has the new error value: its category
+is `mount_operation_refused`.
+
+Commands (Windows 11, `win_debug`, exit code 0 for each):
+
+```text
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target MountServiceTest FolderControllerMountTest AutomationLibraryCommandsTest
+ctest --test-dir build/debug -R "MountServiceTest|MountScanChangeListTest|SourceFileCommandsTest|FolderControllerMountTest|MountCommandErrorRecordTest|AutomationLibraryCommandsTest.*Mount" --output-on-failure
+```
+
+Suite totals: 112 discovered, 108 passed, 0 failed, 3 recorded as skipped, 1 disabled. `MountServiceTest` has 57 cases that ran (29 earlier, 12 of the delete, 16 of the move) and 1 disabled case. `MountScanChangeListTest` has 25. `SourceFileCommandsTest` has 13 (10 passed, 3 recorded as skipped, as in part 1). The caller suites have 16: `FolderControllerMountTest` 11, `MountCommandErrorRecordTest` 1, and the mount cases of `AutomationLibraryCommandsTest` 4.
+
+**Checklist / exit condition:** four of four boxes.
+
+**LOC note:** the move part is 628 added lines and 11 removed lines in 11 files, without this record. The two parts of the phase are over the estimate of 900 to 1400 lines, so the phase is two pull requests, as the plan rules for a count over 1600.
+
+**Residual gaps**
+
+- No executed test makes a storage write of the apply step fail (see part 1).
+- The cases ran on Windows only. macOS and Linux did not build the phase.
+- `kOtherVolume` comes from a command of the test port. The exclusive move to another volume is
+  measured in FO1 (section 4.3).
+- The full suites `AlbumBackend*` and `Automation*` did not run. The callers of `MountService`
+  that changed are two `switch` cases.
 
 ### FO3. Delete from Disk in the Library and in automation
 

@@ -36,6 +36,10 @@ struct RequestedPhoto {
   bool                                  compared  = false;
   /// A command ran for the file.
   bool                                  commanded = false;
+  /// Move only: the path that the file gets, and the answer of the command.
+  stdfs::path                           destination_path;
+  std::wstring                          destination_relative_path;
+  SourceFileMoveStatus                  move_status = SourceFileMoveStatus::kFailed;
 };
 
 /// What the check found at the recorded path of a photo.
@@ -66,9 +70,14 @@ auto ReadRecordedFileState(const stdfs::path& root, const RequestedPhoto& photo)
  *
  * A mounted file whose `Image.image_path` is not below the root directory gets kFileChanged: no
  * command runs for a file outside the root, and the scan places the photo.
+ *
+ * @param other_recorded_paths When not null, receives the relative path of each mounted file of
+ *        the mount that the request does not name.
  */
 auto ReadRequest(MountStore& mounts, const MountRootRecord& mount,
-                 std::span<const sl_element_id_t> element_ids) -> std::vector<RequestedPhoto> {
+                 std::span<const sl_element_id_t>  element_ids,
+                 std::unordered_set<std::wstring>* other_recorded_paths)
+    -> std::vector<RequestedPhoto> {
   std::unordered_map<sl_element_id_t, std::size_t> index_of;
   std::vector<RequestedPhoto>                      photos;
   for (const auto element_id : element_ids) {
@@ -81,6 +90,9 @@ auto ReadRequest(MountStore& mounts, const MountRootRecord& mount,
     auto       relative_path = MountRelativePathOf(mount.root_path, location.image_path);
     const auto requested     = index_of.find(location.element_id);
     if (requested == index_of.end()) {
+      if (other_recorded_paths != nullptr && relative_path.has_value()) {
+        other_recorded_paths->insert(std::move(*relative_path));
+      }
       continue;
     }
     auto& photo    = photos[requested->second];
@@ -167,7 +179,7 @@ MountFileOperationRun::MountFileOperationRun(Storage& storage, SleeveServiceImpl
 
 auto MountFileOperationRun::Delete(std::span<const sl_element_id_t> element_ids,
                                    MountFileDisposal                disposal) -> MountFileDeletion {
-  auto                     photos = ReadRequest(mounts_, mount_, element_ids);
+  auto                     photos = ReadRequest(mounts_, mount_, element_ids, nullptr);
   MountFileDeletion        deletion;
 
   // Check, then command. A photo with no file at its path passes the check and gets no command:
@@ -223,6 +235,97 @@ auto MountFileOperationRun::Delete(std::span<const sl_element_id_t> element_ids,
   }
   deletion.failures = FailuresOf(photos);
   return deletion;
+}
+
+auto MountFileOperationRun::Move(std::span<const sl_element_id_t> element_ids,
+                                 const std::wstring&              destination_directory)
+    -> MountFileOperationResult {
+  std::unordered_set<std::wstring> other_recorded_paths;
+  auto       photos           = ReadRequest(mounts_, mount_, element_ids, &other_recorded_paths);
+  const auto destination_root = MountPathBelowRoot(mount_.root_path, destination_directory);
+
+  std::vector<stdfs::path> read_paths;
+  for (auto& photo : photos) {
+    if (photo.failure.has_value()) {
+      continue;
+    }
+    if (photo.source.has_value() && photo.source->state == SourceFileState::kMissing) {
+      photo.failure = MountFileFailureReason::kPhotoIsMissing;
+      continue;
+    }
+    if (MountParentDirectory(photo.relative_path) == destination_directory) {
+      photo.failure = MountFileFailureReason::kAlreadyInFolder;
+      continue;
+    }
+    // The file keeps its name in its stored spelling.
+    photo.destination_path = destination_root / photo.path.filename();
+    photo.destination_relative_path =
+        destination_directory.empty()
+            ? MountLastName(photo.relative_path)
+            : destination_directory + L"/" + MountLastName(photo.relative_path);
+    // A path that another photo of the mount has as its recorded path is taken, also when that
+    // file is gone: a scan would give the moved file to the other photo, and the moved photo
+    // would become missing.
+    if (other_recorded_paths.contains(photo.destination_relative_path)) {
+      photo.failure = MountFileFailureReason::kNameTaken;
+      continue;
+    }
+    // A record of another fingerprint version pairs with no path in the comparison, so its file
+    // stays where the record is.
+    if (ReadRecordedFileState(mount_.root_path, photo) != RecordedFileState::kEqualToRecord ||
+        photo.source->fingerprint_version != kSourceFileFingerprintVersion) {
+      photo.failure = MountFileFailureReason::kFileChanged;
+      continue;
+    }
+    photo.compared    = true;
+    photo.commanded   = true;
+    photo.move_status = commands_.move_exclusive(photo.path, photo.destination_path);
+    read_paths.push_back(photo.path);
+    read_paths.push_back(photo.destination_path);
+  }
+
+  // Read of the disk, comparison, and apply of the moved list only. A move that the comparison
+  // pairs with another path than the path of its command is left to the scan.
+  const auto changes = CompareWithDisk(mount_, photos, read_paths);
+  std::unordered_map<sl_element_id_t, const RequestedPhoto*> photo_of;
+  for (const auto& photo : photos) {
+    photo_of.emplace(photo.element_id, &photo);
+  }
+  MountScanChangeList moved_only;
+  for (const auto& move : changes.moved) {
+    if (move.relative_path == photo_of.at(move.element_id)->destination_relative_path) {
+      moved_only.moved.push_back(move);
+    }
+  }
+  ApplyMountChanges(mounts_, sleeve_service_, image_pool_service_, mount_, moved_only,
+                    ApplyRecordsOf(photos));
+
+  MountFileOperationResult            result;
+  std::unordered_set<sl_element_id_t> moved;
+  for (const auto& move : moved_only.moved) {
+    moved.insert(move.element_id);
+    result.element_ids.push_back(move.element_id);
+    result.image_ids.push_back(photo_of.at(move.element_id)->image_id);
+  }
+  for (auto& photo : photos) {
+    if (!photo.commanded || moved.contains(photo.element_id)) {
+      continue;
+    }
+    switch (photo.move_status) {
+      case SourceFileMoveStatus::kNameTaken:
+        photo.failure = MountFileFailureReason::kNameTaken;
+        break;
+      case SourceFileMoveStatus::kOtherVolume:
+        photo.failure = MountFileFailureReason::kOtherVolume;
+        break;
+      case SourceFileMoveStatus::kMoved:
+      case SourceFileMoveStatus::kFailed:
+        photo.failure = MountFileFailureReason::kFileStays;
+        break;
+    }
+  }
+  result.failures = FailuresOf(photos);
+  return result;
 }
 
 }  // namespace altraw

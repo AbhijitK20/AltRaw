@@ -12,8 +12,10 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -28,6 +30,12 @@
 #include "utils/file/source_file_commands.hpp"
 
 namespace altraw {
+
+/// The bytes of a file. A moved file must have the bytes that it had before.
+inline auto BytesOf(const stdfs::path& path) -> std::string {
+  std::ifstream stream(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+}
 
 /// The failures of a result in the order of the request.
 inline auto Failures(std::initializer_list<MountFileFailure> failures)
@@ -133,6 +141,30 @@ class MountServiceFileOperationTest : public MountServiceTest {
       pipeline_->DeletePipelines(removed);
     };
     return service_->DeleteFiles(request);
+  }
+
+  auto Move(mount_id_t mount_id, const std::vector<sl_element_id_t>& ids,
+            sl_element_id_t destination_folder_id) -> MountFileOperationResult {
+    MountFileMoveRequest request;
+    request.mount_id              = mount_id;
+    request.element_ids           = ids;
+    request.destination_folder_id = destination_folder_id;
+    return service_->MoveFiles(request);
+  }
+
+  /// The mounted folder with the relative path; the empty path gives the mount root folder.
+  auto FolderIdOf(mount_id_t mount_id, const std::wstring& relative_path) -> sl_element_id_t {
+    const auto mount = MountOf(mount_id);
+    if (relative_path.empty()) {
+      return mount.root_folder_id;
+    }
+    for (const auto& folder : Sleeve().ReadMountTree(mount.root_folder_id, mount_id).folders) {
+      if (folder.relative_path == relative_path) {
+        return folder.folder_id;
+      }
+    }
+    ADD_FAILURE() << "the mount has no folder with the path";
+    return 0;
   }
 
   auto HasEditHistory(sl_element_id_t file_id) -> bool {

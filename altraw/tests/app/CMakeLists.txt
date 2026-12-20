@@ -405,6 +405,7 @@ alcedo_register_test_target(MountTreeTest app)
 add_executable(MountServiceTest
   ${ALCEDO_TEST_ROOT}/app/mount_service_test.cpp
   ${ALCEDO_TEST_ROOT}/app/mount_service_file_delete_test.cpp
+  ${ALCEDO_TEST_ROOT}/app/mount_service_file_move_test.cpp
   ${ALCEDO_TEST_ROOT}/support/mount_file_operation_fixture.hpp
   ${ALCEDO_TEST_ROOT}/support/mount_service_fixture.hpp)
 target_include_directories(MountServiceTest PUBLIC ${ALCEDO_INCLUDE_DIR} ${ALCEDO_TEST_DIR})

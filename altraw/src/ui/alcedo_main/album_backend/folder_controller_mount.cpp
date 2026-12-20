@@ -68,6 +68,8 @@ auto MountCommandErrorText(std::exception_ptr error) -> QString {
         return Tr("Another photo uses this file.");
       case MountError::kFileUnreadable:
         return Tr("The file cannot be read.");
+      case MountError::kFolderNotInMount:
+        return Tr("The folder is not in this mounted folder.");
     }
     return QString::fromUtf8(e.what());
   } catch (const std::exception& e) {

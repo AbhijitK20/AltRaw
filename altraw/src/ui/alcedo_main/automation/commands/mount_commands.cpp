@@ -56,6 +56,8 @@ auto MountErrorName(MountError code) -> QString {
       return QStringLiteral("file_has_photo");
     case MountError::kFileUnreadable:
       return QStringLiteral("file_unreadable");
+    case MountError::kFolderNotInMount:
+      return QStringLiteral("folder_not_in_mount");
   }
   return QStringLiteral("unknown");
 }
