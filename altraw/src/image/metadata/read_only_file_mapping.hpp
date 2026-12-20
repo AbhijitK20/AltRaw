@@ -34,8 +34,11 @@ class ReadOnlyFileMapping {
  public:
   explicit ReadOnlyFileMapping(const std::filesystem::path& path) {
 #if defined(_WIN32)
-    file_ = CreateFileW(path.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // FILE_SHARE_DELETE: another handle can rename or delete the file during the mapping. Without
+    // it, a metadata read blocks the move or the trash command of the application for that file
+    // (ERROR_SHARING_VIOLATION).
+    file_ = CreateFileW(path.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file_ == INVALID_HANDLE_VALUE) {
       return;
     }

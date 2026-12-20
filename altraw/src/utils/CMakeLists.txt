@@ -132,3 +132,12 @@ if(WIN32)
 elseif(APPLE)
     target_link_libraries(SourceFileUtils PRIVATE "-framework Foundation")
 endif()
+
+# The commands that move, trash, and delete a source file of the user
+# (mounted_file_operations_plan.md). A separate library: SourceFileUtils only reads.
+def_library(SourceFileCommands
+    SOURCES
+        ${ALCEDO_SRC_ROOT}/utils/file/source_file_commands.cpp
+        ${ALCEDO_SRC_ROOT}/include/utils/file/source_file_commands.hpp
+    PRIVATE_DEPS Qt6::Core AlcedoLog
+)
