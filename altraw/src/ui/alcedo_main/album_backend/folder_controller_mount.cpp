@@ -23,6 +23,7 @@
 #include "image/image.hpp"
 #include "ui/alcedo_main/album_backend/folder_controller.hpp"
 #include "ui/alcedo_main/album_backend/import_export.hpp"
+#include "ui/alcedo_main/album_backend/interaction_policy_controller.hpp"
 #include "ui/alcedo_main/album_backend/library_module.hpp"
 #include "ui/alcedo_main/album_backend/path_utils.hpp"
 #include "ui/alcedo_main/album_backend/project_module.hpp"
@@ -241,10 +242,27 @@ auto FolderController::PhotoDropAction(uint elementId, uint folderUiId) const ->
     return {};
   }
   const auto node = nodes_by_path_.find(key->second);
-  if (node == nodes_by_path_.end() || node->second.mount_id_.has_value()) {
+  if (node == nodes_by_path_.end()) {
     return {};
   }
-  return QStringLiteral("link");
+  if (!node->second.mount_id_.has_value()) {
+    return QStringLiteral("link");
+  }
+  // A mounted row: the move of plan section 2.2.
+  const auto  element_id = static_cast<sl_element_id_t>(elementId);
+  const auto* summary    = FindMountSummary(*node->second.mount_id_);
+  if (summary == nullptr || summary->reachability == MountReachability::kOffline ||
+      !std::binary_search(summary->present_element_ids.begin(),
+                          summary->present_element_ids.end(), element_id)) {
+    return {};
+  }
+  // The Library row of a folder view has the folder of the view: the home folder of the photo
+  // when the view is a mounted folder. All Photos has the folder 0.
+  const auto* item = library_ != nullptr ? library_->FindAlbumItem(element_id) : nullptr;
+  if (item != nullptr && item->folder_id == node->second.element_id_) {
+    return {};
+  }
+  return QStringLiteral("move");
 }
 
 auto FolderController::MissingPhotoLocateFolder(uint elementId) const -> QUrl {
@@ -439,6 +457,54 @@ auto FolderController::StartRemoveMissingPhotos(
   return {};
 }
 
+auto FolderController::StartMoveMountedPhotos(mount_id_t                   mount_id,
+                                              std::vector<sl_element_id_t> element_ids,
+                                              sl_element_id_t              destination_folder_id,
+                                              MountedPhotoMoveDone         done) -> QString {
+  if (auto refusal = MountCommandRefusal(); !refusal.isEmpty()) {
+    return refusal;
+  }
+  auto move = std::make_shared<MountedPhotoMove>();
+  if (interaction_policy_ != nullptr) {
+    std::erase_if(element_ids, [this, &move](sl_element_id_t element_id) {
+      if (!interaction_policy_->DeleteImageRefusal(element_id).has_value()) {
+        return false;
+      }
+      move->locked_element_ids.push_back(element_id);
+      return true;
+    });
+  }
+  auto mounts = project_->handler().project()->GetMountService();
+  mount_scans_->RunMountOperation(
+      [mounts, mount_id, ids = std::move(element_ids), destination_folder_id, move] {
+        auto result = mounts->MoveFiles({.mount_id              = mount_id,
+                                         .element_ids           = ids,
+                                         .destination_folder_id = destination_folder_id});
+        move->moved_element_ids = std::move(result.element_ids);
+        move->failures          = std::move(result.failures);
+      },
+      [this, mount_id, destination_folder_id, move,
+       done = std::move(done)](std::exception_ptr error) {
+        if (!move->moved_element_ids.empty()) {
+          // A mounted folder shows its own photos: a moved photo left the shown folder. All
+          // Photos and a collection keep the photo, so the selection keeps it.
+          if (CurrentFolderMounted() && CurrentFolderElementId() != destination_folder_id) {
+            library_->selection()->Prune(move->moved_element_ids);
+          }
+          library_->RequestLibraryContentRefresh();
+          RefreshImageCounts();
+          (void)SaveProjectState();
+        }
+        // The scan removes a mounted folder whose directory holds no supported file now, and it
+        // reads each file that the move left. After a storage failure it applies the moved files.
+        mount_scans_->RequestScan(mount_id, MountScanTrigger::kDirectoryChange);
+        if (done) {
+          done(error, *move);
+        }
+      });
+  return {};
+}
+
 // ── Q_INVOKABLE commands of the panel and the image menu ────────────────────
 
 void FolderController::ReportMountCommand(std::exception_ptr         error,
@@ -537,6 +603,46 @@ void FolderController::RemoveMissingPhotos(uint folderUiId) {
   if (!refusal.isEmpty()) {
     FailMountCommand(ErrorCategory::MountOperationRefused, PL_TEXT("%1", refusal));
   }
+}
+
+auto FolderController::MoveMountedPhotos(const QVariantList& targets, uint folderUiId) -> QString {
+  const auto refuse = [this](const QString& text) {
+    FailMountCommand(ErrorCategory::MountOperationRefused, PL_TEXT("%1", text));
+    return text;
+  };
+  if (const QString refusal = UserStateChangeRefusal(interaction_policy_); !refusal.isEmpty()) {
+    return refuse(refusal);
+  }
+  const auto mount_id  = MountOfRow(folderUiId);
+  const auto folder_id = FolderElementIdForUiId(folderUiId);
+  if (!mount_id.has_value() || !folder_id.has_value()) {
+    return Tr("The collection is not a mounted folder.");
+  }
+  std::vector<sl_element_id_t>        element_ids;
+  std::unordered_set<sl_element_id_t> listed;
+  for (const QVariant& target : targets) {
+    const auto element_id = static_cast<sl_element_id_t>(
+        target.toMap().value(QStringLiteral("elementId")).toUInt());
+    if (element_id != 0 && listed.insert(element_id).second) {
+      element_ids.push_back(element_id);
+    }
+  }
+  if (element_ids.empty()) {
+    return refuse(Tr("No valid images selected."));
+  }
+  const auto refusal = StartMoveMountedPhotos(
+      *mount_id, std::move(element_ids), *folder_id,
+      [this](std::exception_ptr error, const MountedPhotoMove& move) {
+        const QString message = error ? MountCommandErrorText(error)
+                                      : MountedPhotoMoveMessages(move).join(QLatin1Char(' '));
+        // A move with no moved photo leaves the status line: the snackbar has the reasons.
+        if (error || !move.moved_element_ids.empty()) {
+          ReportMountCommand(error, PL_TEXT("%1", message));
+        }
+        emit MountedPhotoMoveFinished(message);
+        emit mountedPhotoMoveFinished(message);
+      });
+  return refusal.isEmpty() ? refusal : refuse(refusal);
 }
 
 void FolderController::LocateMissingPhoto(uint elementId, const QUrl& file) {

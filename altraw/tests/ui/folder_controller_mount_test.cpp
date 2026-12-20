@@ -4,6 +4,8 @@
 // Mounted Folder Plan, MF6 (#988) and MF8 (#990): the mount fields of the folder rows and the
 // mount commands of FolderController, in an ApplicationModuleHost with a real project, a real
 // scan coordinator, and real directories.
+// Mounted File Operations Plan, FO4 and FO5: the target rule of a photo drop, and the move of
+// the files of mounted photos to a folder of their mount.
 
 #include <OpenImageIO/imageio.h>
 #include <gtest/gtest.h>
@@ -33,7 +35,11 @@
 #include "ui/album_backend_test_fixture.hpp"
 #include "ui/alcedo_main/album_backend/application_module_host.hpp"
 #include "ui/alcedo_main/album_backend/folder_controller.hpp"
+#include "ui/alcedo_main/album_backend/import_export.hpp"
 #include "ui/alcedo_main/album_backend/library_module.hpp"
+#include "ui/alcedo_main/album_backend/library_selection.hpp"
+#include "ui/alcedo_main/album_backend/mount_scan_coordinator.hpp"
+#include "ui/alcedo_main/album_backend/mounted_photo_move.hpp"
 #include "ui/mounted_library_fixture.hpp"
 
 namespace altraw::ui::test {
@@ -41,7 +47,76 @@ namespace {
 
 namespace stdfs = std::filesystem;
 
-class FolderControllerMountTest : public MountedLibraryFixture {};
+auto TargetOf(sl_element_id_t element_id) -> QVariantMap {
+  return QVariantMap{{"elementId", static_cast<uint>(element_id)}};
+}
+
+class FolderControllerMountTest : public MountedLibraryFixture {
+ protected:
+  auto RowId(const QString& name) -> uint {
+    const auto row = RowNamed(name);
+    EXPECT_TRUE(row.has_value()) << name.toStdString();
+    return row.has_value() ? row->value("folderId").toUInt() : 0;
+  }
+
+  /// The move of a photo drop (FolderController::MoveMountedPhotos) to its
+  /// MountedPhotoMoveFinished message and the end of the scan that it requested.
+  auto MoveAsUser(const QVariantList& targets, uint folder_ui_id) -> QString {
+    QSignalSpy    finished(&Folders(), &FolderController::MountedPhotoMoveFinished);
+    const QString refusal = Folders().MoveMountedPhotos(targets, folder_ui_id);
+    if (!refusal.isEmpty()) {
+      ADD_FAILURE() << "The move did not start: " << refusal.toStdString();
+      return {};
+    }
+    if (!WaitFor([&finished] { return finished.count() > 0; }, 60000)) {
+      ADD_FAILURE() << "The move did not end.";
+      return {};
+    }
+    const QString message = finished.takeFirst().at(0).toString();
+    EXPECT_TRUE(WaitFor([this] { return !backend_.mount_scans()->HasPendingScans(); }));
+    // The end of the move and of its scan start a count read, which carries the mount states.
+    ProcessEvents(300);
+    return message;
+  }
+};
+
+// Mounted File Operations Plan, section 2.3: one message for each result of a move, and none for
+// a photo that is in the destination folder already.
+TEST(MountedPhotoMoveMessagesTest, EachResultOfAMoveHasItsMessage) {
+  EXPECT_TRUE(MountedPhotoMoveMessages({}).isEmpty());
+
+  MountedPhotoMove one;
+  one.moved_element_ids = {1};
+  one.failures          = {{2, MountFileFailureReason::kNameTaken},
+                           {3, MountFileFailureReason::kAlreadyInFolder}};
+  EXPECT_EQ(MountedPhotoMoveMessages(one),
+            (QStringList{QStringLiteral("Moved 1 photo."),
+                         QStringLiteral(
+                             "The file stays: the folder has a file with the same name.")}));
+
+  MountedPhotoMove many;
+  many.moved_element_ids  = {1, 2, 3};
+  many.failures           = {{4, MountFileFailureReason::kNameTaken},
+                             {5, MountFileFailureReason::kNameTaken},
+                             {6, MountFileFailureReason::kFileChanged},
+                             {7, MountFileFailureReason::kOtherVolume},
+                             {8, MountFileFailureReason::kFileStays},
+                             {9, MountFileFailureReason::kNotInMount},
+                             {10, MountFileFailureReason::kPhotoIsMissing}};
+  many.locked_element_ids = {11};
+  EXPECT_EQ(
+      MountedPhotoMoveMessages(many),
+      (QStringList{
+          QStringLiteral("Moved 3 photos."),
+          QStringLiteral("2 files stay: the folder has a file with the same name."),
+          QStringLiteral(
+              "The file changed on the disk. The folder is read again. Try the move again."),
+          QStringLiteral("The file stays: the folder is on another volume."),
+          QStringLiteral("The file could not be moved. Another application uses it, or the "
+                         "folder is read-only."),
+          QStringLiteral("2 photos are not in this mounted folder and stay."),
+          QStringLiteral("1 photo stays while a task changes it.")}));
+}
 
 // Issue #1078: the Library row reads the photos directly in the library root and counts the root
 // and the ordinary collections, without the mount trees. All Photos reads and counts every photo.
@@ -187,22 +262,183 @@ TEST_F(FolderControllerMountTest, PhotoDropActionLinksToAnOrdinaryCollection) {
   EXPECT_EQ(Folders().PhotoDropAction(999999, album), QStringLiteral("link"));
 }
 
-// The library root, a mount root, a mounted folder, a row id of no row, and a drag with no photo
-// take no drop.
-TEST_F(FolderControllerMountTest, PhotoDropActionRefusesTheLibraryRootAndAMountedFolder) {
-  ASSERT_NO_FATAL_FAILURE(MountTrip());
-  ASSERT_NE(Folders().CreateFolderIn(0, QStringLiteral("Album")), 0u);
-  ASSERT_TRUE(WaitFor([this] { return RowNamed("Album").has_value(); }));
-  const uint album   = RowNamed("Album")->value("folderId").toUInt();
-  const uint trip    = RowNamed("Trip")->value("folderId").toUInt();
-  const uint day     = RowNamed("Day1")->value("folderId").toUInt();
-  const uint mounted = static_cast<uint>(Summary().present_element_ids.front());
+// Section 2.2: a mount root and a mounted folder take a present photo of their mount. A view of
+// several folders (the library root here) has no folder of the photo, so each row of the mount
+// answers `move`; the view of a mounted folder refuses the row of that folder only.
+TEST_F(FolderControllerMountTest, PhotoDropActionMovesToAnotherFolderOfTheMountOfThePhoto) {
+  ASSERT_NO_FATAL_FAILURE(MountTripAndFindPhotos());
+  const uint trip = RowId("Trip");
+  const uint day  = RowId("Day1");
 
-  EXPECT_TRUE(Folders().PhotoDropAction(mounted, 0).isEmpty());
-  EXPECT_TRUE(Folders().PhotoDropAction(mounted, trip).isEmpty());
-  EXPECT_TRUE(Folders().PhotoDropAction(mounted, day).isEmpty());
-  EXPECT_TRUE(Folders().PhotoDropAction(mounted, 777777).isEmpty());
-  EXPECT_TRUE(Folders().PhotoDropAction(0, album).isEmpty());
+  EXPECT_EQ(Folders().PhotoDropAction(static_cast<uint>(a_id_), day), QStringLiteral("move"));
+  EXPECT_EQ(Folders().PhotoDropAction(static_cast<uint>(b_id_), trip), QStringLiteral("move"));
+
+  Folders().SelectFolder(day);
+  ASSERT_TRUE(WaitFor([this] { return backend_.library()->Thumbnails().size() == 1; }));
+  EXPECT_EQ(Folders().PhotoDropAction(static_cast<uint>(b_id_), trip), QStringLiteral("move"));
+  EXPECT_TRUE(Folders().PhotoDropAction(static_cast<uint>(b_id_), day).isEmpty());
+}
+
+// The library root, a row id of no row, a drag with no photo, the folder that shows the photo, a
+// folder of another mount, an ordinary photo, and an offline mount take no drop.
+TEST_F(FolderControllerMountTest,
+       PhotoDropActionRefusesTheHomeFolderAnotherMountAnOfflineMountAndAnOrdinaryPhoto) {
+  ASSERT_NO_FATAL_FAILURE(MountTripAndFindPhotos());
+  ASSERT_NO_FATAL_FAILURE(ImportOrdinaryPhoto());
+  WriteJpeg(disk_ / "Second" / "s.jpg", 7);
+  Folders().MountFolder(QUrl::fromLocalFile(PathToQString(disk_ / "Second")));
+  ASSERT_TRUE(WaitFor([this] {
+    return RowNamed("Second").has_value() && ProjectPhotoCount() == 4 &&
+           !backend_.mount_scans()->HasPendingScans() && Folders().MountSummaries().size() == 2 &&
+           Folders().MountSummaries().back().present_element_ids.size() == 1;
+  }));
+  const uint trip   = RowId("Trip");
+  const uint day    = RowId("Day1");
+  const uint second = RowId("Second");
+  const uint a      = static_cast<uint>(a_id_);
+  const uint s      = static_cast<uint>(Folders().MountSummaries().back().present_element_ids[0]);
+
+  EXPECT_TRUE(Folders().PhotoDropAction(a, 0).isEmpty());
+  EXPECT_TRUE(Folders().PhotoDropAction(a, 777777).isEmpty());
+  EXPECT_TRUE(Folders().PhotoDropAction(0, day).isEmpty());
+  EXPECT_TRUE(Folders().PhotoDropAction(a, second).isEmpty());
+  EXPECT_TRUE(Folders().PhotoDropAction(s, day).isEmpty());
+  EXPECT_TRUE(Folders().PhotoDropAction(static_cast<uint>(ordinary_id_), day).isEmpty());
+  EXPECT_EQ(Folders().PhotoDropAction(s, second), QStringLiteral("move"));
+
+  // The folder that shows the photo is its folder.
+  Folders().SelectFolder(trip);
+  ASSERT_TRUE(WaitFor([this] {
+    const auto shown = backend_.library()->Thumbnails();
+    return shown.size() == 1 && shown.front().toMap().value("elementId").toUInt() == a_id_;
+  }));
+  EXPECT_TRUE(Folders().PhotoDropAction(a, trip).isEmpty());
+  EXPECT_EQ(Folders().PhotoDropAction(a, day), QStringLiteral("move"));
+
+  std::filesystem::rename(disk_ / "Trip", disk_ / "Trip 2026");
+  ASSERT_NO_FATAL_FAILURE(Synchronize());
+  ASSERT_TRUE(WaitFor([this] { return RowNamed("Trip")->value("mountOffline").toBool(); }));
+  EXPECT_TRUE(Folders().PhotoDropAction(a, RowId("Day1")).isEmpty());
+}
+
+// Section 2.3: the file is in the directory of the destination folder, with its name. The photo
+// keeps its element. The row of the destination counts the photo (the row of the mount root
+// counts each photo of the mount), and a scan changes nothing.
+TEST_F(FolderControllerMountTest, MoveMountedPhotosMovesTheFileAndKeepsThePhoto) {
+  ASSERT_NO_FATAL_FAILURE(MountTripAndFindPhotos());
+  ASSERT_EQ(RowNamed("Trip")->value("imageCount").toLongLong(), 2);
+  ASSERT_EQ(RowNamed("Day1")->value("imageCount").toLongLong(), 1);
+  auto ids = std::vector{a_id_, b_id_};
+  std::sort(ids.begin(), ids.end());
+
+  EXPECT_EQ(MoveAsUser({TargetOf(a_id_)}, RowId("Day1")), QStringLiteral("Moved 1 photo."));
+
+  EXPECT_FALSE(stdfs::exists(a_path_));
+  EXPECT_TRUE(stdfs::exists(disk_ / "Trip" / "Day1" / "a.jpg"));
+  EXPECT_TRUE(stdfs::exists(b_path_));
+  ASSERT_TRUE(
+      WaitFor([this] { return RowNamed("Day1")->value("imageCount").toLongLong() == 2; }));
+  EXPECT_EQ(RowNamed("Trip")->value("imageCount").toLongLong(), 2);
+  EXPECT_EQ(ProjectPhotoCount(), 2);
+  EXPECT_EQ(Summary().present_element_ids, ids);
+  EXPECT_EQ(Summary().missing_count, 0u);
+
+  // The Library shows the photo in the destination folder.
+  Folders().SelectFolder(RowId("Day1"));
+  ASSERT_TRUE(WaitFor([this] { return backend_.library()->Thumbnails().size() == 2; }));
+  EXPECT_NE(backend_.library()->FindAlbumItem(a_id_), nullptr);
+
+  ASSERT_NO_FATAL_FAILURE(Synchronize());
+  EXPECT_EQ(Summary().present_element_ids, ids);
+  EXPECT_EQ(Summary().missing_count, 0u);
+  EXPECT_EQ(RowNamed("Day1")->value("imageCount").toLongLong(), 2);
+}
+
+// A move replaces no file (FP5): a file with the name in the destination keeps both files and
+// both photos.
+TEST_F(FolderControllerMountTest, MoveToATakenNameReportsTheFileAndKeepsBothPhotos) {
+  ASSERT_NO_FATAL_FAILURE(MountTripAndFindPhotos());
+  WriteJpeg(disk_ / "Trip" / "b.jpg", 5);
+  ASSERT_NO_FATAL_FAILURE(Synchronize());
+  ASSERT_TRUE(WaitFor([this] { return ProjectPhotoCount() == 3; }));
+  const auto      present = Summary().present_element_ids;
+  sl_element_id_t taken   = 0;
+  for (const auto id : present) {
+    if (id != a_id_ && id != b_id_) {
+      taken = id;
+    }
+  }
+  ASSERT_NE(taken, 0u);
+
+  EXPECT_EQ(MoveAsUser({TargetOf(taken)}, RowId("Day1")),
+            QStringLiteral("The file stays: the folder has a file with the same name."));
+
+  EXPECT_TRUE(stdfs::exists(disk_ / "Trip" / "b.jpg"));
+  EXPECT_TRUE(stdfs::exists(b_path_));
+  EXPECT_EQ(Summary().present_element_ids, present);
+  EXPECT_EQ(Summary().missing_count, 0u);
+  EXPECT_EQ(RowNamed("Trip")->value("imageCount").toLongLong(), 3);
+  EXPECT_EQ(RowNamed("Day1")->value("imageCount").toLongLong(), 1);
+}
+
+TEST_F(FolderControllerMountTest, MoveIsRefusedWhileAnImportRuns) {
+  ASSERT_NO_FATAL_FAILURE(MountTripAndFindPhotos());
+  const uint day = RowId("Day1");
+  WriteJpeg(temp_dir_ / "Other" / "c.jpg", 3);
+  QSignalSpy finished(&Folders(), &FolderController::MountedPhotoMoveFinished);
+
+  backend_.import_export()->StartImport({PathToQString(temp_dir_ / "Other" / "c.jpg")});
+  ASSERT_TRUE(backend_.import_export()->ImportRunning());
+  EXPECT_EQ(Folders().MoveMountedPhotos({TargetOf(a_id_)}, day),
+            QStringLiteral("Cannot change a mounted folder while import is running."));
+
+  ASSERT_TRUE(WaitFor([this] {
+    return !backend_.import_export()->ImportRunning() && !backend_.mount_scans()->HasPendingScans();
+  }));
+  ProcessEvents(300);
+  EXPECT_EQ(finished.count(), 0);
+  EXPECT_TRUE(stdfs::exists(a_path_));
+  EXPECT_FALSE(stdfs::exists(disk_ / "Trip" / "Day1" / "a.jpg"));
+}
+
+// Section 2.5: the scan after the move applies the folder rules. The directory of Day1 holds no
+// supported file after the move of its last photo, so the scan removes the mounted folder.
+TEST_F(FolderControllerMountTest, MoveRequestsAScanOfTheMount) {
+  ASSERT_NO_FATAL_FAILURE(MountTripAndFindPhotos());
+
+  EXPECT_EQ(MoveAsUser({TargetOf(b_id_)}, RowId("Trip")), QStringLiteral("Moved 1 photo."));
+
+  EXPECT_TRUE(stdfs::exists(disk_ / "Trip" / "b.jpg"));
+  ASSERT_TRUE(WaitFor([this] { return !RowNamed("Day1").has_value(); }));
+  ASSERT_TRUE(
+      WaitFor([this] { return RowNamed("Trip")->value("imageCount").toLongLong() == 2; }));
+  EXPECT_EQ(Summary().present_count, 2u);
+  EXPECT_EQ(Summary().missing_count, 0u);
+}
+
+// A mounted folder shows its own photos: a moved photo leaves the selection of that view. All
+// Photos still shows the photo, so its selection keeps it.
+TEST_F(FolderControllerMountTest, MoveTakesThePhotoOutOfTheSelectionOfItsMountedFolderOnly) {
+  ASSERT_NO_FATAL_FAILURE(MountTripAndFindPhotos());
+  WriteJpeg(disk_ / "Trip" / "Day1" / "d.jpg", 4);
+  ASSERT_NO_FATAL_FAILURE(Synchronize());
+  ASSERT_TRUE(WaitFor([this] { return ProjectPhotoCount() == 3; }));
+  auto* selection = backend_.library()->selection();
+
+  Folders().SelectFolder(0);
+  ASSERT_TRUE(WaitFor([this] { return backend_.library()->Thumbnails().size() == 3; }));
+  selection->Replace(QVariantList{TargetOf(a_id_)});
+  ASSERT_TRUE(selection->IsSelected(static_cast<uint>(a_id_)));
+  EXPECT_EQ(MoveAsUser({TargetOf(a_id_)}, RowId("Day1")), QStringLiteral("Moved 1 photo."));
+  EXPECT_TRUE(selection->IsSelected(static_cast<uint>(a_id_)));
+
+  Folders().SelectFolder(RowId("Day1"));
+  ASSERT_TRUE(WaitFor([this] { return backend_.library()->Thumbnails().size() == 3; }));
+  selection->Replace(QVariantList{TargetOf(a_id_), TargetOf(b_id_)});
+  ASSERT_EQ(selection->SelectedCount(), 2);
+  EXPECT_EQ(MoveAsUser({TargetOf(b_id_)}, RowId("Trip")), QStringLiteral("Moved 1 photo."));
+  EXPECT_FALSE(selection->IsSelected(static_cast<uint>(b_id_)));
+  EXPECT_TRUE(selection->IsSelected(static_cast<uint>(a_id_)));
 }
 
 TEST_F(FolderControllerMountTest, OfflineMountRowReportsOfflineUntilLocateFolder) {
