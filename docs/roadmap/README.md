@@ -30,6 +30,9 @@ use their own top-level category.
 - [Library Search Performance, Recall, and Project Size Plan](altraw/storage/library_search_and_project_size_plan.md)
 - [Mounted Folder Plan](altraw/storage/mounted_folder_plan.md): a collection that mirrors
   a disk directory through a one-way scan; tracking issue #991
+- [Mounted File Operations Plan](altraw/storage/mounted_file_operations_plan.md): delete and
+  move of the files of mounted photos, with the disk as the only source of truth; tracking
+  issue #1620
 - [Sleeve Node Cache Plan](altraw/storage/sleeve_node_cache_plan.md): resident folder
   tree, file entries on demand, and a dirty list for the sleeve file system; tracking issue #1148
 - [Project Maintenance Plan](altraw/storage/project_maintenance_plan.md)

@@ -7,6 +7,10 @@ checks of MF6 and MF8 in the application are open.
 
 Parent: [Roadmap](../../README.md).
 
+Later plan: the [Mounted File Operations Plan](mounted_file_operations_plan.md) (2026-12-19,
+#1620) replaces D1 and P7 for the delete and the move of a photo file. The application follows
+this plan until the phases of that plan are merged.
+
 Direct prerequisite: the storage boundary that the
 [Storage Query Boundary Plan](storage_query_boundary_plan.md) describes. This plan adds tables and
 store operations inside that boundary. It does not replace it.

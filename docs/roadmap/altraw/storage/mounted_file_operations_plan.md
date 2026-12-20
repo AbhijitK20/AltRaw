@@ -1,0 +1,1104 @@
+# Mounted File Operations Plan
+
+Date: 2026-12-19
+
+Status: **planned**. No phase has implementation evidence.
+
+Parent: [Roadmap](../../README.md).
+
+Direct prerequisite: the [Mounted Folder Plan](mounted_folder_plan.md), phases MF1 to MF8, which
+are merged. This plan replaces its decisions D1 and P7 for two operations: the delete and the move
+of a photo file. Its other decisions stay.
+
+Tracking issue: [#1620](https://github.com/zidage/AltRaw/issues/1620). Phase issues:
+FO1 #1621, FO2 #1622, FO3 #1623, FO4 #1624.
+
+Source audit revision: `c12393a5b` on `main`.
+
+Unless a path starts with `altraw/` or `docs/`, it is relative to `altraw/src/`.
+Test paths are relative to `altraw/`.
+
+Section 14 defines the terms and parameters that this plan uses. The terms of the Mounted Folder
+Plan, section 14, apply too.
+
+---
+
+## 1. Decision record
+
+### 1.1 User goal
+
+A user who works in a mounted folder wants to delete a photo and to move a photo to another
+folder of the mount without a change to the file manager. The file on the disk must follow the
+command, because a mounted folder shows the disk.
+
+The disk stays the only source of the structure. AltRaw gives the command to the operating
+system. When the command has ended, AltRaw reads the disk and makes the library equal to it, in
+the one direction of the scan.
+
+### 1.2 Approved decisions
+
+The user approved these decisions on 2026-12-19.
+
+| Id | Decision |
+| --- | --- |
+| FD1 | AltRaw can delete and move the file of a mounted photo. This replaces D1 of the Mounted Folder Plan for these two operations. |
+| FD2 | The disk is the only source of truth. The operation gives a command to the operating system. Each library change of the operation comes from a read of the disk after the command has ended. The return value of a command changes no library data. |
+| FD3 | A mounted photo whose file the user deleted leaves the project with its edit history and its Versions. This is the result of the library delete of an ordinary photo. |
+| FD4 | The operation applies to the file of the photo only. A file with the same base name (a sidecar of another application, the JPEG of a RAW and JPEG pair) stays. AltRaw has no rule for such files. |
+| FD5 | The delete moves the file to the trash of the operating system. The dialog has the check box **Delete permanently**. Only a checked box deletes a file permanently. Many users have no trash on a drive, so the permanent delete must be available. |
+| FD6 | The confirmation dialog states the loss in strong words. |
+
+### 1.3 Decisions made in this plan
+
+| Id | Decision | Reason |
+| --- | --- | --- |
+| FP1 | The scope is the photo file: delete, and move to a folder of the same mount. | The comparison of a scan pairs a lost record with a new path inside one mount. A file that moves to another mount is missing in the first mount and new in the second, and the photo loses its edits. |
+| FP2 | The read of the disk after the command is the comparison of the scan (`BuildMountScanChangeList`), with the records and the paths of the operation as its input. An ordinary scan of the mount follows. | One comparison function gives one rule set. The operation gets its result at once and does not wait for a listing of the whole directory. The ordinary scan applies the folder rules. |
+| FP3 | The operation stores no record of its intent. | When AltRaw stops between the command and the read, the next scan finds each file where it is. A deleted file shows as a missing photo with its edits, and **Remove Missing Photos** removes it. No stored state can disagree with the disk. |
+| FP4 | Before the command, the file at the recorded path must have the byte size and the modification time of its source record, and the root directory must be on the recorded volume. A file that fails the check stays, and the scan reads it. | The library must not command a change of a file that it did not see. A root path on another volume can hold other files (#1021). |
+| FP5 | A move never replaces a file. When the destination directory has an entry with the name, the file stays where it is. AltRaw does not rename a file. | `rename()` replaces the destination silently on each tested file system (section 4.2). A replaced file cannot be restored. |
+| FP6 | On a volume that refuses the exclusive rename with `ENOTSUP` or `EINVAL`, the move reads the destination name first and then calls the plain rename. | exFAT on macOS answers `ENOTSUP` for a free name (section 4.2). The exclusive rename still refuses an existing name on that volume, so the first call catches the usual conflict. The time between the read and the rename is the remaining risk. |
+| FP7 | The trash command is `QFile::moveToTrash`. | It calls the trash of each platform and deletes no file permanently (section 4.3). |
+| FP8 | With the box clear, a file that the trash cannot take stays on the disk and in the library. The result message names the check box. | FD5: only a checked box deletes permanently. |
+| FP9 | The check box is clear each time the dialog opens. No preference stores it. | A stored permanent delete would run without the user reading the warning. |
+| FP10 | A delete of a missing mounted photo removes the photo from the project and calls no file command. | The file is gone already. The photo has the state that the delete of a present photo produces after its read of the disk. |
+| FP11 | The automation command `library.delete` deletes the file of a mounted photo only with the new parameter `mounted_files: "trash"`. It has no permanent delete. The new command `library.mount.move` moves photos. | An agent script that exists today must not start to delete files. An agent cannot read the warning of FD6. |
+| FP12 | `ReadOnlyFileMapping` opens the file with `FILE_SHARE_DELETE` on Windows. | Without the flag, a metadata read of AltRaw blocks its own delete or move of that file. |
+| FP13 | In a mounted folder and at the library root, the menu item of a mounted photo is **Delete from Disk...**. In an ordinary collection, **Remove from Album** stays and removes the link only. | The label shows the effect before the dialog opens. |
+
+### 1.4 Rejected options that must not return
+
+- A library change from the return value of a file command. The read of the disk is the only input.
+- A stored list of pending file operations, or an undo list of file operations in the project.
+- A permanent delete as the silent result of a failed move to the trash.
+- A move that replaces a file, or that gives the file a new name to avoid a conflict.
+- A copy and a delete of the source as a move between volumes.
+- A delete or a move of companion files.
+- `std::filesystem::rename` and `QFile::rename` for the move. Both can replace the destination.
+
+---
+
+## 2. Product design specification
+
+### 2.1 Delete a mounted photo
+
+The image menu of the Library has one delete item. Its label and its effect come from the
+clicked photo and the selected folder. The menu reads the clicked photo only (#1135).
+
+| Selected folder | Clicked photo | Label | Effect on the clicked photo |
+| --- | --- | --- | --- |
+| Library root or All Photos | Ordinary | **Delete** | Leaves the project. The file stays. Unchanged. |
+| Library root or All Photos | Mounted | **Delete from Disk...** | The file is deleted. The photo leaves the project. |
+| Mounted folder | Mounted | **Delete from Disk...** | The file is deleted. The photo leaves the project. |
+| Ordinary collection | Ordinary or mounted | **Remove from Album** | The link is removed. Unchanged. |
+
+The command applies to the selection when the selection holds the clicked photo. Each photo
+takes its own rule: an ordinary photo of the selection leaves the project and keeps its file, and
+a mounted photo is deleted with its file. A missing mounted photo leaves the project (FP10). A
+photo that a task locks is skipped, as today.
+
+The dialog for a delete with one mounted photo or more:
+
+```text
++--------------------------------------------------------------+
+|  Delete Files from Disk                                      |
+|                                                              |
+|  Delete 12 photos and their files?                           |
+|                                                              |
+|  The files move to the Trash. The edit history and the       |
+|  Versions of the photos are removed.                         |
+|                                                              |
+|  [ ] Delete permanently                                      |
+|                                                              |
+|                                  [ Cancel ]  [ Delete Files ]|
++--------------------------------------------------------------+
+```
+
+With the box checked:
+
+```text
++--------------------------------------------------------------+
+|  Delete Files from Disk                                      |
+|                                                              |
+|  Delete 12 photos and their files?                           |
+|                                                              |
+|  The files are deleted from the disk permanently. They       |
+|  cannot be restored. The edit history and the Versions of    |
+|  the photos are removed.                                     |
+|                                                              |
+|  [x] Delete permanently                                      |
+|                                                              |
+|                           [ Cancel ]  [ Delete Permanently ] |
++--------------------------------------------------------------+
+```
+
+- The title is **Delete Files from Disk**.
+- The first line gives the count of mounted photos: `Delete this photo and its file?` or
+  `Delete %1 photos and their files?`.
+- The second paragraph names the trash of the platform: `Recycle Bin` on Windows, `Trash` on
+  macOS and Linux.
+- With the box checked, the second paragraph has `colDanger` as its text color, and the confirm
+  button has the label **Delete Permanently**. The confirm button has the danger fill in both
+  states.
+- When the selection also holds ordinary photos, one line follows the second paragraph:
+  `%1 other photos leave the project. Their files stay on the disk.`
+- When the selection also holds missing mounted photos, they count in the first line. They have no
+  file.
+- The box is clear when the dialog opens (FP9). **Cancel** has the focus when the dialog opens.
+  The Return key does not confirm.
+- A delete with no mounted photo opens the dialog of today with no change.
+
+Result messages, in the snackbar of the Library:
+
+| Result | Message |
+| --- | --- |
+| Each file is gone | No message. The photos leave the grid. |
+| Files stay after the trash command | `%1 files could not be moved to the Trash. Select "Delete permanently" to delete them.` |
+| Files stay after the permanent delete | `%1 files could not be deleted. Another application uses them, or the folder is read-only.` |
+| Files changed on the disk (FP4) | `%1 files changed on the disk. The folder is read again. Try the delete again.` |
+| The mount is offline | `The folder is offline. No file was deleted.` |
+
+A message gives the name of the trash of the platform. Several results give one message for each
+result, in the order of the table.
+
+### 2.2 Move a mounted photo
+
+The image menu has the item **Move to Folder...** below **Add to**. It is enabled when the clicked
+photo is a mounted photo whose file is present. It is absent for an ordinary photo.
+
+The command opens the **Move to Folder** dialog:
+
+```text
++----------------------------------------------+
+|  Move to Folder                              |
+|                                              |
+|  v  2026 Japan                               |
+|        Day 1                                 |
+|        Day 2                 (current)       |
+|        Selects                               |
+|                                              |
+|                    [ Cancel ]  [ Move 12 ]   |
++----------------------------------------------+
+```
+
+- The tree shows the mount root and the mounted folders of the mount of the clicked photo. It
+  reuses `CollectionPickerTree`.
+- The folder that holds the clicked photo has the mark `current` and cannot be selected.
+- The confirm button is disabled until a folder is selected. Its label is `Move` or `Move %1`.
+- The command applies to the photos of the selection that are present photos of the same mount.
+  The other photos of the selection stay, and the result message gives their count.
+- The file keeps its name. The photo keeps its element, its edit history, its Versions, its
+  marks, and its links to ordinary collections. Its mounted folder becomes the destination.
+- The tree shows the folders that the last scan stored. A directory with no supported image file
+  has no folder and is no destination. The creation of a directory is not part of this plan.
+
+Result messages:
+
+| Result | Message |
+| --- | --- |
+| Each file moved | `Moved %1 photos.` |
+| A name is taken in the destination (FP5) | `%1 files stay: the folder has a file with the same name.` |
+| Files changed on the disk (FP4) | `%1 files changed on the disk. The folder is read again. Try the move again.` |
+| The destination is on another volume | `%1 files stay: the folder is on another volume.` |
+| Another failure | `%1 files could not be moved. Another application uses them, or the folder is read-only.` |
+| Photos of another mount, missing photos, ordinary photos | `%1 photos are not in this mounted folder and stay.` |
+
+### 2.3 Data rules
+
+- **Identity.** The element id and the image id of a moved photo stay. A deleted photo is
+  removed as **Remove Missing Photos** removes a missing photo: the element, its links, its
+  source record, its Image row, its pipelines, and its edit history.
+- **Writers.** The comparison result is the only input of the library change. For a mounted file,
+  `Image.image_path`, the home link, the element name, and the source record have the writers of
+  the Mounted Folder Plan (P2): the apply step of the scan, and Locate. This plan adds the apply
+  step of the operation, which runs the code of the scan.
+- **No new stored field.** The project file version stays. No table and no column is added
+  (FP3).
+- **Order of one operation.** Check (FP4), command, read of the disk, comparison, apply. A file
+  takes each step in this order. The operation does not apply a change for a file whose read
+  failed.
+- **File names.** The move keeps the name of the file on the disk, in its stored spelling. The
+  comparison uses names in Unicode NFC, as the listing does.
+
+### 2.4 Asynchronous behavior
+
+- The delete of mounted photos runs in the delete worker of `ImageController`, in the
+  `ImageDelete` background task of the whole delete. The worker starts when no scan worker writes
+  the project (`MountScanHold::WhenReady`, #1016), as today.
+- The move runs on the worker of `MountScanCoordinator::RunMountOperation`, as Locate and Remove
+  Missing Photos do.
+- `MountService` runs one mutating operation at a time (`operation_mutex_`). A file operation and
+  a scan of any mount do not run together.
+- The UI thread gives the command and takes the result in a callback. It does not wait.
+- An operation has no cancel. The trash command of 200 files took 40 ms on APFS and about 4 s on
+  exFAT (section 4.2). A project close waits for the worker, as it waits for a scan (#1014).
+- After the operation, the UI backend requests an ordinary scan of each mount of the operation
+  (`MountScanCoordinator::RequestScan` with `MountScanTrigger::kDirectoryChange`). That scan
+  applies the folder rules: a mounted folder whose directory holds no supported image file is
+  removed. The scan shows a task only when it changes the library (P12).
+- This plan adds no version, token, or stale-result check. The existing mutex and the existing
+  hold give the order.
+
+---
+
+## 3. Scope
+
+### 3.1 Included work by module
+
+| Module | Responsibility |
+| --- | --- |
+| Source file utilities (`utils/file`) | The three file commands: exclusive move in one volume, move to the trash, permanent delete. |
+| Image metadata (`image/metadata`) | The share mode of `ReadOnlyFileMapping` on Windows. |
+| Mount service (`app`) | `DeleteFiles` and `MoveFiles`: check, command, read, comparison, apply. |
+| Album backend (`ui/alcedo_main/album_backend`) | The mounted part of the delete job; the move command; the scan request after an operation. |
+| QML (`ui/alcedo_main/qml`) | The delete dialog with the check box, the menu labels, the Move to Folder dialog, the result messages. |
+| Automation | `library.delete` parameter `mounted_files`; command `library.mount.move`. |
+| Documents | `docs/mounted_folders.md`; the alcedo-skills command reference. |
+
+### 3.2 Explicit exclusions
+
+- Create, rename, move, or delete of a directory. The Mounted Folder Plan decision D6 stays.
+- A move to another mount, to another volume, or out of the mounted directory (FP1).
+- The copy of a dropped file into a mounted directory (Mounted Folder Plan, P10).
+- Companion files (FD4).
+- A delete of the file of an ordinary photo. The library delete of an ordinary photo keeps the
+  file, as today.
+- A restore command for a file in the trash. The user restores it with the file manager, and the
+  scan imports it as a new photo (FD3).
+- A photo drag from the grid to the Collections panel. The Library has no photo drag today
+  (section 4.1).
+
+### 3.3 Related plans
+
+| Plan | Relation |
+| --- | --- |
+| [Mounted Folder Plan](mounted_folder_plan.md) | Extends. Replaces D1 and P7 for delete and move. Uses the comparison, the apply step, the hold, and the mount operation worker. |
+| [Storage Query Boundary Plan](storage_query_boundary_plan.md) | Depends on. This plan adds no SQL statement. |
+| [CLI and MCP Automation Plan](../automation/cli_mcp_automation_plan.md) | Extends with one parameter and one command. |
+
+---
+
+## 4. Current source audit
+
+### 4.1 Source
+
+| Area | Current owner and path | Current behavior | Required change |
+| --- | --- | --- | --- |
+| Mount service | `MountService`, `include/app/mount_service.hpp`, `app/mount_service.cpp` | Never writes to the directory. One `operation_mutex_`. `RemoveMissingPhotos` removes each missing photo of a mount through `SleeveServiceImpl::DeleteMissingMountedFiles(mount_id, file_ids)`, the `MountEditDataRemoval` callable, and `ImagePoolService::RemoveBatch`. | `DeleteFiles`, `MoveFiles`. |
+| Apply step | `MountScanRun::ApplyFirstBatch`, `app/mount_service.cpp` | A private member of the scan. Writes the tree (`ApplyMountTreeChanges`), then `Image.image_path` (`WriteImageLocations`), then the source records (`UpsertSourceFiles`). | A function that the scan and the operations call. |
+| Comparison | `BuildMountScanChangeList`, `include/app/mount_scan_change_list.hpp` | Takes `MountScanRecords` and a `MountDirectoryListing`. Reads the fingerprint of a new path only when a lost record has its byte size. | None. |
+| One file read | `ReadMountDirectoryFile`, `include/utils/file/mount_directory_listing.hpp` | Gives the listing entry of one path, or nothing. | None. |
+| Volume check | `MountService::ListRootOnRecordedVolume` | Compares the volume identity of the root with the record before a listing (#1021). | The operations call the identity check. |
+| File commands | none | First-party code has no move or trash of a user file. `QFile::moveToTrash` is used once, for update backups (`ui/alcedo_main/main.cpp`). | New utilities. |
+| File mapping | `ReadOnlyFileMapping`, `image/metadata/read_only_file_mapping.hpp` | `CreateFileW` with `FILE_SHARE_READ` only. | Add `FILE_SHARE_DELETE` (FP12). |
+| Fingerprint read | `utils/file/source_file_fingerprint.cpp` | Opens with read, write, and delete sharing. | None. |
+| Library delete | `ImageController::StartDeleteBatch`, `MakeDeleteJob`, `FinishDeleteBatch`, `ui/alcedo_main/album_backend/image_controller.cpp` | Registers an `ImageDelete` task, takes a `MountScanHold`, runs a worker. `AlbumBrowseService::DeleteFilesInFolderByElementIds` skips mounted photos at the root (`DeleteFilesEverywhereKeepingMounted`, `kept_mounted_element_ids_`) and refuses in a mounted folder (`kMountedFolderStructureIsReadOnly`). | The mounted part of the job. |
+| Delete scope | `LibraryMutationOperations::DeleteScope`, `ui/alcedo_main/album_backend/library_mutation_operations.cpp` | `project` at folder id 0, else `album`. | `disk` in a mounted folder. |
+| Delete menu | `AppDialogs.qml`, `clickedPhotoStaysMounted()` | Disables the item for a mounted photo at the root and in a mounted folder. | Labels and rules of section 2.1. |
+| Delete dialog | `DeleteConfirmDialog.qml` | Fixed title `Confirm Deletion`, fixed label `Delete`, no check box. Used for photos, collections, and Remove Missing Photos. | Title, label, and check box properties. |
+| Result to QML | `ImageActionsController.qml`, `handleDeleteFinished` | Shows a snackbar only when `success` is false. | The messages of section 2.1. |
+| Photo drag | none | The Library grid has no photo drag. Photos reach a collection through **Add to** (`ImageContextMenu.qml`, `CollectionTree.ordinaryRows`). | None. The move uses a menu item. |
+| Folder picker | `CollectionPickerTree.qml` | The tree of the Import Folder dialog. | Reuse with the rows of one mount. |
+| Mount commands | `FolderController::Start*`, `ui/alcedo_main/album_backend/folder_controller_mount.cpp` | Each command checks `MountCommandRefusal`, runs through `RunMountOperation`, and reports through `ReportMountCommand`. | `StartMoveMountedPhotos`. |
+| Automation | `library_commands.cpp` (`library.delete`), `mount_commands.cpp` | `library.delete` answers `skipped_ids` for mounted photos. | `mounted_files`; `library.mount.move`. |
+| Tests | `MountServiceTest`, `AlbumBrowseServiceMountTest`, `AlbumBackendImageDeleteTest`, `FolderControllerMountTest`, `AutomationLibraryCommandsTest`, `SourceFileUtilsTest` | `AlbumBackendImageDeleteTest` has no mounted case. No test checks `skipped_ids` for a mounted photo. | New tests in each phase. |
+
+Not verified in the audit: whether `QFile::moveToTrash` needs a COM apartment on the calling
+thread on Windows. FO1 measures it on a worker thread.
+
+### 4.2 Measured file system behavior on macOS
+
+Source: a probe on macOS 27.0.1, on disk images of each file system, 2026-12-19. The probe is not
+in the repository.
+
+| Operation | APFS, HFS+, FAT32 | exFAT |
+| --- | --- | --- |
+| `rename()` to an existing name | Replaces the file, no error | Replaces the file, no error |
+| `renamex_np(RENAME_EXCL)` to an existing name | `EEXIST`, both files stay | `EEXIST`, both files stay |
+| `renamex_np(RENAME_EXCL)` to a name that differs in case only | `EEXIST` (not on case-sensitive APFS, where it is another name) | `EEXIST` |
+| `renamex_np(RENAME_EXCL)` to a free name | Moves; inode and modification time stay | `ENOTSUP` |
+| `rename()` or `renamex_np()` to another volume | `EXDEV` | `EXDEV` |
+| `NSFileManager trashItemAtURL` | Moves to `.Trashes/<uid>` of the volume (`~/.Trash` on the boot volume); inode and modification time stay; a taken name gets a time suffix | The same |
+| Trash of a file with the `uchg` flag | Error 513 | Error 513 |
+| Trash on a read-only volume | Error 3328 | not measured |
+| Trash of a file that a process has mapped | Succeeds | Succeeds |
+| Trash of 200 files | 35 ms to 40 ms (APFS, HFS+); 4.2 s (FAT32) | 3.9 s |
+
+A file that returns from the trash to its path has its inode, byte size, and modification time.
+
+### 4.3 Platform commands, from the Qt 6.9 source and the platform documents
+
+Not measured on Windows and Linux. FO1 measures them.
+
+| Platform | Trash (`QFile::moveToTrash`) | Exclusive move |
+| --- | --- | --- |
+| Windows | `IFileOperation` with `FOFX_RECYCLEONDELETE`. The progress sink of Qt refuses an item that the shell would delete permanently. | `MoveFileExW` with no flag: fails for an existing name (`ERROR_ALREADY_EXISTS`) and for another volume (`ERROR_NOT_SAME_DEVICE`). An open handle without `FILE_SHARE_DELETE` gives `ERROR_SHARING_VIOLATION`. |
+| macOS | `NSFileManager trashItemAtURL` | `renamex_np` with `RENAME_EXCL` |
+| Linux | The XDG trash: the home trash, then `.Trash/<uid>` or `.Trash-<uid>` at the top directory of the volume. No copy to another file system; the call fails. | `renameat2` with `RENAME_NOREPLACE`; `EINVAL` on a file system without it |
+
+`QFile::rename` is not used: on Unix its last step is a plain `rename()`.
+
+---
+
+## 5. Target architecture
+
+### 5.1 Owners
+
+| Owner | Input | Output | Can change | Can only read |
+| --- | --- | --- | --- | --- |
+| Source file commands (proposed, `utils/file`) | Paths | The result of one command | The user file that the caller names | nothing |
+| `MountService` | Element ids, a destination folder, the disposal | Removed or moved photos, a failure for each other photo | Files of the mounted directory through the commands; the tree, `Image.image_path`, and the source records through the apply step | The directory, through `ReadMountDirectoryFile` |
+| `ImageController` | The delete request | The delete result | The `ImageDelete` task | mount list |
+| `FolderController` | The move request | The move result | Folder rows and counts after the operation | mount list |
+| `MountScanCoordinator` | Scan request after an operation | An ordinary scan | Its queue | none |
+
+`MountService` takes the commands through a small port, so a test can make a command fail or
+leave the file in place. The port has three functions and no state.
+
+### 5.2 New value types
+
+| Type | Purpose | Fields |
+| --- | --- | --- |
+| `SourceFileMoveStatus` | The answer of the exclusive move. The service maps it to a failure reason. | `kMoved`, `kNameTaken`, `kOtherVolume`, `kFailed` |
+| `MountFileDisposal` | The choice of FD5. | `kTrash`, `kPermanent` |
+| `MountFileFailureReason` | Why one photo of a request kept its state. | `kFileChanged`, `kFileStays`, `kNameTaken`, `kOtherVolume`, `kNotInMount`, `kPhotoIsMissing`, `kAlreadyInFolder` |
+| `MountFileOperationResult` | The result of one request. It lives until the caller reported it. | `element_ids` and `image_ids` of the photos that changed; `failures` (element id, reason) |
+
+No existing type holds a result for each photo of a request: `MountMissingPhotoRemoval` has no
+failure list.
+
+### 5.3 Data flow
+
+```text
+Delete (worker of ImageController, scans held)
+  -> split the targets: ordinary ids, and mounted ids for each mount
+  -> ordinary ids: AlbumBrowseService::DeleteFilesInFolderByElementIds   [as today]
+  -> for each mount: MountService::DeleteFiles(mount, ids, disposal, remove_edit_data)
+       -> volume identity check                                  [reads the disk]
+       -> for each present photo: ReadMountDirectoryFile, compare with the source record (FP4)
+       -> for each checked photo: trash or delete command        [writes the disk]
+       -> for each checked photo: ReadMountDirectoryFile         [reads the disk]
+       -> BuildMountScanChangeList(records of the request, entries of the read)
+       -> apply the missing list: source records become missing
+       -> SleeveServiceImpl::DeleteMissingMountedFiles(mount, missing ids of the request)
+       -> remove_edit_data, ImagePoolService::RemoveBatch
+  -> UI thread: FinishDeleteBatch, release the hold, RequestScan for each mount
+
+Move (worker of MountScanCoordinator::RunMountOperation)
+  -> MountService::MoveFiles(mount, ids, destination folder)
+       -> volume identity check; the destination directory exists
+       -> for each present photo: check (FP4), exclusive move command
+       -> read the source path and the destination path of each photo
+       -> BuildMountScanChangeList(records of the request and of the destination paths, entries)
+       -> apply the moved list: tree placement, Image.image_path, source records
+  -> UI thread: reload mounts and counts, refresh the content, save, RequestScan
+```
+
+### 5.4 Failure flow
+
+```text
+the root directory is unreachable or on another volume
+  -> MountOperationError(kDirectoryUnreachable); no command ran; nothing changed
+
+a file fails the check (FP4)
+  -> no command for this file; failure kFileChanged; the other files continue
+
+a command fails, or reports success and the file is still at its path
+  -> the read finds the file; the comparison gives "unchanged"; failure kFileStays,
+     kNameTaken, or kOtherVolume; no library change for this file
+
+a storage write of the apply step fails
+  -> MountOperationError(kStorageFailure)
+  -> the files that the commands changed stay changed on the disk
+  -> the next scan finds a deleted file missing and a moved file by its fingerprint (FP3)
+
+AltRaw stops after a command and before the apply step
+  -> the same result as a storage failure: the next scan reads the disk
+```
+
+---
+
+## 6. File and API map
+
+### 6.1 Proposed files
+
+| File | Content |
+| --- | --- |
+| `include/utils/file/source_file_commands.hpp`, `utils/file/source_file_commands.cpp` | The three commands and their platform branches. |
+| `tests/utils/source_file_commands_test.cpp` | `SourceFileCommandsTest`. |
+| `ui/alcedo_main/qml/MoveToFolderDialog.qml` | The dialog of section 2.2. |
+
+Each other change is in a current file of section 4.1.
+
+### 6.2 Proposed APIs
+
+```cpp
+// utils/file/source_file_commands.hpp
+enum class SourceFileMoveStatus : std::uint8_t { kMoved, kNameTaken, kOtherVolume, kFailed };
+
+// Moves `source` to `destination` in one volume. Never replaces an entry. Changes one file.
+auto MoveSourceFileExclusive(const std::filesystem::path& source,
+                             const std::filesystem::path& destination) -> SourceFileMoveStatus;
+// Gives `path` to the trash of the platform. True when the platform reported success.
+auto MoveSourceFileToTrash(const std::filesystem::path& path) -> bool;
+// Deletes the regular file `path`. True when the platform reported success.
+auto DeleteSourceFilePermanently(const std::filesystem::path& path) -> bool;
+
+// app/mount_service.hpp
+struct MountFileCommands {  // The port. Empty members take the functions above.
+  std::function<SourceFileMoveStatus(const std::filesystem::path&,
+                                     const std::filesystem::path&)> move_exclusive;
+  std::function<bool(const std::filesystem::path&)> move_to_trash;
+  std::function<bool(const std::filesystem::path&)> delete_permanently;
+};
+
+struct MountFileDeleteRequest {
+  mount_id_t                       mount_id = 0;
+  std::span<const sl_element_id_t> element_ids;
+  MountFileDisposal                disposal = MountFileDisposal::kTrash;
+  MountEditDataRemoval             remove_edit_data;
+};
+struct MountFileMoveRequest {
+  mount_id_t                       mount_id = 0;
+  std::span<const sl_element_id_t> element_ids;
+  sl_element_id_t                  destination_folder_id = 0;
+};
+
+auto MountService::DeleteFiles(const MountFileDeleteRequest& request) -> MountFileOperationResult;
+auto MountService::MoveFiles(const MountFileMoveRequest& request) -> MountFileOperationResult;
+```
+
+Both service functions change state. They throw `MountOperationError` with `kUnknownMount`,
+`kDirectoryUnreachable`, or `kStorageFailure`. A refused call (`kUnknownMount`,
+`kDirectoryUnreachable`) changes nothing. The constructor of `MountService` takes the port as its
+last parameter, with a default.
+
+The boolean of a command is for the log only. The service decides from the read of the disk
+(FD2).
+
+---
+
+## 7. Phase summary
+
+| Phase | Result | Main modules | Dependency | Expected diff | Status |
+| --- | --- | --- | --- | ---: | --- |
+| FO1 | File commands on three platforms; share mode of the file mapping | `utils/file`, `image/metadata` | none | 500 to 800 | planned |
+| FO2 | `MountService::DeleteFiles` and `MoveFiles` | `app` | FO1 | 900 to 1400 | planned |
+| FO3 | Delete from Disk in the Library and in automation | album backend, QML, automation, documents | FO2 | 900 to 1500 | planned |
+| FO4 | Move to Folder in the Library and in automation | album backend, QML, automation, documents | FO2 | 800 to 1300 | planned |
+
+FO3 and FO4 do not depend on each other. Each phase is one pull request. FO2 is one phase because
+the two operations share the check, the read, and the apply function.
+
+---
+
+## 8. Detailed phases
+
+Read `AGENTS.md` and each skill that applies again before a phase starts. FO3 and FO4 need
+`.agents/skills/alcedo-qml-ui/SKILL.md`.
+
+### FO1. File commands and the share mode of the file mapping
+
+**Objective and deliverables**
+
+The library `SourceFileCommands` gives the three commands of section 6.2 on Windows, macOS, and
+Linux. `ReadOnlyFileMapping` lets another handle delete or rename its file on Windows. A reviewer
+can run `SourceFileCommandsTest` on each platform.
+
+**Inputs and prerequisites**
+
+`main` at or after `c12393a5b`. The measurements of section 4.2.
+
+**Modules, files, and APIs**
+
+- `include/utils/file/source_file_commands.hpp`, `utils/file/source_file_commands.cpp`
+  (proposed): the commands. One source file with platform branches, as
+  `source_file_fingerprint.cpp` has.
+- `utils/CMakeLists.txt`: the library `SourceFileCommands`, with `Qt6::Core` as a private
+  dependency.
+- `image/metadata/read_only_file_mapping.hpp`: `FILE_SHARE_READ | FILE_SHARE_DELETE`.
+- `tests/utils/source_file_commands_test.cpp` (proposed), registered with
+  `alcedo_register_test_target(SourceFileCommandsTest core ci_core)`.
+
+**Data rules and invariants**
+
+- `MoveSourceFileExclusive` never replaces and never copies. After `kNameTaken`,
+  `kOtherVolume`, or `kFailed`, the source and the destination are as they were.
+- `MoveSourceFileExclusive` moves a regular file only. A directory or a link as the source gives
+  `kFailed`.
+- `MoveSourceFileToTrash` deletes no file permanently.
+- `DeleteSourceFilePermanently` deletes a regular file only, with `std::filesystem::remove` after
+  a check of the file type. It never deletes a directory.
+- No command follows a symbolic link of the last path element.
+
+**Implementation steps**
+
+1. Add the header with the documentation of each command: the rule, the platform call, and the
+   measured limits of section 4.2.
+2. Windows: `MoveFileExW(source, destination, 0)`. Map `ERROR_ALREADY_EXISTS` and
+   `ERROR_FILE_EXISTS` to `kNameTaken`, `ERROR_NOT_SAME_DEVICE` to `kOtherVolume`, each other
+   error to `kFailed`. Use the `\\?\` path form that `source_file_fingerprint.cpp` uses.
+3. macOS: `renamex_np(source, destination, RENAME_EXCL)`. Map `EEXIST` to `kNameTaken` and
+   `EXDEV` to `kOtherVolume`. For `ENOTSUP`: read the destination with `lstat`; when an entry
+   exists, return `kNameTaken`; else call `rename` (FP6).
+4. Linux: `renameat2(AT_FDCWD, source, AT_FDCWD, destination, RENAME_NOREPLACE)`. Map the errors
+   as on macOS. For `EINVAL`, use the `lstat` and `rename` steps of FP6.
+5. `MoveSourceFileToTrash`: `QFile::moveToTrash(path)`. Log the error text of a failure.
+6. Measure `QFile::moveToTrash` on a `std::thread` on Windows. When it needs COM on the thread,
+   initialize and release COM inside the command. Record the result in the completion record.
+7. Change the share mode of `ReadOnlyFileMapping`.
+8. Record the measured Windows and Linux results for each row of section 4.3 in the completion
+   record. When a result is different from the table, correct the table.
+
+**Primary success call chain**
+
+```text
+MoveSourceFileExclusive(a/x.NEF, b/x.NEF)
+  -> platform exclusive rename -> kMoved; the file has its byte size and modification time
+```
+
+**Primary failure and restore call chain**
+
+```text
+MoveSourceFileExclusive(a/x.NEF, b/x.NEF), b/x.NEF exists
+  -> EEXIST / ERROR_ALREADY_EXISTS -> kNameTaken; both files have their content
+```
+
+**Tests and evidence**
+
+`SourceFileCommandsTest`, with files in a temporary directory:
+
+- `MoveKeepsSizeAndModificationTime`: after `kMoved`, the destination has the byte size and the
+  modification time of the source, and the source path has no entry.
+- `MoveToATakenNameKeepsBothFiles`: `kNameTaken`; each file has its content.
+- `MoveToANameThatDiffersInCaseKeepsBothFiles`: on a volume that compares names without case
+  (the test reads this from the volume), `kNameTaken`. Skipped with the reason on another volume.
+- `MoveOfADirectoryIsRefused`: `kFailed`; the directory stays.
+- `PermanentDeleteRemovesTheFile`, `PermanentDeleteOfADirectoryIsRefused`.
+- `TrashRemovesTheFileFromItsPath`: after success, the path has no entry. The test deletes the
+  item from the trash when the platform gives its new location, and records it when not.
+- `MappedFileCanBeMovedOnWindows` (Windows only): a file with a live `ReadOnlyFileMapping` moves.
+
+Manual evidence, in the completion record: the exclusive move on an exFAT volume on macOS and on
+a FAT or exFAT volume on Linux and Windows; the trash on a network share and on a removable
+drive on Windows.
+
+**Build and run commands**
+
+```text
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target SourceFileCommandsTest
+ctest --test-dir build/debug -R 'SourceFileCommandsTest' --output-on-failure
+```
+
+On macOS and Linux, build the test target of the debug preset and run the same `ctest` pattern.
+
+**Exit criteria**
+
+- [ ] `SourceFileCommandsTest` is discovered and passes on Windows, macOS, and Linux.
+- [ ] The completion record has the measured Windows and Linux rows of section 4.3.
+- [ ] The completion record states the COM result of step 6.
+- [ ] No first-party code outside the commands moves or deletes a user file.
+
+**Expected diff**
+
+500 to 800 lines.
+
+**Completion record**
+
+Not filled.
+
+### FO2. Delete and move in the mount service
+
+**Objective and deliverables**
+
+`MountService::DeleteFiles` and `MountService::MoveFiles` run the flow of section 5.3 and the
+failures of section 5.4. A reviewer can run `MountServiceTest` with real files in a temporary
+directory and with a port that makes commands fail.
+
+**Inputs and prerequisites**
+
+FO1.
+
+**Modules, files, and APIs**
+
+- `include/app/mount_service.hpp`, `app/mount_service.cpp`: the types and functions of
+  section 6.2; the port as the last constructor parameter; the class comment, which says today
+  that the service never writes to the directory.
+- `app/mount_service.cpp`: the apply step of `MountScanRun::ApplyFirstBatch` becomes a function
+  that takes the mount, a `MountScanChangeList`, and the image id of each element. The scan and
+  the two operations call it.
+- `tests/app/mount_service_test.cpp`: new cases.
+
+**Data rules and invariants**
+
+- A request applies to live file elements whose `mount_id` is the mount of the request. Each
+  other id gets `kNotInMount`.
+- The check of FP4 compares `MountDirectoryFile::byte_size` and `modified_ns` with the source
+  record. A path with no entry needs no check: the read gives the same answer.
+- The comparison input of `DeleteFiles`: the file records of the checked photos; no folder
+  record; a listing with the entries that the read found at their paths.
+- The comparison input of `MoveFiles`: the file records of the checked photos, and the record of
+  each other mounted file whose relative path is a destination path; no folder record; a listing
+  with the entries that the read found at the source paths and the destination paths.
+- The operations apply the `missing` list (`DeleteFiles`) or the `moved` list (`MoveFiles`) of
+  the change list. They apply no other list. The ordinary scan that follows applies the rest.
+- `DeleteFiles` removes the photos that are missing after the apply step and are in the request:
+  the photos that the comparison lost, and the photos that were missing before (FP10).
+- The destination of `MoveFiles` is a live folder of the mount. Its directory comes from
+  `SleeveServiceImpl::ReadMountFolders`; the mount root has the empty relative path. The
+  directory must exist on the disk.
+- A photo whose file is in the destination directory already gets `kAlreadyInFolder` and no
+  command. A missing photo gets `kPhotoIsMissing`.
+- The destination path is the destination directory plus the last element of
+  `Image.image_path`.
+- Write order of the apply step: the tree, then `Image.image_path`, then the source records, as
+  in the scan.
+
+**Implementation steps**
+
+1. Move the body of `ApplyFirstBatch` into the shared function. `MountScanRun` calls it. Run the
+   current `MountServiceTest` cases; each must pass with no change.
+2. Add the types and the port. Store the port in the service.
+3. Add the private function that reads the request: the mount, the volume identity check, the
+   elements, their source records, and their locations. It gives one entry for each id with its
+   state or its `kNotInMount` failure.
+4. `DeleteFiles`: check, command by disposal, read, comparison, apply of the missing list,
+   `DeleteMissingMountedFiles`, `remove_edit_data`, `ImagePoolService::RemoveBatch` and
+   `SyncWithStorage`, as `RemoveMissingPhotos` does. A photo whose file the read still finds
+   gets `kFileStays`.
+5. `MoveFiles`: destination check, check of each photo, command, read, comparison, apply of the
+   moved list. Map `SourceFileMoveStatus` to the failure of a photo that the comparison did not
+   move: `kNameTaken`, `kOtherVolume`, else `kFileStays`.
+6. A photo that the comparison moved or lost is in `element_ids`, also when its command reported
+   a failure. A photo whose command reported success and whose file did not change is a failure
+   (FD2).
+7. Wrap a storage failure of the apply step or of the removal in
+   `MountOperationError(kStorageFailure)`.
+8. Update the class comment and the documentation of `RemoveMissingPhotos` ("the only removal of
+   mounted photos").
+
+**Primary success call chain**
+
+```text
+MountService::MoveFiles
+  -> volume identity equal, destination directory exists
+  -> ReadMountDirectoryFile(source) equals the source record
+  -> port.move_exclusive -> kMoved
+  -> read: no entry at the source, an entry at the destination
+  -> BuildMountScanChangeList -> moved{element, previous path, new path, values}
+  -> apply: ApplyMountTreeChanges, WriteImageLocations, UpsertSourceFiles
+  -> result.element_ids = {element}
+```
+
+**Primary failure and restore call chain**
+
+```text
+MountService::DeleteFiles, the trash refuses the file
+  -> port.move_to_trash -> false
+  -> read: the entry is at the path, with the recorded size and time
+  -> BuildMountScanChangeList -> unchanged
+  -> no apply, no removal; result.failures = {element, kFileStays}
+```
+
+**Tests and evidence**
+
+`MountServiceTest`, with a mounted temporary directory:
+
+- `DeleteFilesRemovesThePhotoWhoseFileIsGone`: the element, the Image row, and the source record
+  are gone; the edit data callable got the id; another photo of the mount is unchanged.
+- `DeleteFilesKeepsThePhotoWhoseFileStays`: a port whose trash returns true and leaves the file.
+  The photo is present, and the failure is `kFileStays`.
+- `DeleteFilesRemovesAPhotoWhoseCommandFailedButWhoseFileIsGone`: a port that deletes the file
+  and returns false. The photo is removed.
+- `DeleteFilesSkipsAFileThatChangedOnDisk`: the test rewrites the file with another size. No
+  command runs (the port counts its calls); the failure is `kFileChanged`.
+- `DeleteFilesRemovesAMissingPhotoWithoutACommand`.
+- `DeleteFilesRefusesWhenTheRootIsOnAnotherVolume`: an injected volume identity. No command runs.
+- `DeleteFilesWithThePermanentDisposalCallsThePermanentCommandOnly`.
+- `MoveFilesKeepsTheElementAndItsEditData`: the element id, the image id, and the source
+  fingerprint stay; `Image.image_path`, the home link, and the relative path are those of the
+  destination.
+- `MoveFilesToATakenNameKeepsBothPhotos`: both photos keep their paths; the failure is
+  `kNameTaken`.
+- `MoveFilesOfTwoPhotosWithOneFingerprintMovesTheRequestedPhoto`: two files with equal content
+  in one folder; the request names one. That element moves, and the other stays.
+- `MoveFilesToTheFolderOfThePhotoIsRefused`: `kAlreadyInFolder`, no command.
+- `MoveFilesRefusesAFolderOfAnotherMount`.
+- `ScanAfterDeleteFilesAndMoveFilesChangesNothing`: a `ScanMount` after each operation reports
+  no moved, missing, or new file.
+- `ScanFindsTheFilesOfAnOperationThatStoppedBeforeItsApplyStep`: the test runs the commands
+  alone, then `ScanMount`. The deleted file is a missing photo with its data; the moved file is
+  the same element at the new path.
+
+**Build and run commands**
+
+```text
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target MountServiceTest MountScanChangeListTest
+ctest --test-dir build/debug -R 'MountServiceTest|MountScanChangeListTest' --output-on-failure
+```
+
+**Exit criteria**
+
+- [ ] Each test above is discovered and passes.
+- [ ] The earlier `MountServiceTest` cases pass with no change to their assertions.
+- [ ] `MountService` reads the result of a command from the disk only: no branch of
+      `DeleteFiles` or `MoveFiles` writes library data from a command return value.
+- [ ] No table, column, or project file version changed.
+
+**Expected diff**
+
+900 to 1400 lines. Split the move into a second pull request when the count passes 1600.
+
+**Completion record**
+
+Not filled.
+
+### FO3. Delete from Disk in the Library and in automation
+
+**Objective and deliverables**
+
+The Library deletes the file of a mounted photo through the dialog of section 2.1. `library.delete`
+takes `mounted_files`. `docs/mounted_folders.md` describes the delete.
+
+**Inputs and prerequisites**
+
+FO2. `.agents/skills/alcedo-qml-ui/SKILL.md`.
+
+**Modules, files, and APIs**
+
+- `ui/alcedo_main/album_backend/image_controller.cpp` and its header: the delete request takes
+  the mounted file rule (`keep`, `trash`, `permanent`). `MakeDeleteJob` splits the targets and
+  calls `MountService::DeleteFiles` for each mount. `FinishDeleteBatch` builds the messages of
+  section 2.1. The result map gets `fileFailures`: a list of element id and reason name.
+- `ui/alcedo_main/album_backend/library_mutation_operations.cpp`: `DeleteScope` gives `disk` in
+  a mounted folder. `StartDeleteTargetsAsUser` takes the rule from QML.
+- `ui/alcedo_main/album_backend/folder_controller_mount.cpp`: a count function for the dialog,
+  `CountMountedPhotos(targets)`, which reads the id sets of `ApplyMountSummaries` in C++ (#1132:
+  no list read in a QML binding).
+- `ui/alcedo_main/qml/DeleteConfirmDialog.qml`: properties `title`, `confirmLabel`,
+  `checkBoxText`, `checkBoxChecked`, `dangerText`. The defaults give the dialog of today.
+- `ui/alcedo_main/qml/AppDialogs.qml`, `ImageActionsController.qml`: the labels and the enabled
+  rule of section 2.1; the dialog text; the messages.
+- `ui/alcedo_main/automation/commands/library_commands.cpp`: `mounted_files`.
+- `ui/alcedo_main/i18n/alcedo_main_en.ts`, `alcedo_main_zh_CN.ts`: the new strings, edited by
+  hand.
+- `docs/mounted_folders.md`: a section "Delete a photo from the disk"; the rule "Delete at the
+  library root applies to ordinary photos" changes; the sentence "the files stay as they are" in
+  the introduction changes.
+
+**Data rules and invariants**
+
+- The rule `keep` gives the behavior of today for each caller that does not pass a rule: mounted
+  photos are in `keptMountedElementIds`.
+- QML passes `trash` or `permanent` only from the confirmed dialog of section 2.1.
+- In a mounted folder, the delete is a library delete (`delete_from_library_` is true) with the
+  rule of the request.
+- The delete job runs the ordinary part first, then the mounts in ascending mount id order.
+- The removal of export tasks and of thumbnail state covers each removed photo, ordinary and
+  mounted.
+- A `MountOperationError` of one mount ends that mount only. `kDirectoryUnreachable` gives the
+  offline message; `kStorageFailure` gives the error text and an error record (#1304).
+- After `FinishDeleteBatch` released the hold, the controller requests a scan of each mount of
+  the request.
+- `library.delete`: `mounted_files` is `keep` (default) or `trash`. With `trash`, the removed
+  mounted photos are in `deleted_ids`, and each failure is in `failed_ids` with its reason in
+  the new result field `file_failures`.
+
+**Implementation steps**
+
+1. Add the rule to the delete request and to `PrepareDeleteBatch`. Keep the default `keep`.
+2. Split the targets in `MakeDeleteJob` with the element `mount_id`. Call `DeleteFiles` with the
+   `DeletePipelines` callable that `StartRemoveMissingPhotos` builds.
+3. Extend the outcome and `DeleteResultMap` with the failures. Build the messages.
+4. Request the scans after the hold release.
+5. `DeleteScope` and the QML rules: labels, enabled state, target count for the dialog.
+6. Extend `DeleteConfirmDialog`. The check box is a `ThemeCheckBox`. Set the initial focus to
+   **Cancel** when `checkBoxText` is set.
+7. Show the messages in `handleDeleteFinished`, also when `success` is true and a failure list
+   is not empty.
+8. Add `mounted_files` to the schema and to `AnswerDelete`.
+9. Update the translations and the user document. Open the pull request for the command
+   reference of alcedo-skills.
+
+**Primary success call chain**
+
+```text
+ImageContextMenu "Delete from Disk..." -> ImageActionsController.requestDeleteConfirmation
+  -> DeleteConfirmDialog (title, check box) -> confirmed
+  -> LibraryMutationOperations::StartDeleteTargetsAsUser(targets, rule)
+  -> ImageController::StartDeleteBatch: ImageDelete task, MountScanHold
+  -> worker: ordinary delete; MountService::DeleteFiles for each mount
+  -> UI thread: FinishDeleteBatch -> hold release -> RequestScan -> DeleteImagesFinished
+  -> ElementsDeleted -> the tiles leave the grid
+```
+
+**Primary failure and restore call chain**
+
+```text
+MountService::DeleteFiles -> failures {kFileStays x 3}
+  -> FinishDeleteBatch: the three photos are in failedElementIds and fileFailures
+  -> ImageActionsController: snackbar "3 files could not be moved to the Trash. ..."
+  -> the three photos stay in the grid, present, with their data
+```
+
+**Tests and evidence**
+
+- `AlbumBackendImageDeleteTest`:
+  - `DeleteFromDiskRemovesTheMountedPhotoAndItsFile`.
+  - `DeleteWithTheKeepRuleLeavesTheMountedPhotoAndItsFile`: `keptMountedElementIds` holds the
+    id, and the file exists.
+  - `DeleteOfAMixedSelectionKeepsTheFileOfTheOrdinaryPhoto`.
+  - `DeleteInAMountedFolderIsALibraryDelete`.
+  - `AFileThatStaysIsReportedAndItsPhotoStays`: with a read-only file or an injected port.
+  - `DeleteFromDiskRequestsAScanOfTheMount`.
+- `AutomationLibraryCommandsTest`:
+  - `DeleteWithoutMountedFilesSkipsTheMountedPhoto`: `skipped_ids` holds the id.
+  - `DeleteWithMountedFilesTrashRemovesThePhoto`.
+  - `DeleteRejectsAnUnknownMountedFilesValue`.
+- `FolderControllerMountTest`: `CountMountedPhotosCountsPresentAndMissingTargets`.
+- No QML input test (the dialog is pure UI). The user checks the dialog, the labels, and the
+  messages in the application on Windows and macOS; the completion record names the check as
+  manual.
+
+**Build and run commands**
+
+```text
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target AlbumBackendImageDeleteTest AutomationLibraryCommandsTest FolderControllerMountTest
+ctest --test-dir build/debug -R 'AlbumBackendImageDeleteTest|AutomationLibraryCommandsTest|FolderControllerMountTest' --output-on-failure
+```
+
+**Exit criteria**
+
+- [ ] Each test above is discovered and passes.
+- [ ] A caller with no rule deletes no file (the `keep` tests).
+- [ ] The user confirmed the dialog and the messages in the application.
+- [ ] `docs/mounted_folders.md` describes the delete, the check box, and the trash rule.
+
+**Expected diff**
+
+900 to 1500 lines.
+
+**Completion record**
+
+Not filled.
+
+### FO4. Move to Folder in the Library and in automation
+
+**Objective and deliverables**
+
+The Library moves the files of mounted photos through the dialog of section 2.2.
+`library.mount.move` moves photos. `docs/mounted_folders.md` describes the move.
+
+**Inputs and prerequisites**
+
+FO2. `.agents/skills/alcedo-qml-ui/SKILL.md`. FO3 is not needed.
+
+**Modules, files, and APIs**
+
+- `include/ui/alcedo_main/album_backend/folder_controller.hpp`,
+  `folder_controller_mount.cpp`:
+  `StartMoveMountedPhotos(element_ids, folder_ui_id, done) -> refusal text`, and the
+  `Q_INVOKABLE MoveMountedPhotos(targets, folderUiId)`. `MountFolderOfPhoto(elementId)` gives the
+  mount id and the folder of a photo for the dialog.
+- `ui/alcedo_main/qml/MoveToFolderDialog.qml` (proposed), `ImageContextMenu.qml`,
+  `AppDialogs.qml`, `ImageActionsController.qml`: the item, the dialog, the messages.
+- `ui/alcedo_main/qml/CollectionTree.js`: `mountRows(rows, mountId)`, the rows of one mount.
+- `ui/alcedo_main/automation/commands/mount_commands.cpp`: `library.mount.move`.
+- Translations and `docs/mounted_folders.md`: a section "Move a photo to another folder"; the
+  rule list of mounted collections.
+
+**Data rules and invariants**
+
+- `StartMoveMountedPhotos` uses `MountCommandRefusal`, `RunMountOperation`, and
+  `ReportMountCommand`, as the other mount commands do.
+- The UI entry refuses while an agent has control (`UserStateChangeRefusal`), as the delete does.
+- The command drops each target that a task locks (`InteractionPolicyController`, the capability
+  that the delete reads) and gives their count in the result.
+- The mount of the request is the mount of the destination folder. Each target that is not a
+  present photo of that mount is a failure of `MountService::MoveFiles` (`kNotInMount`,
+  `kPhotoIsMissing`).
+- The done step on the UI thread: reload the mounts and the folder counts, refresh the library
+  content, save the project state, request a scan of the mount. It runs also when the result has
+  failures.
+- `library.mount.move` parameters: `element_ids` (required), `folder_id` (required). Result:
+  `moved_ids`, `failed` (a list of `element_id` and `reason`), `message`.
+
+**Implementation steps**
+
+1. Add `StartMoveMountedPhotos` with the worker lambda that calls `MoveFiles` and the done
+   lambda of the rules above.
+2. Add `MoveMountedPhotos`, the message builder for section 2.2, and `MountFolderOfPhoto`.
+3. Add the menu item and its enabled rule (`folders.IsMountedPhoto` and not
+   `IsMissingMountedPhoto` for the clicked photo).
+4. Build `MoveToFolderDialog` from `CollectionPickerTree` with the rows of
+   `CollectionTree.mountRows`.
+5. Add the automation command with its schemas.
+6. Update the translations and the user document. Open the pull request for the command
+   reference of alcedo-skills.
+
+**Primary success call chain**
+
+```text
+ImageContextMenu "Move to Folder..." -> MoveToFolderDialog -> confirmed(folder)
+  -> FolderController::MoveMountedPhotos -> StartMoveMountedPhotos
+  -> MountScanCoordinator::RunMountOperation -> worker: MountService::MoveFiles
+  -> UI thread: ReloadMounts, folder counts, content refresh, SaveProjectState, RequestScan
+  -> snackbar "Moved 12 photos."
+```
+
+**Primary failure and restore call chain**
+
+```text
+MountService::MoveFiles -> failures {kNameTaken x 2}, element_ids {10 photos}
+  -> the done step runs for the 10 photos
+  -> snackbar "Moved 10 photos." and "2 files stay: the folder has a file with the same name."
+  -> the two photos stay in their folder, present
+```
+
+**Tests and evidence**
+
+- `FolderControllerMountTest`:
+  - `MoveMountedPhotosMovesTheFileAndKeepsThePhoto`: the file is in the destination directory;
+    the element id is equal; the row counts of both folders changed.
+  - `MoveToATakenNameReportsTheFileAndKeepsBothPhotos`.
+  - `MoveIsRefusedWhileAnImportRuns`.
+  - `MoveRequestsAScanOfTheMount`.
+- `AutomationLibraryCommandsTest`:
+  - `MountMoveReturnsTheMovedIdsAndTheFailureReasons`.
+  - `MountMoveRejectsAFolderThatIsNotMounted`.
+- `MountScanCoordinatorTest`: `AMoveOperationWaitsForARunningScan`, when no current case covers
+  the order of an operation and a scan.
+- No QML input test. The user checks the menu item, the dialog, and the messages in the
+  application on Windows and macOS.
+
+**Build and run commands**
+
+```text
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target FolderControllerMountTest AutomationLibraryCommandsTest MountScanCoordinatorTest
+ctest --test-dir build/debug -R 'FolderControllerMountTest|AutomationLibraryCommandsTest|MountScanCoordinatorTest' --output-on-failure
+```
+
+**Exit criteria**
+
+- [ ] Each test above is discovered and passes.
+- [ ] The user confirmed the dialog and the messages in the application.
+- [ ] `docs/mounted_folders.md` describes the move and its limits (one mount, no replace).
+
+**Expected diff**
+
+800 to 1300 lines.
+
+**Completion record**
+
+Not filled.
+
+---
+
+## 9. Cross-phase acceptance matrix
+
+| Behavior | Expected result | Phase |
+| --- | --- | --- |
+| Delete a mounted photo, box clear | The file is in the trash; the photo and its edit data are gone | FO2, FO3 |
+| Delete a mounted photo, box checked | The file is gone from the disk; the photo and its edit data are gone | FO2, FO3 |
+| Delete on a drive with no trash, box clear | The file and the photo stay; the message names the check box | FO1, FO3 |
+| Delete a file that another application changed | No command; the photo stays; the scan reads the file | FO2 |
+| Delete a missing mounted photo | The photo is gone; no command | FO2, FO3 |
+| Delete a selection with ordinary and mounted photos | The ordinary files stay; the mounted files are deleted | FO3 |
+| Delete while the mount is offline | No command; the photos stay | FO2, FO3 |
+| `library.delete` with no `mounted_files` | The mounted photo is in `skipped_ids`; the file stays | FO3 |
+| Move a photo to another folder of the mount | The file is in the directory; the photo keeps its edits, marks, and links | FO2, FO4 |
+| Move to a folder that has the file name | The file stays; both photos are unchanged | FO1, FO2, FO4 |
+| Move one of two files with equal content | The requested photo moves | FO2 |
+| Move the last photo out of a folder | The scan after the move removes the mounted folder | FO4 |
+| AltRaw stops between the command and the apply step | The next scan: a deleted file is a missing photo, a moved file is the same photo | FO2 |
+| A scan after an operation | No change | FO2 |
+| Reopen the project after an operation | Paths, states, and counts are equal to the disk | FO2 |
+| A restored file from the trash | The scan imports it as a new photo with no edits | FO3, user document |
+
+---
+
+## 10. Repository rules that apply
+
+- No fallback without authorization: the permanent delete runs only with the checked box (FD5,
+  FP8). The steps of FP6 are a decision of this plan with its evidence.
+- No new consistency mechanism: the plan adds no version, token, or stale-result check
+  (section 2.4).
+- Data updates go through the owner: `MountService` for mounted files, `SleeveServiceImpl` for
+  the tree, `MountStore` for the source records.
+- No duplicate data model: no stored intent, no copy of the mount state (FP3).
+- SQL goes through duckorm inside storage. This plan adds no statement.
+- Tests state the behavior that they verify. No test for a pure UI change.
+- An agent runs targeted tests only, in `build/debug`, with `--parallel 4`.
+- QML text follows `alcedo-qml-ui`. The warning text of section 2.1 is an approved exception to
+  the rule against explanatory text (FD6).
+- Translations are edited by hand. `lupdate` is not run.
+- A problem found during the work becomes a GitHub issue.
+
+---
+
+## 11. Build and evidence rules
+
+- Configure: `cmd /c scripts\msvc_env.cmd --preset win_debug -DCMAKE_PREFIX_PATH="D:/Qt/6.9.3/msvc2022_64/lib/cmake"`
+  in PowerShell.
+- Build: the named test targets of the phase, with `--parallel 4`.
+- Tests: `ctest --test-dir build/debug -R '<pattern>'`. Confirm that CTest discovered the tests
+  before a pass is reported.
+- Register each new test with `alcedo_register_test_target`.
+- A test writes its files to a temporary directory that it removes. A test that uses the real
+  trash removes its item when the platform gives the location.
+- FO1 runs on Windows, macOS, and Linux. Record an unavailable platform as unavailable.
+- Temporary logs and scripts go to `build/tmp/<task_name>/`.
+
+---
+
+## 12. Risks and stop conditions
+
+| Risk | Detection signal | Response |
+| --- | --- | --- |
+| `QFile::moveToTrash` reports success on Windows and the shell did not move the file | `DeleteFilesKeepsThePhotoWhoseFileStays`; the manual check on a network share | No library change (FD2). The message names the check box. |
+| The trash of a removable drive on Windows deletes permanently without a report | The manual check of FO1 on a removable drive | Stop. Record the result. The trash command for that drive type needs a decision of the user. |
+| The exclusive rename is unsupported on a volume, and another process creates the name between the read and the rename (FP6) | Cannot be detected | Accepted limit for exFAT on macOS and for a Linux file system without `RENAME_NOREPLACE`. Record it in the user document. |
+| A handle of AltRaw without delete sharing blocks the command on Windows (`std::ifstream` of a decoder or a metadata read) | `kFileStays` for a photo that AltRaw reads at that time | The file stays, and the message is given. When the user check shows this for an idle photo, open an issue for the reader. |
+| The modification time has a coarse resolution (FAT), so a changed file passes the check of FP4 | Cannot be detected | Accepted limit of the Mounted Folder Plan. |
+| The comparison with the records of the request pairs a wrong record | `MoveFilesOfTwoPhotosWithOneFingerprintMovesTheRequestedPhoto` fails | Stop. Correct the comparison input before the phase continues. |
+| A network volume delays the visibility of a change | A file that the read still finds after a successful command | The photo stays (`kFileStays`); the ordinary scan that follows reads the final state. |
+| A phase passes 2000 lines | The diff count during the work | Stop. Split the phase. Update this plan. |
+
+Stop implementation also when the source audit of section 4 no longer matches the branch, when an
+operation needs a stored intent, or when a file command would run for a file outside the root
+directory of its mount.
+
+---
+
+## 13. Completion record template
+
+```text
+Phase / date / status:
+Source revision and branch:
+Actual changed modules:
+Implemented behavior:
+Explicitly unimplemented items:
+Primary success call chain:
+Primary failure and restore call chain:
+Build and test commands with exit codes:
+Discovered / passed / failed / skipped counts:
+Manual verification:
+Performance or resource evidence, if required:
+Evidence path:
+Remaining defects or unavailable platforms:
+```
+
+---
+
+## 14. Terms and parameters
+
+| Term or parameter | Definition |
+| --- | --- |
+| File command | One call that changes a user file: the exclusive move, the move to the trash, or the permanent delete. |
+| Exclusive move | A move in one volume that fails when the destination name exists. |
+| Trash | The Recycle Bin of Windows, the Trash of macOS, or the XDG trash of Linux. |
+| Disposal | The way a delete removes the file: trash or permanent. |
+| Check | The comparison of the file at the recorded path with its source record before a command (FP4). |
+| Read of the disk | The `ReadMountDirectoryFile` calls for the paths of an operation after its commands. |
+| Mounted file rule | The delete request value `keep`, `trash`, or `permanent` for the mounted photos of the request. |
+| `mounted_files` | The parameter of `library.delete`: `keep` (default) or `trash`. |
