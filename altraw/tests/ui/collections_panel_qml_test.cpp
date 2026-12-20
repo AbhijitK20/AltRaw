@@ -234,6 +234,15 @@ class FakeFolderController final : public QObject {
   Q_INVOKABLE void RemoveMissingPhotos(uint folderUiId) {
     calls << QStringLiteral("RemoveMissingPhotos:%1").arg(ElementOf(folderUiId));
   }
+  /// FolderController::PhotoDropAction: `link` for an ordinary row other than the root.
+  Q_INVOKABLE QString PhotoDropAction(uint elementId, uint folderUiId) const {
+    for (const auto& node : nodes_) {
+      if (elementId != 0 && folderUiId != 0 && UiOf(node.element_) == folderUiId) {
+        return node.mount_id_ == 0 ? QStringLiteral("link") : QString{};
+      }
+    }
+    return {};
+  }
 
   /// Publishes photo counts by element id (root = element 0), as a finished count read does:
   /// the rows are republished with the same ui ids. A row without a count reads -1.
@@ -456,6 +465,7 @@ ApplicationWindow {
     property color colButtonSecondary: "#3a3f44"
     property color colOverlay: Qt.rgba(0, 0, 0, 0.5)
     property color colDanger: "#d9534f"
+    property color colTextMuted: "#a0a0a0"
     property Item dialogBlurSource: null
 
     // Main.qml: a disabled secondary action is the translucent idle fill.
@@ -543,6 +553,20 @@ ApplicationWindow {
             root.lastCollectionId = folderId
         })
     }
+
+    // The photo drag of the Library, as Main.qml places it above the panel.
+    property var photoDragItem: null
+    property int lastPhotoDropFolderId: -1
+    property string lastPhotoDropAction: ""
+
+    function createPhotoDrag() {
+        const component = Qt.createComponent(photoDragSourceUrl)
+        root.photoDragItem = component.createObject(root.contentItem, { folders: folderFake })
+        root.photoDragItem.photosDropped.connect(function(folderId, action) {
+            root.lastPhotoDropFolderId = folderId
+            root.lastPhotoDropAction = action
+        })
+    }
 }
 )";
 
@@ -601,6 +625,9 @@ struct Harness {
     engine.rootContext()->setContextProperty(
         QStringLiteral("menuSourceUrl"),
         QUrl::fromLocalFile(SrcQmlDir() + QStringLiteral("/ImageContextMenu.qml")));
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("photoDragSourceUrl"),
+        QUrl::fromLocalFile(SrcQmlDir() + QStringLiteral("/PhotoDragSource.qml")));
     engine.rootContext()->setContextProperty(
         QStringLiteral("flowSourceUrl"),
         QUrl::fromLocalFile(SrcQmlDir() + QStringLiteral("/ImportFolderFlow.qml")));
@@ -690,6 +717,45 @@ struct Harness {
   void ClearLastDrop() {
     window->setProperty("lastDropFolderId", -1);
     window->setProperty("lastDropUrls", QVariantList{});
+  }
+
+  /// The PhotoDragSource of the harness window; created at the first call.
+  auto PhotoDrag() -> QQuickItem* {
+    if (window->property("photoDragItem").value<QQuickItem*>() == nullptr) {
+      EXPECT_TRUE(QMetaObject::invokeMethod(window, "createPhotoDrag"));
+      ProcessEvents(30);
+    }
+    return window->property("photoDragItem").value<QQuickItem*>();
+  }
+  auto PhotoDropArea() -> QQuickItem* {
+    return FindItem(window->contentItem(), QStringLiteral("collectionsPhotoDropArea"));
+  }
+  auto FileDropArea() -> QQuickItem* {
+    return FindItem(window->contentItem(), QStringLiteral("collectionsFileDropArea"));
+  }
+  /// Start a photo drag of @p count photos with the pointer on the center of @p onto.
+  void BeginPhotoDrag(QQuickItem* onto, int count = 1) {
+    const QPoint pos = SceneCenter(onto);
+    QVariant     started;
+    ASSERT_TRUE(QMetaObject::invokeMethod(PhotoDrag(), "begin", Q_RETURN_ARG(QVariant, started),
+                                          Q_ARG(QVariant, 7), Q_ARG(QVariant, count),
+                                          Q_ARG(QVariant, QVariant{}), Q_ARG(QVariant, QVariant{}),
+                                          Q_ARG(QVariant, pos.x()), Q_ARG(QVariant, pos.y())));
+    ASSERT_TRUE(started.toBool());
+    ProcessEvents(30);
+  }
+  void MovePhotoDrag(QQuickItem* onto) {
+    const QPoint pos = SceneCenter(onto);
+    ASSERT_TRUE(QMetaObject::invokeMethod(PhotoDrag(), "moveTo", Q_ARG(QVariant, pos.x()),
+                                          Q_ARG(QVariant, pos.y())));
+    ProcessEvents(30);
+  }
+  void FinishPhotoDrag(bool drop) {
+    ASSERT_TRUE(QMetaObject::invokeMethod(PhotoDrag(), "finish", Q_ARG(QVariant, drop)));
+    ProcessEvents(30);
+  }
+  [[nodiscard]] auto PhotoDragTargetState() -> QString {
+    return PhotoDrag()->property("targetState").toString();
   }
 };
 
@@ -1000,6 +1066,100 @@ TEST(CollectionsPanelQmlTest, FileDropOnARowNamesThatCollection) {
   h.ClearLastDrop();
   EXPECT_FALSE(h.DropUrls(h.Row(4), {QUrl(QStringLiteral("https://example.com/a.jpg"))}));
   EXPECT_EQ(h.LastDropFolderId(), -1);
+}
+
+// Mounted File Operations Plan, section 2.2: the photo drag of the Library and a drag of local
+// files have their own keys. A file drag enters the file drop area only, and a photo drag enters
+// the photo drop area only.
+TEST(CollectionsPanelQmlTest, AFileDragDoesNotEnterThePhotoDropArea) {
+  Harness h(SmallTree(), /*current_element=*/4);
+  ASSERT_NE(h.panel, nullptr);
+  h.panel->setProperty("fileDropEnabled", true);
+  ProcessEvents(20);
+  ASSERT_NE(h.PhotoDropArea(), nullptr);
+  ASSERT_NE(h.FileDropArea(), nullptr);
+
+  QMimeData mime;
+  mime.setUrls({QUrl::fromLocalFile(QStringLiteral("C:/photos/a.ARW"))});
+  const QPoint    pos = SceneCenter(h.Row(1));
+  QDragEnterEvent enter(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(h.window, &enter);
+  QDragMoveEvent move(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(h.window, &move);
+  ProcessEvents(30);
+  EXPECT_TRUE(h.FileDropArea()->property("containsDrag").toBool());
+  EXPECT_FALSE(h.PhotoDropArea()->property("containsDrag").toBool());
+  EXPECT_EQ(h.panel->property("photoDropFolderId").toInt(), -1);
+  QDragLeaveEvent leave;
+  QCoreApplication::sendEvent(h.window, &leave);
+  ProcessEvents(30);
+  ASSERT_FALSE(h.FileDropArea()->property("containsDrag").toBool());
+
+  ASSERT_NO_FATAL_FAILURE(h.BeginPhotoDrag(h.Row(1)));
+  EXPECT_TRUE(h.PhotoDropArea()->property("containsDrag").toBool());
+  EXPECT_FALSE(h.FileDropArea()->property("containsDrag").toBool());
+  EXPECT_EQ(h.panel->property("fileDropFolderId").toInt(), -1);
+  ASSERT_NO_FATAL_FAILURE(h.FinishPhotoDrag(false));
+  EXPECT_FALSE(h.PhotoDropArea()->property("containsDrag").toBool());
+}
+
+// A photo drag over a collection row shows the drop highlight and the link state, and a drop
+// names that collection. The Library row and All Photos take no drop. A drag that the Escape
+// path ends (no drop) names no folder.
+TEST(CollectionsPanelQmlTest, APhotoDragDropsOnACollectionRowAndNotOnTheLibraryRow) {
+  Harness h(SmallTree(), /*current_element=*/4);
+  ASSERT_NE(h.panel, nullptr);
+
+  ASSERT_NO_FATAL_FAILURE(h.BeginPhotoDrag(h.Row(4), /*count=*/3));
+  EXPECT_TRUE(h.PhotoDrag()->property("active").toBool());
+  EXPECT_EQ(h.PhotoDragTargetState(), QStringLiteral("link"));
+  EXPECT_TRUE(h.Row(4)->property("dropTarget").toBool());
+  EXPECT_EQ(h.panel->property("photoDropFolderId").toInt(), static_cast<int>(h.fake.UiOf(4)));
+
+  ASSERT_NO_FATAL_FAILURE(h.MovePhotoDrag(h.Row(1)));
+  EXPECT_FALSE(h.Row(4)->property("dropTarget").toBool());
+  EXPECT_TRUE(h.Row(1)->property("dropTarget").toBool());
+
+  ASSERT_NO_FATAL_FAILURE(h.MovePhotoDrag(h.Row(0)));
+  EXPECT_EQ(h.PhotoDragTargetState(), QStringLiteral("refused"));
+  EXPECT_FALSE(h.Row(0)->property("dropTarget").toBool());
+  EXPECT_EQ(h.panel->property("photoDropFolderId").toInt(), -1);
+
+  ASSERT_NO_FATAL_FAILURE(h.MovePhotoDrag(h.AllPhotos()));
+  EXPECT_EQ(h.PhotoDragTargetState(), QStringLiteral("refused"));
+
+  // A drop on a row that takes none changes nothing.
+  ASSERT_NO_FATAL_FAILURE(h.FinishPhotoDrag(true));
+  EXPECT_FALSE(h.PhotoDrag()->property("active").toBool());
+  EXPECT_EQ(h.window->property("lastPhotoDropFolderId").toInt(), -1);
+
+  ASSERT_NO_FATAL_FAILURE(h.BeginPhotoDrag(h.Row(1)));
+  ASSERT_NO_FATAL_FAILURE(h.FinishPhotoDrag(false));
+  EXPECT_EQ(h.window->property("lastPhotoDropFolderId").toInt(), -1);
+  EXPECT_FALSE(h.Row(1)->property("dropTarget").toBool());
+
+  ASSERT_NO_FATAL_FAILURE(h.BeginPhotoDrag(h.Row(1)));
+  ASSERT_NO_FATAL_FAILURE(h.FinishPhotoDrag(true));
+  EXPECT_EQ(h.window->property("lastPhotoDropFolderId").toInt(),
+            static_cast<int>(h.fake.UiOf(1)));
+  EXPECT_EQ(h.window->property("lastPhotoDropAction").toString(), QStringLiteral("link"));
+  EXPECT_FALSE(h.Row(1)->property("dropTarget").toBool());
+  EXPECT_EQ(h.PhotoDragTargetState(), QString{});
+  const QStringList drag_warnings = h.warnings.filter(QStringLiteral("PhotoDr"));
+  EXPECT_TRUE(drag_warnings.isEmpty()) << drag_warnings.join('\n').toStdString();
+}
+
+// A collapsed row under a photo drag expands after the delay, so the drag reaches its children.
+TEST(CollectionsPanelQmlTest, APhotoDragExpandsTheCollapsedRowUnderIt) {
+  Harness h(SmallTree(), /*current_element=*/4);
+  ASSERT_NE(h.panel, nullptr);
+  ASSERT_NO_FATAL_FAILURE(h.SetExpanded(1, false));
+  ASSERT_FALSE(h.RowShown(2));
+
+  ASSERT_NO_FATAL_FAILURE(h.BeginPhotoDrag(h.Row(1)));
+  EXPECT_FALSE(h.RowShown(2));
+  EXPECT_TRUE(WaitUntil([&h] { return h.RowShown(2); }, 3000));
+  ASSERT_NO_FATAL_FAILURE(h.FinishPhotoDrag(false));
 }
 
 TEST(CollectionsPanelQmlTest, FileDropOnTheDraftRowIsRefused) {

@@ -1114,6 +1114,12 @@ RowLayout {
             onContextMenuRequested: function(item, sceneX, sceneY) {
                 host.openImageContextMenu(item, sceneX, sceneY)
             }
+            photoDragEnabled: host.photoDragAllowed === true
+            onPhotoDragStarted: function(item, imageSource, imageRect, sceneX, sceneY) {
+                host.beginPhotoDrag(item, imageSource, imageRect, sceneX, sceneY)
+            }
+            onPhotoDragMoved: function(sceneX, sceneY) { host.movePhotoDrag(sceneX, sceneY) }
+            onPhotoDragEnded: function(drop) { host.endPhotoDrag(drop) }
             onRatingRequested: function(item, rating) {
                 host.requestSetCardImageRating(item, rating)
             }
@@ -1162,6 +1168,12 @@ RowLayout {
             onContextMenuRequested: function(item, sceneX, sceneY) {
                 host.openImageContextMenu(item, sceneX, sceneY)
             }
+            photoDragEnabled: host.photoDragAllowed === true
+            onPhotoDragStarted: function(item, imageSource, imageRect, sceneX, sceneY) {
+                host.beginPhotoDrag(item, imageSource, imageRect, sceneX, sceneY)
+            }
+            onPhotoDragMoved: function(sceneX, sceneY) { host.movePhotoDrag(sceneX, sceneY) }
+            onPhotoDragEnded: function(drop) { host.endPhotoDrag(drop) }
             onRatingRequested: function(item, rating) {
                 host.requestSetCardImageRating(item, rating)
             }

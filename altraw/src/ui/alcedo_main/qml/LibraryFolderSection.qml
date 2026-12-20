@@ -11,6 +11,9 @@ import QtQuick.Controls.impl
 // folder shows the link icon after its name; an offline mount shows a dimmed name and Offline
 // in place of the count. A click on a tile asks the owner to show that folder.
 //
+// A tile takes the photo drag of the Library (PhotoDropArea): the tile of a folder that takes the
+// drop shows the drop highlight.
+//
 // The section takes the presses in its area, so a press there does not reach the photo input
 // (selection, rubber band, context menu). It takes no wheel event: the wheel scrolls the view.
 Item {
@@ -93,6 +96,8 @@ Item {
             required property int index
             readonly property bool mounted: Number(modelData.mountId) > 0
             readonly property bool offline: mounted && modelData.mountOffline === true
+            // True while a photo drag is over the tile and the folder takes the drop.
+            readonly property bool dropTarget: photoDrop.targetFolderId >= 0
 
             objectName: "libraryFolderTile_" + String(modelData.elementId)
             x: (index % section.columns) * section.tileCellWidth
@@ -109,10 +114,12 @@ Item {
                 anchors.fill: parent
                 anchors.margins: section.cellPadding
                 radius: section.compact ? appTheme.controlRadiusSmall : appTheme.controlRadius
-                color: tileHit.containsMouse ? appTheme.hoverColor : appTheme.bgBaseColor
+                color: tileHit.containsMouse || cell.dropTarget ? appTheme.hoverColor
+                                                                : appTheme.bgBaseColor
                 border.width: 1
-                border.color: tileHit.containsMouse ? appTheme.controlBorderColor
-                                                    : appTheme.glassStrokeColor
+                border.color: cell.dropTarget ? appTheme.textMutedColor
+                              : tileHit.containsMouse ? appTheme.controlBorderColor
+                                                      : appTheme.glassStrokeColor
 
                 IconImage {
                     id: folderIcon
@@ -196,6 +203,13 @@ Item {
                     acceptedButtons: Qt.LeftButton
                     cursorShape: Qt.PointingHandCursor
                     onClicked: section.folderActivated(Number(cell.modelData.folderId))
+                }
+
+                PhotoDropArea {
+                    id: photoDrop
+                    objectName: "libraryFolderTilePhotoDrop"
+                    anchors.fill: parent
+                    folderIdAt: function(x, y) { return Number(cell.modelData.folderId) }
                 }
             }
         }

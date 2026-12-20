@@ -17,8 +17,9 @@ import Alcedo.Main 1.0
 // mark, and the stack control. A zoom level without text (14 columns) makes a delegate only for
 // a photo with a QML mark (an edit mark, a stack control, a source-changed mark).
 //
-// Both layouts use one input overlay (selection, rubber band, stars, context menu, wheel), one
-// scroll bar, and the same geometry functions (layoutRect, cardIndexAt, delegateForIndex, ...).
+// Both layouts use one input overlay (selection, rubber band, photo drag, stars, context menu,
+// wheel), one scroll bar, and the same geometry functions (layoutRect, cardIndexAt,
+// delegateForIndex, ...).
 //
 // Folder section (issue #1009): the child folders of the shown folder (folderSectionRows) stand
 // in a LibraryFolderSection above the first row. Its height is topInset: the view scrolls from
@@ -184,6 +185,21 @@ Item {
     signal zoomLevelRequested(int zoomLevel)
     // A click on the tile of child folder @p folderId (ui id of FolderController).
     signal folderActivated(int folderId)
+
+    // ── Photo drag (Mounted File Operations Plan, section 2.2) ──
+    // A press on a tile with no selection modifier, then a move of more than the drag start
+    // distance, starts a photo drag. A press on a star, on a stack control, between the tiles,
+    // or with a selection modifier does not: the rubber band and the controls work as before.
+    // The owner sets photoDragEnabled while the user may change the library.
+    property bool photoDragEnabled: false
+    // The drag of @p item (the pressed photo) started at the scene point. The pressed photo is
+    // in the selection. @p imageRect is the photo of the pressed tile in @p imageSource (the
+    // tile layer), for the drag image; a null rectangle when the tile draws no photo.
+    signal photoDragStarted(var item, Item imageSource, rect imageRect, real sceneX, real sceneY)
+    signal photoDragMoved(real sceneX, real sceneY)
+    // The press ended. @p drop is true for a release of the button: the target under the
+    // pointer gets the drop.
+    signal photoDragEnded(bool drop)
 
     function semanticTagTitle(rawTag) {
         const normalized = rawTag === undefined || rawTag === null
@@ -1227,6 +1243,11 @@ Item {
         property real dragStartContentY: 0
         property bool isDragging: false
         property bool dragAdditive: false
+        // The left press is on a tile and can start a photo drag.
+        property bool photoDragArmed: false
+        // A photo drag started with this press. It stays true until the press ends, also when
+        // the Escape key ended the drag.
+        property bool photoDragRunning: false
 
         cursorShape: hoveredIndex >= 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
 
@@ -1333,10 +1354,55 @@ Item {
             return items
         }
 
+        // Starts the photo drag of the pressed tile. The pressed photo becomes the selection
+        // when the selection does not hold it. A tile whose photo is not loaded starts no drag.
+        function beginPhotoDrag(viewX, viewY) {
+            photoDragArmed = false
+            const item = root.selectionItemForIndex(pressedStarIndex)
+            if (!item) {
+                return
+            }
+            photoDragRunning = true
+            root.imageFocused(item, pressedStarIndex)
+            if (!root.isImageSelected(item.elementId)) {
+                root.replaceSelection([item])
+                root.updateSelectionAnchor(pressedStarIndex)
+            }
+            const scenePoint = overlay.mapToItem(null, viewX, viewY)
+            root.photoDragStarted(item, tileLayer, tileLayer.photoRect(pressedStarIndex),
+                                  scenePoint.x, scenePoint.y)
+        }
+
+        function endPhotoDrag(drop) {
+            photoDragRunning = false
+            pressedStar = 0
+            pressedStarIndex = -1
+            root.photoDragEnded(drop)
+        }
+
+        onCanceled: {
+            photoDragArmed = false
+            if (photoDragRunning) {
+                endPhotoDrag(false)
+            }
+        }
+
         onPositionChanged: function(mouse) {
+            if (photoDragRunning) {
+                // The hover state of the tiles stays as it was at the start of the drag.
+                const scenePoint = overlay.mapToItem(null, mouse.x, mouse.y)
+                root.photoDragMoved(scenePoint.x, scenePoint.y)
+                return
+            }
             if (pressedDisclosure < 0 && pressed && (pressedButtons & Qt.LeftButton)) {
                 const dx = mouse.x - dragStart.x
                 const dy = mouse.y - dragStart.y
+                if (!isDragging && photoDragArmed && (dx * dx + dy * dy) > 64) {
+                    beginPhotoDrag(mouse.x, mouse.y)
+                    if (photoDragRunning) {
+                        return
+                    }
+                }
                 if (!isDragging && (dx * dx + dy * dy) > 64) {
                     beginRubberBandDrag(mouse.modifiers)
                 }
@@ -1349,6 +1415,10 @@ Item {
         }
 
         onPressed: function(mouse) {
+            if (photoDragRunning) {
+                // A second button during a photo drag does nothing.
+                return
+            }
             if (mouse.button === Qt.RightButton) {
                 const idx = gridIndexAt(mouse.x, mouse.y)
                 if (idx >= 0) {
@@ -1372,10 +1442,20 @@ Item {
             pressedStarIndex = gridIndexAt(mouse.x, mouse.y)
             pressedStar = hasSelectionModifier(mouse.modifiers)
                     ? 0 : starAt(pressedStarIndex, mouse.x, mouse.y)
+            photoDragArmed = root.photoDragEnabled && pressedStarIndex >= 0 && pressedStar === 0
+                             && !hasSelectionModifier(mouse.modifiers)
             mouse.accepted = true
         }
 
         onReleased: function(mouse) {
+            photoDragArmed = false
+            if (photoDragRunning) {
+                if (mouse.button === Qt.LeftButton) {
+                    endPhotoDrag(true)
+                    updatePointerTargets(mouse.x, mouse.y)
+                }
+                return
+            }
             if (pressedDisclosure >= 0) {
                 const idx = pressedDisclosure
                 pressedDisclosure = -1
@@ -1483,7 +1563,9 @@ Item {
             if (isDragging) {
                 applyRubberBandSelection()
             }
-            updatePointerTargets(wheel.x, wheel.y)
+            if (!photoDragRunning) {
+                updatePointerTargets(wheel.x, wheel.y)
+            }
             wheel.accepted = true
         }
 

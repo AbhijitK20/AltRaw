@@ -280,6 +280,51 @@ Item {
         }
     }
 
+    // ── Photo drag of the Library (PhotoDragSource) ──
+
+    // The photos of the running photo drag, read once at its start with the target rule of the
+    // image menu (LibraryMutationOperations::ResolveTargets): the selection when it holds the
+    // pressed photo, else the pressed photo. Empty with no drag. The drag itself carries no list.
+    property var dragTargets: []
+    // The photo under the pointer at the press that started the drag.
+    property var dragPressedItem: ({})
+
+    // Reads the photos of a drag that starts on @p pressedItem and returns their count; 0 when
+    // there is no photo to drag.
+    function beginPhotoDrag(pressedItem) {
+        root.dragTargets = []
+        root.dragPressedItem = ({})
+        if (!pressedItem || Number(pressedItem.elementId || 0) <= 0) {
+            return 0
+        }
+        const targets = appModules.libraryMutations.ResolveTargets(pressedItem)
+        if (!targets || targets.length === 0) {
+            return 0
+        }
+        root.dragPressedItem = pressedItem
+        root.dragTargets = targets
+        return targets.length
+    }
+
+    function endPhotoDrag() {
+        root.dragTargets = []
+        root.dragPressedItem = ({})
+    }
+
+    // A drop of the photo drag on the folder @p folderId (ui id of FolderController) with the
+    // action @p action of FolderController.PhotoDropAction. `link` gives the dragged photos a
+    // link to the collection: the call and the message of "Add to".
+    function runPhotoDrop(folderId, action) {
+        const targets = root.dragTargets
+        if (action !== "link" || !targets || targets.length === 0) {
+            return
+        }
+        const result = appModules.images.AddImagesToFolder(targets, Number(folderId))
+        if (result && result.message) {
+            host.showSnackbar(result.message)
+        }
+    }
+
     // The photo list of the Editor (LibraryModule.editorPhotos, #1546): the rows of the
     // filmstrip, every photo of the Library query, also the members of a collapsed stack.
     function editorPhotoList() {

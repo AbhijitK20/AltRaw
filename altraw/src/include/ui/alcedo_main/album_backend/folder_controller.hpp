@@ -233,6 +233,12 @@ class FolderController final : public QObject {
   /// ImageController::StartDeleteImages), for the dialog "Delete Files from Disk". It reads the
   /// id sets of the last count read in C++, so a QML binding reads no list (#1132).
   Q_INVOKABLE int  CountMountedPhotos(const QVariantList& targets) const;
+  /// What a drop of a photo drag on the row @p folderUiId does, for the pressed photo
+  /// @p elementId of the drag: `link` for an ordinary collection (the photos get a link to it,
+  /// as Add to does), or an empty text when the row takes no drop: the library root, a mounted
+  /// folder, a row id of no row, or no photo. The only place of the target rule; the drop areas
+  /// of QML call it for the row under the pointer. It reads the folder rows only.
+  Q_INVOKABLE QString PhotoDropAction(uint elementId, uint folderUiId) const;
   /// The directory where the file dialog of Locate opens for @p elementId: the last directory
   /// of the photo when it exists, else the root directory of its mount.
   Q_INVOKABLE QUrl MissingPhotoLocateFolder(uint elementId) const;

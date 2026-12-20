@@ -690,6 +690,37 @@ ApplicationWindow {
         imageActionsController.openImageContextMenu(clickedItem, sceneX, sceneY)
     }
 
+    // ── Photo drag of the Library (PhotoDragSource) ──
+    // True while the user may change the library: a photo view starts a photo drag only then.
+    readonly property bool photoDragAllowed: root.backendInteractive
+                                             && appModules.interactionPolicy.canChangeStateAsUser
+    onPhotoDragAllowedChanged: {
+        if (!photoDragAllowed) {
+            photoDragSource.finish(false)
+        }
+    }
+
+    function beginPhotoDrag(pressedItem, imageSource, imageRect, sceneX, sceneY) {
+        if (!root.photoDragAllowed) {
+            return
+        }
+        const count = imageActionsController.beginPhotoDrag(pressedItem)
+        if (count > 0 && !photoDragSource.begin(Number(pressedItem.elementId), count, imageSource,
+                                                imageRect, sceneX, sceneY)) {
+            imageActionsController.endPhotoDrag()
+        }
+    }
+
+    function movePhotoDrag(sceneX, sceneY) {
+        if (photoDragSource.active) {
+            photoDragSource.moveTo(sceneX, sceneY)
+        }
+    }
+
+    function endPhotoDrag(drop) {
+        photoDragSource.finish(drop)
+    }
+
     function openEditorFilmstripContextMenu(clickedItem, sceneX, sceneY) {
         imageActionsController.openImageContextMenu(clickedItem, sceneX, sceneY,
                                                     "editor-filmstrip")
@@ -1145,6 +1176,18 @@ ApplicationWindow {
                         && root.editorEyedropper !== null
                         && root.editorEyedropper.whiteBalanceAvailable === true
         onActivated: root.editorEyedropper.toggleWhiteBalance()
+    }
+
+    // ── Photo drag of the Library ─────────────────────────────────────
+    // Above the workspace and the sidebar, below the overlays that block the window.
+    PhotoDragSource {
+        id: photoDragSource
+        z: 40
+        folders: appModules.folders
+        onPhotosDropped: function(folderId, action) {
+            imageActionsController.runPhotoDrop(folderId, action)
+        }
+        onEnded: imageActionsController.endPhotoDrag()
     }
 
     // ── Accelerator preparation overlay ───────────────────────────────
