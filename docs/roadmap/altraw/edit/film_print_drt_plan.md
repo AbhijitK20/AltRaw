@@ -1336,25 +1336,28 @@ Report: [#1639](https://github.com/zidage/AltRaw/issues/1639) (user, 2026-12-20)
   - A window with constant places and taps in chunks of 8, which moves no value.
   - The `log` of GLSL.std.450 in place of `AlcedoLog` in the Gaussian of the grain: 2.5 ms less of the 10 ms that the grain of the negative adds at 2048, with a result that depends on the driver. Not kept.
 - **Cost that stays.** With the change, the passes of a 2048 frame move about 1.1 GB in 17 ms, so the frame is at the memory speed of the M4 for this chain, and the form of the blur arithmetic no longer changes the time. The grain of the negative adds 10 ms at 2048 and is limited by arithmetic, not by memory.
+- **Planes of 8 bytes for each texel** (user, 2026-12-20: an effect of a look can have less precision when the quality stays stable). A plane texel had three floats (12 bytes). It now has three values of 21 bits each in two words: sign, 5 bits of exponent, 15 bits of mantissa (`FilmLoad` and `FilmStore` of `film_print.slangh`, `ALCEDO_VK_FP_TEXEL_BYTES`). A value keeps 16 significant bits between 2^-16 and 2^16; a smaller magnitude reads as 0, and a larger one as the largest value. The kernels use integer operations and `OpBitcast` only, so they need no more SPIR-V capability. A plane of a 61 megapixel export goes from 0.73 GB to 0.49 GB.
+  - Measured difference: two forms of the same print (fused spread against separate passes, 2048 x 1024) differ by at most 7.8e-5 (0.02 of an 8-bit code), rms 2.6e-6.
+  - Rejected: three half floats for each texel (`UnpackHalf2x16`). It is faster (Apple M4: 14.0 ms at 2048, 50.0 ms at 4096), but the same comparison differs by 2.5e-3 (0.64 of an 8-bit code), which can show as bands in a smooth gradient on a 10-bit display. The functions `f16tof32` and `f32tof16` of Slang are also not usable: they declare the capabilities `Float16` and `Int16`, which the device does not enable.
 
-**Times of `ExecuteVulkanDrt` alone** (`VulkanFilmPrintTest.DISABLED_CostRecordOfTheEditorFrames`: a 6000 x 4000 frame, the scene on the device before the clock starts, each frame builds its canvases; Debug host build, validation layer off, best frame; `main` at c12393a5b against the change):
+**Times of `ExecuteVulkanDrt` alone** (`VulkanFilmPrintTest.DISABLED_CostRecordOfTheEditorFrames`: a 6000 x 4000 frame, the scene on the device before the clock starts, each frame builds its canvases; Debug host build, validation layer off, best frame). The three values of a cell are `main` at c12393a5b, the blur passes with 8 outputs, and the blur passes with the planes of 8 bytes:
 
 | Device | Case | 2048 x 1365 | 4096 x 2730 |
 | --- | --- | --- | --- |
-| Apple M4 (MoltenVK) | Kodak 5207 on 2383 | 39.1 to 17.0 ms | 144.9 to 57.5 ms |
-| Apple M4 | Kodak 5207 on 2383, grain 1 | 48.9 to 26.8 ms | 160.9 to 73.9 ms |
-| Apple M4 | Portra 400 on 2383 | 39.0 to 17.0 ms | 144.8 to 57.4 ms |
-| Apple M4 | Gold 200 on 2383 (no spread, no inhibitor) | 25.9 to 11.2 ms | 44.1 to 29.1 ms |
-| Apple M4 | negative grade on cine_look | 37.1 to 18.0 ms | 113.6 to 58.0 ms |
-| Apple M4 | Velvia 50 on the light table | 38.4 to 16.3 ms | 143.6 to 56.1 ms |
-| Apple M4 | Kodak 5207, Negative Scan | 42.4 to 21.1 ms | 160.7 to 73.0 ms |
-| Intel Iris Xe | Kodak 5207 on 2383 | 84.9 to 58.8 ms | 317.3 to 215.1 ms |
-| NVIDIA RTX 3080 Laptop GPU | Kodak 5207 on 2383 | 9.3 to 9.7 ms | 29.8 to 28.7 ms |
+| Apple M4 (MoltenVK) | Kodak 5207 on 2383 | 39.1, 17.0, 14.9 ms | 144.9, 57.5, 55.1 ms |
+| Apple M4 | Kodak 5207 on 2383, grain 1 | 48.9, 26.8, 24.8 ms | 160.9, 73.9, 71.6 ms |
+| Apple M4 | Portra 400 on 2383 | 39.0, 17.0, 14.8 ms | 144.8, 57.4, 55.4 ms |
+| Apple M4 | Gold 200 on 2383 (no spread, no inhibitor) | 25.9, 11.2, 10.5 ms | 44.1, 29.1, 27.0 ms |
+| Apple M4 | negative grade on cine_look | 37.1, 18.0, 17.1 ms | 113.6, 58.0, 55.2 ms |
+| Apple M4 | Velvia 50 on the light table | 38.4, 16.3, 14.5 ms | 143.6, 56.1, 54.2 ms |
+| Apple M4 | Kodak 5207, Negative Scan | 42.4, 21.1, 18.7 ms | 160.7, 73.0, 71.2 ms |
+| Intel Iris Xe | Kodak 5207 on 2383 | 84.9, 58.8, 48.5 ms | 317.3, 215.1, 190.1 ms |
+| NVIDIA RTX 3080 Laptop GPU | Kodak 5207 on 2383 | 9.3, 9.7, 9.6 ms | 29.8, 28.7, 26.5 ms |
 
-The RTX 3080 values are the smallest of three runs and are equal within the spread of the runs.
+The RTX 3080 values are the smallest of three runs and are equal within the spread of the runs. At 4096 the planes of 8 bytes give the Apple M4 less than at 2048: the blur passes of radius 16 then spend their time on the arithmetic of the texel values.
 
-- **Tests.** `VulkanFilmPrintTest.SceneTurnedByAHalfTurnGivesThePrintTurnedByAHalfTurn` is new: each blur kernel is symmetric and the boundary rule is a reflection, so a scene turned by a half turn gives the turned print. A 317 x 203 render gives each pass a last thread with fewer than 8 outputs. The largest difference is about 1e-6 (limit 2e-5); with a window that reads one texel off, the test fails with 0.72. `DISABLED_CostRecordOfTheEditorFrames` is the cost record above.
-- **Verified** (2026-12-20, Debug builds). Apple M4 with the validation layer on: `VulkanFilmPrintTest` 18 of 18, `VulkanFilmGrainTest` 21 of 21 with 1 skipped (no lab grain values), `VulkanComputePipelineCacheTest` 15 of 15 (each catalog kernel has a pipeline, so each kernel compiles as MSL), no validation message. RTX 3080 Laptop GPU: the same three executables pass through `ctest`. Intel Iris Xe (`ALCEDO_VULKAN_DEVICE=Iris`): `VulkanFilmPrintTest` 18 of 18, `VulkanFilmGrainTest` 21 of 21 with 1 skipped. The kernel build ran `spirv-val` and the vendor rules V1 to V4 of `spirv_vendor_lint.py` on each kernel. The five changed kernels compile on the 36 AMD null devices of Adrenalin 26.12.1 (16 devices), 26.12.1-legacy (10), and 26.12.1-pv (10 GCN devices) through `amd_vulkan_check.py`. **Not verified:** a Release build, the running application on macOS, a real AMD GPU, Linux, and the full test suite.
+- **Tests.** `VulkanFilmPrintTest.SceneTurnedByAHalfTurnGivesThePrintTurnedByAHalfTurn` is new: each blur kernel is symmetric and the boundary rule is a reflection, so a scene turned by a half turn gives the turned print. A 317 x 203 render gives each pass a last thread with fewer than 8 outputs. The largest difference is 5.0e-5 (limit 1e-4; about 1e-6 with planes of floats); with a window that reads one texel off, the test fails with 0.72. `DISABLED_CostRecordOfTheEditorFrames` is the cost record above.
+- **Verified** (2026-12-20, Debug builds). Apple M4 with the validation layer on: `VulkanFilmPrintTest` 18 of 18, `VulkanFilmGrainTest` 21 of 21 with 1 skipped (no lab grain values), `VulkanComputePipelineCacheTest` 15 of 15 (each catalog kernel has a pipeline, so each kernel compiles as MSL), no validation message. RTX 3080 Laptop GPU: the same three executables pass through `ctest`. Intel Iris Xe (`ALCEDO_VULKAN_DEVICE=Iris`): `VulkanFilmPrintTest` 18 of 18, `VulkanFilmGrainTest` 21 of 21 with 1 skipped. `VulkanExportTest` passes on the RTX 3080. The kernel build ran `spirv-val` and the vendor rules V1 to V4 of `spirv_vendor_lint.py` on each kernel. Each of the 112 kernels of the catalog compiles on the AMD null devices of the 11 extracted driver folders (Adrenalin 26.6.2 to 26.12.1, with the legacy and the Polaris and Vega packages) through `amd_vulkan_check.py`. **Not verified:** a Release build, the running application on macOS, a real AMD GPU, Linux, and the full test suite.
 
 ---
 

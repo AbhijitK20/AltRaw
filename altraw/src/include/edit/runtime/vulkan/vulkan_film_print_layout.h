@@ -74,6 +74,10 @@
 // thread per ALCEDO_VK_FP_SLIDE pixels of that direction.
 #define ALCEDO_VK_FP_SLIDE                   8
 
+// Bytes of one texel of a plane: three values of 21 bits each in two words (FilmLoad and
+// FilmStore of film_print.slangh).
+#define ALCEDO_VK_FP_TEXEL_BYTES 8
+
 // The values of `mode` of film_print_canvas_reduce (FILM_CANVAS_* of film_print.cl).
 #define ALCEDO_VK_FP_CANVAS_VALUE            0  // The exposure, for Halation
 #define ALCEDO_VK_FP_CANVAS_TRANSMITTANCE    1  // 10^-a of the amounts, for the Enlarger flare

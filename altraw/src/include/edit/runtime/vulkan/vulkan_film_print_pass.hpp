@@ -26,7 +26,7 @@ namespace altraw {
  *
  * Steps FP1 to FP6 of the Film Print DRT Plan with the kernel groups `film_print` and
  * `film_print_scan`, in the order and with the decisions of the OpenCL pass. The images between the
- * steps are allocations in the transient arena of the render, with 3 floats per pixel. The
+ * steps are allocations in the transient arena of the render, with 8 bytes per pixel. The
  * canonical Halation, Enlarger flare, and loupe flare results are RGBA32F images: a full-edit
  * render builds and publishes them, a region of interest samples a published one (the rule of
  * `DecideDiffusionScatter`). The tables of the selection come from the LUT cache of the backend

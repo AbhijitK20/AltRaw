@@ -119,7 +119,7 @@ using Lease   = ResourceLease<VulkanBackend>;
   throw std::runtime_error(std::string(kErrorPrefix) + ": " + message);
 }
 
-/// One image between the steps: 3 floats per pixel in the transient arena.
+/// One image between the steps: ALCEDO_VK_FP_TEXEL_BYTES per pixel in the transient arena.
 struct Plane {
   VkDeviceAddress address = 0;
 };
@@ -148,7 +148,7 @@ class PassNames {
 };
 
 auto AllocatePlane(VulkanRenderDevice& device, std::uint32_t width, std::uint32_t height) -> Plane {
-  const auto bytes   = static_cast<std::size_t>(width) * height * 3U * sizeof(float);
+  const auto bytes   = static_cast<std::size_t>(width) * height * ALCEDO_VK_FP_TEXEL_BYTES;
   void*      pointer = device.Workspace().TransientBuffers().Allocate(bytes);
   if (pointer == nullptr) {
     Fail("transient allocation failed");
@@ -434,7 +434,7 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
       tables_data->kernel_key, std::as_bytes(std::span(tables_data->kernel_values)), context);
   // BeginRender waited for the earlier render, so an idle slab has no queued work.
   workspace.TransientBuffers().ReleaseIdleSlabsWhenNoneHolds(static_cast<std::size_t>(width) *
-                                                             height * 3U * sizeof(float));
+                                                             height * ALCEDO_VK_FP_TEXEL_BYTES);
   // An export gives the planes back at their last use (#1615): a full-size plane of a 61 megapixel
   // photo is 0.7 GB. A preview keeps them: its arena is packed and the next frame takes them.
   auto&      arena        = workspace.TransientBuffers();

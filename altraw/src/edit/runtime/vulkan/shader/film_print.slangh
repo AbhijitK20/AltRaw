@@ -24,16 +24,32 @@
 static float FilmF(uint64_t block, uint word) { return *((float*)(block + uint64_t(word) * 4u)); }
 static uint  FilmU(uint64_t block, uint word) { return *((uint*)(block + uint64_t(word) * 4u)); }
 
+// A plane texel is 8 bytes: three values of 21 bits each (sign, 5 bits of exponent, 15 bits of
+// mantissa). A value keeps 16 significant bits between 2^-16 and 2^16; a smaller magnitude reads
+// as 0 and a larger one as the largest value. The planes hold the stages of a look, and the frame
+// is limited by the bytes that its passes move (issue 1639).
+static const uint kFilmTexelLowExponent = (127u - 16u) << 15u;
+
 static float3 FilmLoad(uint64_t image, uint index) {
-  const uint64_t texel = image + uint64_t(index) * 12u;
-  return float3(FilmF(texel, 0u), FilmF(texel, 1u), FilmF(texel, 2u));
+  const uint64_t texel = image + uint64_t(index) * ALCEDO_VK_FP_TEXEL_BYTES;
+  const uint     w0    = FilmU(texel, 0u);
+  const uint     w1    = FilmU(texel, 1u);
+  const uint3    code  = uint3(w0 & 0x1fffffu, (w0 >> 21u) | ((w1 & 0x3ffu) << 11u), w1 >> 10u);
+  const uint3    body  = code & 0xfffffu;
+  const uint3    bits  = select(body == uint3(0u), uint3(0u), (body + kFilmTexelLowExponent) << 8u);
+  return asfloat(bits | ((code >> 20u) << 31u));
 }
 
 static void FilmStore(uint64_t image, uint index, float3 value) {
-  float* texel = (float*)(image + uint64_t(index) * 12u);
-  texel[0]     = value.x;
-  texel[1]     = value.y;
-  texel[2]     = value.z;
+  const uint3 bits    = asuint(value);
+  // Bit 7 rounds the mantissa to 15 bits; a carry goes into the exponent.
+  const uint3 rounded = ((bits & 0x7fffffffu) + 0x80u) >> 8u;
+  const uint3 body    = min(max(rounded, uint3(kFilmTexelLowExponent)) - kFilmTexelLowExponent,
+                            uint3(0xfffffu));
+  const uint3 code    = body | ((bits >> 31u) << 20u);
+  uint*       texel   = (uint*)(image + uint64_t(index) * ALCEDO_VK_FP_TEXEL_BYTES);
+  texel[0]            = code.x | (code.y << 21u);
+  texel[1]            = (code.y >> 11u) | (code.z << 10u);
 }
 
 // ---- Shared helpers --------------------------------------------------------------------------

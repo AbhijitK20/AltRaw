@@ -15,9 +15,9 @@
 // Xe, which the bytes of a pass limit, the blur passes then took most of the time of the film
 // print (issue 1639).
 //
-// The images between the steps are row-major float arrays with 3 floats per pixel in the
-// transient arena of the render (a device address). The canonical Halation and flare results are
-// RGBA32F storage images. The scene and the display output are a cached RGBA32F storage image or a
+// The images between the steps are row-major arrays of 8-byte texels (three values of 21 bits
+// each: FilmLoad and FilmStore) in the transient arena of the render (a device address). The
+// canonical Halation and flare results are RGBA32F storage images. The scene and the display output are a cached RGBA32F storage image or a
 // scene-work member (an RGBA32F row-major buffer): a kernel reads or writes the buffer when its
 // address is not 0, else the image of its binding. An image read clamps to the edge (the OpenCL
 // sampler CLK_ADDRESS_CLAMP_TO_EDGE with nearest filter).
