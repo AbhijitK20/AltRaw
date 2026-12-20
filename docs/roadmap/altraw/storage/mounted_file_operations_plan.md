@@ -10,8 +10,9 @@ Direct prerequisite: the [Mounted Folder Plan](mounted_folder_plan.md), phases M
 are merged. This plan replaces its decisions D1 and P7 for two operations: the delete and the move
 of a photo file. Its other decisions stay.
 
-Tracking issue: [#1620](https://github.com/zidage/AltRaw/issues/1620). Phase issues:
-FO1 #1621, FO2 #1622, FO3 #1623, FO4 #1626, FO5 #1624.
+Tracking issue: [#1620](https://github.com/zidage/AltRaw/issues/1620). It is a backlog: its
+Backlog section has one entry for each phase, FO1 to FO5, with the steps of the phase. A phase
+gets its own issue when its work starts.
 
 Source audit revision: `c12393a5b` on `main`.
 
