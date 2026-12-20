@@ -368,7 +368,8 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
                            const DrtNodeModel& drt, std::optional<FilmRawWhite> raw_white,
                            const FrameSceneBinding& scene, const FrameSceneBinding& display,
                            std::uint32_t width, std::uint32_t height, float grain_strength,
-                           std::vector<std::string>* pass_names, bool separate_narrow_spread) {
+                           std::vector<std::string>* pass_names, bool separate_narrow_spread,
+                           SceneEncoding scene_encoding) {
   auto& workspace = device.Workspace();
   if (!workspace.IsRendering()) {
     Fail("BeginRender has not been called");
@@ -491,6 +492,7 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
     static const auto              kKernel = kernels::ExposureDescriptor();
     kernels::ExposurePushConstants push;
     push.source = scene_view.buffer;
+    push.source_acescc = scene_encoding == SceneEncoding::AcesccAp1 ? 1U : 0U;
     push.q      = q.address;
     push.values = values;
     push.params = params_address;

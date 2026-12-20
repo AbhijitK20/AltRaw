@@ -27,6 +27,7 @@
 #include "edit/runtime/vulkan/vulkan_film_print_pass.hpp"
 #include "edit/runtime/vulkan/vulkan_kernel_dispatch.hpp"
 #include "edit/runtime/vulkan/vulkan_neighbor_dispatch.hpp"
+#include "edit/graph/diffusion_filter_model.hpp"
 #include "edit/runtime/vulkan/vulkan_parameter_address.hpp"
 #include "edit/runtime/vulkan/vulkan_scene_view.hpp"
 #include "vulkan/vulkan_drt_kernels.hpp"
@@ -53,7 +54,7 @@ auto DisplayParamsKey(const NodeId& drt_id) -> ParameterSlotKey {
  */
 void DispatchDisplay(VulkanRenderDevice& device, const FrameSceneBinding& scene,
                      const FrameSceneBinding& display, const NodeId& drt_id, std::uint32_t width,
-                     std::uint32_t height) {
+                     std::uint32_t height, SceneEncoding encoding) {
   static const auto kKernel     = kernels::DisplaySceneDescriptor();
   auto&             backend     = device.Workspace().Device();
   const auto        source      = VulkanBindScene(device, scene);
@@ -69,6 +70,7 @@ void DispatchDisplay(VulkanRenderDevice& device, const FrameSceneBinding& scene,
                                           sizeof(VulkanDrtParamBlock), kErrorPrefix);
   push.width       = width;
   push.height      = height;
+  push.source_acescc = encoding == SceneEncoding::AcesccAp1 ? 1U : 0U;
   const std::array<VulkanImageBinding, 2> images = {
       VulkanImageBinding{kernels::kSourceBinding, VulkanSceneImageBinding(backend, source)},
       VulkanImageBinding{kernels::kDestinationBinding,
@@ -149,16 +151,18 @@ struct VulkanDrtOps : VulkanNeighborOps {
 
   static void DispatchDisplayTransform(VulkanRenderDevice& device, const FrameSceneBinding& scene,
                                        const FrameSceneBinding& display, const NodeId& drt_id,
-                                       std::uint32_t width, std::uint32_t height) {
-    DispatchDisplay(device, scene, display, drt_id, width, height);
+                                       std::uint32_t width, std::uint32_t height,
+                                       SceneEncoding encoding) {
+    DispatchDisplay(device, scene, display, drt_id, width, height, encoding);
   }
 
   static void DispatchFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan,
                                 const DrtNodeModel& drt, std::optional<FilmRawWhite> raw_white,
                                 const FrameSceneBinding& scene, const FrameSceneBinding& display,
-                                std::uint32_t width, std::uint32_t height, float grain_strength) {
+                                std::uint32_t width, std::uint32_t height, float grain_strength,
+                                SceneEncoding encoding) {
     RecordVulkanFilmPrint(device, plan, drt, raw_white, scene, display, width, height,
-                          grain_strength);
+                          grain_strength, nullptr, false, encoding);
   }
 
   static void CheckAfterEncode(VulkanRenderDevice&) {}
@@ -166,9 +170,16 @@ struct VulkanDrtOps : VulkanNeighborOps {
 
 }  // namespace
 
+auto VulkanDrtSceneEncoding(const PipelineDocument& document) -> SceneEncoding {
+  const auto* drt = document.Drt();
+  return drt != nullptr && !IsDiffusionFilterActive(drt->Params().DiffusionStrength())
+             ? SceneEncoding::AcesccAp1
+             : SceneEncoding::LinearAp1;
+}
+
 auto ExecuteVulkanDrt(VulkanRenderDevice& device, const ExecutionPlan& plan,
-                      const PipelineDocument& document, const FrameSceneBinding& scene)
-    -> VulkanDrtResult {
+                      const PipelineDocument& document, const FrameSceneBinding& scene,
+                      SceneEncoding encoding) -> VulkanDrtResult {
   if (!device.Workspace().IsRendering()) {
     Fail("BeginRender has not been called");
   }
@@ -176,7 +187,8 @@ auto ExecuteVulkanDrt(VulkanRenderDevice& device, const ExecutionPlan& plan,
   if (drt == nullptr) {
     Fail("missing DRT endpoint");
   }
-  const auto executed = DrtPostExecutor<VulkanDrtOps>::Execute(device, plan, document, scene);
+  const auto executed =
+      DrtPostExecutor<VulkanDrtOps>::Execute(device, plan, document, scene, encoding);
   return {executed.output, executed.display_post, executed.post_neighborhood_count, executed.trace};
 }
 

@@ -3,12 +3,22 @@
 
 #pragma once
 
+#include <cstdint>
 #include <utility>
 
 #include "edit/graph/graph_ids.hpp"
 #include "edit/runtime/scene_work_member.hpp"
 
 namespace altraw {
+
+/**
+ * @brief The encoding of the AP1 values of the scene image that the DRT pass reads.
+ *
+ * The Color Grades write ACEScc. The DiffusionFilter pass with a strength above 0 writes linear
+ * AP1. With strength 0 a backend can give the ACEScc scene to the DRT pass, whose first kernel
+ * then decodes each pixel as it reads it (issue #1639).
+ */
+enum class SceneEncoding : std::uint8_t { LinearAp1, AcesccAp1 };
 
 /**
  * @brief Frame-local physical location of the current scene image.

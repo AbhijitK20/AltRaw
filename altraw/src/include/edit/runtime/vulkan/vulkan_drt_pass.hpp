@@ -45,7 +45,18 @@ struct VulkanDrtResult {
  */
 [[nodiscard]] auto ExecuteVulkanDrt(VulkanRenderDevice& device, const ExecutionPlan& plan,
                                     const PipelineDocument&  document,
-                                    const FrameSceneBinding& scene) -> VulkanDrtResult;
+                                    const FrameSceneBinding& scene,
+                                    SceneEncoding encoding = SceneEncoding::LinearAp1)
+    -> VulkanDrtResult;
+
+/**
+ * @brief The encoding of the scene that the DRT pass of @p document reads in a render of the
+ *        pipeline: ACEScc when the DiffusionFilter pass has strength 0, else linear AP1.
+ *
+ * With ACEScc the pass encoders give the output of the Color Grades to @ref ExecuteVulkanDrt, and
+ * the DiffusionFilter pass records no decode of the whole image (issue #1639).
+ */
+[[nodiscard]] auto VulkanDrtSceneEncoding(const PipelineDocument& document) -> SceneEncoding;
 
 }  // namespace altraw
 

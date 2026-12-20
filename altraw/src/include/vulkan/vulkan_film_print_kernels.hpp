@@ -62,8 +62,10 @@ struct ExposurePushConstants {
   VkDeviceAddress params = 0;
   uint32_t        width  = 0;
   uint32_t        height = 0;
+  uint32_t        source_acescc = 0;  ///< 1: the source is ACEScc AP1, and the kernel decodes it
+  uint32_t        reserved      = 0;
 };
-static_assert(sizeof(ExposurePushConstants) == 40);
+static_assert(sizeof(ExposurePushConstants) == 48);
 
 struct FirstAmountsPushConstants {
   VkDeviceAddress q              = 0;

@@ -67,9 +67,13 @@ class DrtPostExecutor {
    * display transform of @p document is ALDRT (method ALDRT, and the Negative Scan form of the film
    * print); no other method is substituted. The linear AP1 test output of Negative Scan
    * (`ExecutionPlan::film_scan_linear_output`) reads no display transform and runs.
+   *
+   * @param encoding The encoding of @p scene. The first write (Ops::DispatchFilmPrint or
+   *        Ops::DispatchDisplayTransform) receives it and decodes an ACEScc scene.
    */
   static auto Execute(Device& device, const ExecutionPlan& plan, const PipelineDocument& document,
-                      const FrameSceneBinding& scene) -> DrtPostExecutionResult {
+                      const FrameSceneBinding& scene,
+                      SceneEncoding encoding = SceneEncoding::LinearAp1) -> DrtPostExecutionResult {
     auto& workspace = device.Workspace();
     if (!workspace.IsRendering()) {
       throw std::runtime_error(std::string{Ops::kErrorPrefix} + ": BeginRender has not been called");
@@ -185,12 +189,13 @@ class DrtPostExecutor {
         if constexpr (Ops::kImplementsFilmPrint) {
           if (film_print) {
             Ops::DispatchFilmPrint(device, plan, *drt, FilmSceneRawWhite(document), current, dest,
-                                   width, height, film_print_grain);
+                                   width, height, film_print_grain, encoding);
           } else {
-            Ops::DispatchDisplayTransform(device, current, dest, drt->Id(), width, height);
+            Ops::DispatchDisplayTransform(device, current, dest, drt->Id(), width, height,
+                                          encoding);
           }
         } else {
-          Ops::DispatchDisplayTransform(device, current, dest, drt->Id(), width, height);
+          Ops::DispatchDisplayTransform(device, current, dest, drt->Id(), width, height, encoding);
         }
       } else {
         const auto& work = works[index - 1];

@@ -37,13 +37,15 @@
 
 // ---- Push constants (scalar layout; the C++ structs of vulkan_film_print_kernels.hpp) ----------
 
-struct ExposurePush {  // 40 bytes
+struct ExposurePush {  // 48 bytes
   uint64_t source;     // float4 row-major, or 0: scene_image
   uint64_t q;
   uint64_t values;
   uint64_t params;
   uint     width;
   uint     height;
+  uint     source_acescc;  // 1: the source is ACEScc AP1 (the DiffusionFilter pass did not run)
+  uint     reserved;
 };
 
 struct FirstAmountsPush {  // 48 bytes
@@ -344,7 +346,12 @@ static FilmSlideSums FilmBlurDown(uint64_t src, int x, int y0, int width, int he
 void film_print_exposure(uint3 id: SV_DispatchThreadID, uniform ExposurePush push) {
   if (id.x >= push.width || id.y >= push.height) return;
   const uint   index  = id.y * push.width + id.x;
-  const float4 source = push.source != 0u ? Float4At(push.source)[index] : scene_image[id.xy];
+  float4       source = push.source != 0u ? Float4At(push.source)[index] : scene_image[id.xy];
+  if (push.source_acescc != 0u) {
+    // The decode of the DiffusionFilter pass with strength 0 (diffusion_filter_decode_scene_rgba32f).
+    source = float4(CeAcesccDecode(source.x), CeAcesccDecode(source.y), CeAcesccDecode(source.z),
+                    source.w);
+  }
   if (FilmU(push.params, ALCEDO_VK_FP_SCAN) != 0u) {
     FilmStore(push.q, index, FilmLayerExposure(push.params, push.values, source.x, source.y,
                                                source.z));

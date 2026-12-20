@@ -110,8 +110,14 @@ auto RenderDiffusion(VulkanRenderDevice& device, const ExecutionPlan& plan,
     workspace.Device().UploadBufferRange(member.Storage(), 0, bytes, device.CommandContext());
     scene = FrameSceneBinding::WorkImage(SceneWorkMember::Member1);
   }
-  const auto output = PassEncoder<VulkanBackend, GpuPassKind::DiffusionFilter>::Encode(
+  // With strength 0 the pass encoder gives the scene to the DRT pass, which decodes it; the pass
+  // itself still decodes for a caller of its own.
+  const auto pass_scene = PassEncoder<VulkanBackend, GpuPassKind::DiffusionFilter>::Encode(
       device, plan, prepared, document, scene);
+  const bool active  = VulkanDrtSceneEncoding(document) == SceneEncoding::LinearAp1;
+  EXPECT_EQ(pass_scene.IsWorkImage() && pass_scene != scene, active);
+  const auto output =
+      active ? pass_scene : ExecuteVulkanDiffusionFilter(device, plan, document, scene);
   EXPECT_TRUE(output.IsWorkImage());
   if (input == SceneInput::WorkMember) {
     EXPECT_NE(output.member, SceneWorkMember::Member1) << "the output must be the free member";

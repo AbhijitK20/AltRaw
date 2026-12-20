@@ -34,8 +34,10 @@ struct DisplayPushConstants {
   VkDeviceAddress parameters  = 0;  ///< The block of vulkan_drt_layout.h
   uint32_t        width       = 0;
   uint32_t        height      = 0;
+  uint32_t        source_acescc = 0;  ///< 1: the source is ACEScc AP1, and the kernel decodes it
+  uint32_t        reserved      = 0;
 };
-static_assert(sizeof(DisplayPushConstants) == 32);
+static_assert(sizeof(DisplayPushConstants) == 40);
 
 [[nodiscard]] inline auto DisplaySceneDescriptor() -> VulkanKernelDescriptor {
   return {std::string(kDisplayScene),

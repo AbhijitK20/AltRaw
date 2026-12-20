@@ -94,6 +94,11 @@ struct PassEncoder<VulkanBackend, GpuPassKind::DiffusionFilter> {
   static auto Encode(VulkanRenderDevice& device, const ExecutionPlan& plan, const PreparedRawInput&,
                      const PipelineDocument& document, const FrameSceneBinding& scene)
       -> FrameSceneBinding {
+    // With strength 0 the pass is only the ACEScc decode, and the first kernel of the DRT pass
+    // decodes as it reads (VulkanDrtSceneEncoding): no pass over the whole image here.
+    if (VulkanDrtSceneEncoding(document) == SceneEncoding::AcesccAp1) {
+      return scene;
+    }
     return ExecuteVulkanDiffusionFilter(device, plan, document, scene);
   }
 };
@@ -102,7 +107,7 @@ template <>
 struct PassEncoder<VulkanBackend, GpuPassKind::Drt> {
   static void Encode(VulkanRenderDevice& device, const ExecutionPlan& plan, const PreparedRawInput&,
                      const PipelineDocument& document, const FrameSceneBinding& scene) {
-    (void)ExecuteVulkanDrt(device, plan, document, scene);
+    (void)ExecuteVulkanDrt(device, plan, document, scene, VulkanDrtSceneEncoding(document));
   }
 };
 

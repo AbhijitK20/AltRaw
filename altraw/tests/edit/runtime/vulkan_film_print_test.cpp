@@ -237,6 +237,39 @@ TEST_F(VulkanFilmPrintTest, OutputIsFiniteAndKeepsTheAlphaOfTheScene) {
   }
 }
 
+TEST_F(VulkanFilmPrintTest, AcesccSceneGivesThePrintOfItsLinearAp1) {
+  // The pass encoders give the ACEScc scene of the Color Grades to the film print when the
+  // diffusion filter has strength 0: FP1 decodes it. The print equals the print of the host decode.
+  const auto         linear = PointInputs();
+  const auto         width  = static_cast<std::uint32_t>(linear.size() / 4);
+  std::vector<float> acescc(linear.size());
+  std::vector<float> decoded(linear.size());
+  for (std::size_t i = 0; i < linear.size(); ++i) {
+    const bool alpha = i % 4 == 3;
+    acescc[i]        = alpha ? linear[i] : CeAcesccEncode(linear[i]);
+    decoded[i]       = alpha ? linear[i] : CeAcesccDecode(acescc[i]);
+  }
+  ExecutionPlan plan;
+  SetView(plan, {width, 1}, {width, 1});
+  std::vector<PipelineDocument> documents;
+  documents.push_back(FilmDocument("kodak_5207"));
+  documents.push_back(FilmDocument("fuji_velvia_50"));
+  documents.push_back(ScanDocument("kodak_5207"));
+  for (const auto& document : documents) {
+    VulkanRenderDevice device;
+    const auto         reference = RenderFilm(device, plan, document, decoded);
+    VulkanRenderDevice fused_device;
+    const auto         fused =
+        RenderFilm(fused_device, plan, document, acescc, true, SceneEncoding::AcesccAp1);
+    ASSERT_EQ(fused.size(), reference.size());
+    double largest = 0.0;
+    for (std::size_t i = 0; i < reference.size(); ++i) {
+      largest = std::max(largest, std::abs(static_cast<double>(fused[i]) - reference[i]));
+    }
+    EXPECT_LE(largest, 1.0e-4);
+  }
+}
+
 TEST_F(VulkanFilmPrintTest, CanonicalResultsFollowTheFilm) {
   constexpr std::uint32_t kSize = 128;
   const auto              field = PatchField(kSize, kSize, 40, 40, 8);
