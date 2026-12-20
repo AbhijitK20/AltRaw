@@ -238,11 +238,18 @@ def_library(MountScanChangeList
 # Mounted folder service (mounted_folder_plan.md, MF4): create, scan, and remove mounts. New files
 # are imported through the MountFileImporter port (ImportServiceImpl), so this library does not
 # depend on ImportService, which depends on ProjectService through PipelineMgmtService.
+# The delete and the move of the files of mounted photos (mounted_file_operations_plan.md) are in
+# mount_file_operation.cpp; the scan and these operations share mount_change_apply.cpp.
 def_library(MountService
     SOURCES
         "${ALCEDO_APP_ROOT}/mount_service.cpp"
+        "${ALCEDO_APP_ROOT}/mount_change_apply.cpp"
+        "${ALCEDO_APP_ROOT}/mount_file_operation.cpp"
+        "${ALCEDO_INCLUDE_ROOT}/app/mount_change_apply.hpp"
         "${ALCEDO_INCLUDE_ROOT}/app/mount_file_importer.hpp"
-    PUBLIC_DEPS FSService Storage ImagePoolService MountScanChangeList SourceFileUtils StrConv
+        "${ALCEDO_INCLUDE_ROOT}/app/mount_file_operation.hpp"
+    PUBLIC_DEPS FSService Storage ImagePoolService MountScanChangeList SourceFileUtils
+                SourceFileCommands StrConv
 )
 
 def_library(SleeveFilterService
