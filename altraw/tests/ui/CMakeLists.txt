@@ -624,6 +624,9 @@ def_ui_test(FolderControllerMountTest   folder_controller_mount_test.cpp)
 alcedo_register_test_target(FolderControllerMountTest ui)
 
 def_ui_test(AlbumBackendImageDeleteTest album_backend_image_delete_test.cpp)
+# The delete of mounted photo files (mounted_file_operations_plan.md, FO3).
+target_sources(AlbumBackendImageDeleteTest PRIVATE
+    ${ALCEDO_TEST_ROOT}/ui/album_backend_mounted_delete_test.cpp)
 alcedo_register_test_target(AlbumBackendImageDeleteTest ui)
 
 def_ui_test(AlbumBackendImageDetailsTest album_backend_image_details_test.cpp)

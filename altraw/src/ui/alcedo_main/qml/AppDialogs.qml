@@ -246,11 +246,10 @@ Item {
         return [{ id: "locate-photo", label: qsTr("Locate Photo..."), enabled: true }]
     }
 
-    // A mounted photo leaves the library only through Remove Missing Photos of its mount, and a
-    // mounted folder keeps its photos while their files are present. The menu reads the clicked
-    // photo only (#1135): a delete of a selection deletes the other photos and keeps the
-    // mounted ones.
-    function clickedPhotoStaysMounted() {
+    // The delete of a mounted photo deletes its file: in a mounted folder, and at the library
+    // root for a mounted photo (Mounted File Operations Plan, section 2.1). The menu reads the
+    // clicked photo only (#1135); each photo of a selection takes its own rule in the delete.
+    function clickedPhotoDeletesFile() {
         const folders = appModules.folders
         if (folders.currentFolderMounted === true) {
             return true
@@ -300,13 +299,15 @@ Item {
             },
             {
                 id: "delete",
-                label: Number(appModules.folders.currentFolderId) === 0 ? qsTr("Delete") : qsTr("Remove from Album"),
+                label: root.clickedPhotoDeletesFile()
+                       ? qsTr("Delete from Disk...")
+                       : Number(appModules.folders.currentFolderId) === 0
+                         ? qsTr("Delete") : qsTr("Remove from Album"),
                 // Blocked while a running task holds a DeleteImages lock on the clicked
                 // image (the focused image; the reason is focusedDeleteReason). The delete of
-                // a selection skips each other locked or mounted image.
+                // a selection skips each other locked image.
                 enabled: Number(root.imageActionsController.menuClickedItem.elementId) > 0
                           && appModules.interactionPolicy.canDeleteFocused
-                          && !root.clickedPhotoStaysMounted()
             }
         ])
         onRatingRequested: function(rating) {
@@ -438,6 +439,31 @@ Item {
         theme: root.host
         host: root.host
         blurSource: root.blurSource
+        // A delete with a mounted photo deletes its file: the dialog "Delete Files from Disk"
+        // (Mounted File Operations Plan, section 2.1). Without one, each text is empty and the
+        // dialog is "Confirm Deletion".
+        readonly property int mountedCount: root.imageActionsController.pendingDeleteMountedCount
+        readonly property int otherCount: root.imageActionsController.pendingDeleteOtherCount
+        readonly property bool deletesFiles: mountedCount > 0
+        readonly property string trashName: Qt.platform.os === "windows" ? qsTr("Recycle Bin")
+                                                                         : qsTr("Trash")
+        appendSourceFilesNote: !deletesFiles
+        title: deletesFiles ? qsTr("Delete Files from Disk") : ""
+        checkBoxText: deletesFiles ? qsTr("Delete permanently") : ""
+        confirmLabel: !deletesFiles ? ""
+                      : checkBoxChecked ? qsTr("Delete Permanently") : qsTr("Delete Files")
+        detailText: !deletesFiles || checkBoxChecked ? ""
+            : mountedCount === 1
+              ? qsTr("The file moves to the %1. The edit history and the Versions of the photo are removed.").arg(trashName)
+              : qsTr("The files move to the %1. The edit history and the Versions of the photos are removed.").arg(trashName)
+        dangerText: !deletesFiles || !checkBoxChecked ? ""
+            : mountedCount === 1
+              ? qsTr("The file is deleted from the disk permanently. It cannot be restored. The edit history and the Versions of the photo are removed.")
+              : qsTr("The files are deleted from the disk permanently. They cannot be restored. The edit history and the Versions of the photos are removed.")
+        noteText: !deletesFiles || otherCount <= 0 ? ""
+            : otherCount === 1
+              ? qsTr("1 other photo leaves the project. Its file stays on the disk.")
+              : qsTr("%1 other photos leave the project. Their files stay on the disk.").arg(otherCount)
         onCancelled: root.host.pendingDeleteTargets = []
         onConfirmed: root.imageActionsController.runDeleteTargets()
     }

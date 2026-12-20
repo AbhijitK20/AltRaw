@@ -435,6 +435,12 @@ class MountService {
    */
   auto MoveFiles(const MountFileMoveRequest& request) -> MountFileOperationResult;
 
+  /// Replace the commands of DeleteFiles and MoveFiles; an empty member takes the platform
+  /// command. For a test of a caller that reaches the service through the project (the delete of
+  /// the Library, automation): it sets a stand-in trash, so the test puts nothing into the trash
+  /// of the user. Waits for a running operation.
+  void SetFileCommandsForTesting(MountFileCommands file_commands);
+
   /// Every mount in ascending id order, with its reachability, the mount point of its volume,
   /// and its file counts.
   auto ListMounts() const -> std::vector<MountSummary>;

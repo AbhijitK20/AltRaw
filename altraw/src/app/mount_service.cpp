@@ -717,6 +717,11 @@ auto MountService::RemoveMissingPhotosLocked(mount_id_t                       mo
   return removal;
 }
 
+void MountService::SetFileCommandsForTesting(MountFileCommands file_commands) {
+  std::lock_guard lock(operation_mutex_);
+  file_commands_ = WithPlatformCommands(std::move(file_commands));
+}
+
 auto MountService::DeleteFiles(const MountFileDeleteRequest& request) -> MountFileOperationResult {
   std::lock_guard lock(operation_mutex_);
   const auto      mount = FindMount(request.mount_id);

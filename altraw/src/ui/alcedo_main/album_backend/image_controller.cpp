@@ -18,6 +18,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -615,6 +616,8 @@ auto ImageController::DeleteResultMap(const DeleteExecutionResult& result) -> QV
       {QStringLiteral("failedElementIds"), ToVariantIdList(result.failed_element_ids_)},
       {QStringLiteral("keptMountedElementIds"), ToVariantIdList(result.kept_mounted_element_ids_)},
       {QStringLiteral("lockedElementIds"), ToVariantIdList(result.locked_element_ids_)},
+      {QStringLiteral("fileFailures"), MountedFileStayList(result.file_stays_)},
+      {QStringLiteral("fileMessages"), result.file_messages_},
       {QStringLiteral("refusal"), result.refusal_.has_value()
                                       ? QString::fromLatin1(SleeveErrorName(*result.refusal_))
                                       : QString{}},
@@ -622,16 +625,22 @@ auto ImageController::DeleteResultMap(const DeleteExecutionResult& result) -> QV
 }
 
 auto ImageController::StartDeleteImages(const QVariantList& targetEntries) -> QVariantMap {
-  return StartDeleteBatch(targetEntries, std::nullopt);
+  return StartDeleteBatch(targetEntries, std::nullopt, MountedFileRule::kKeep);
 }
 
 auto ImageController::StartDeleteImagesInFolder(const QVariantList& targetEntries,
                                                 sl_element_id_t     folder_id) -> QVariantMap {
-  return StartDeleteBatch(targetEntries, folder_id);
+  return StartDeleteBatch(targetEntries, folder_id, MountedFileRule::kKeep);
+}
+
+auto ImageController::StartDeleteImagesWithMountedFiles(const QVariantList& targetEntries,
+                                                        MountedFileRule     rule) -> QVariantMap {
+  return StartDeleteBatch(targetEntries, std::nullopt, rule);
 }
 
 auto ImageController::StartDeleteBatch(const QVariantList&            targetEntries,
-                                       std::optional<sl_element_id_t> folder_id) -> QVariantMap {
+                                       std::optional<sl_element_id_t> folder_id,
+                                       MountedFileRule                rule) -> QVariantMap {
   QVariantMap result{{QStringLiteral("started"), false}, {QStringLiteral("message"), QString{}}};
   auto        targets = CollectDeleteTargets(targetEntries);
   std::vector<sl_element_id_t> locked_ids;
@@ -663,7 +672,7 @@ auto ImageController::StartDeleteBatch(const QVariantList&            targetEntr
     }
   }
   QString refusal;
-  auto    batch = PrepareDeleteBatch(targets, folder_id, &refusal);
+  auto    batch = PrepareDeleteBatch(targets, folder_id, rule, &refusal);
   if (!batch.has_value()) {
     result[QStringLiteral("message")] = refusal;
     return result;
@@ -741,6 +750,14 @@ void ImageController::FinishDeleteOnUiThread(const QPointer<ImageController>&   
         const QVariantMap result = DeleteResultMap(self->FinishDeleteBatch(*batch, *outcome));
         // The delete is stored and saved; the held scans start again.
         self->delete_scan_hold_.Release();
+        // The scan applies the folder rules to each mount whose files the delete changed: a
+        // mounted folder whose directory holds no image file leaves the library (plan section
+        // 2.5). It also reads each file that stays again.
+        if (self->mount_scans_ != nullptr) {
+          for (const auto mount_id : outcome->mounted_.mount_ids) {
+            self->mount_scans_->RequestScan(mount_id, MountScanTrigger::kDirectoryChange);
+          }
+        }
         if (self->background_tasks_ != nullptr && !self->delete_task_id_.isEmpty()) {
           self->background_tasks_->FinishTask(self->delete_task_id_,
                                               result.value(QStringLiteral("success")).toBool()
@@ -898,7 +915,8 @@ auto ImageController::LinkImagesToFolder(const QVariantList& targetEntries,
 
 auto ImageController::PrepareDeleteBatch(const std::vector<DeleteTarget>& targets,
                                          std::optional<sl_element_id_t>   scope_folder_id,
-                                         QString* refusal) -> std::optional<DeleteBatch> {
+                                         MountedFileRule rule, QString* refusal)
+    -> std::optional<DeleteBatch> {
   const auto refuse = [this,
                        refusal](const i18n::LocalizedText& msg) -> std::optional<DeleteBatch> {
     status_->SetTaskState(msg, 0, false);
@@ -939,9 +957,15 @@ auto ImageController::PrepareDeleteBatch(const std::vector<DeleteTarget>& target
   }
 
   DeleteBatch batch;
-  batch.folder_id_           = folder_id.value();
-  batch.delete_from_library_ = folder_id.value() == 0;
-  batch.targets_             = targets;
+  // A mounted current folder shows the disk and has no link that a delete can remove: a delete
+  // of its files is a delete from the library (Mounted File Operations Plan, FO3). With kKeep
+  // the request stays a link removal, which SleeveServiceImpl refuses for a mounted folder.
+  const bool  in_mounted_folder = rule != MountedFileRule::kKeep && !scope_folder_id.has_value() &&
+                                  folders_->CurrentFolderMounted();
+  batch.folder_id_              = in_mounted_folder ? kLibraryRootFolderId : folder_id.value();
+  batch.delete_from_library_    = batch.folder_id_ == kLibraryRootFolderId;
+  batch.mounted_file_rule_      = rule;
+  batch.targets_                = targets;
   for (auto& target : batch.targets_) {
     if (target.image_id_ == 0 || target.file_path_.empty()) {
       if (const auto* item = library_->FindAlbumItem(target.element_id_); item) {
@@ -966,7 +990,8 @@ auto ImageController::MakeDeleteJob(DeleteBatch batch) const
   const auto& proj = ph.project();
   return [batch = std::move(batch), browse = proj->GetAlbumBrowseService(),
           image_pool = proj->GetImagePoolService(), export_svc = ph.export_service(),
-          pipeline_svc = ph.pipeline_service(), save_job = ph.MakeSaveAndPackageJob()]() {
+          pipeline_svc = ph.pipeline_service(), mounts = proj->GetMountService(),
+          save_job = ph.MakeSaveAndPackageJob()]() {
     DeleteBatchOutcome           outcome;
 
     std::vector<sl_element_id_t> delete_element_ids;
@@ -990,16 +1015,54 @@ auto ImageController::MakeDeleteJob(DeleteBatch batch) const
       outcome.deleted_element_ids_.clear();
       return outcome;
     }
+    // The ordinary part is stored. The mounted part follows, one mount after the other.
+    const std::size_t ordinary_deleted_count = outcome.deleted_element_ids_.size();
+    if (batch.delete_from_library_ && batch.mounted_file_rule_ != MountedFileRule::kKeep &&
+        mounts) {
+      // A request of only mounted photos is refused with one of the two mounted photo rules:
+      // each of its ids names a mounted file (DeleteFilesEverywhereKeepingMounted).
+      const bool only_mounted = outcome.refusal_ == SleeveError::kMountedPhotoIsPresent ||
+                                outcome.refusal_ == SleeveError::kMountedPhotoIsMissing;
+      const auto mounted_ids =
+          only_mounted ? delete_element_ids : std::move(outcome.kept_mounted_element_ids_);
+      if (only_mounted) {
+        outcome.refusal_.reset();
+      }
+      outcome.mounted_ = DeleteMountedPhotoFiles(
+          *mounts, mounted_ids,
+          batch.mounted_file_rule_ == MountedFileRule::kPermanent ? MountFileDisposal::kPermanent
+                                                                  : MountFileDisposal::kTrash,
+          [&pipeline_svc](std::span<const sl_element_id_t> ids) {
+            if (pipeline_svc) {
+              pipeline_svc->DeletePipelines(ids);
+            }
+          });
+      outcome.kept_mounted_element_ids_ = outcome.mounted_.unlisted_element_ids;
+      outcome.deleted_element_ids_.insert(outcome.deleted_element_ids_.end(),
+                                          outcome.mounted_.removed_element_ids.begin(),
+                                          outcome.mounted_.removed_element_ids.end());
+    }
     if (outcome.deleted_element_ids_.empty()) {
       return outcome;
     }
 
+    // The export tasks of each removed photo, ordinary and mounted.
+    if (batch.delete_from_library_ && export_svc) {
+      try {
+        export_svc->RemoveExportTasks(outcome.deleted_element_ids_);
+      } catch (...) {
+      }
+    }
+
     // A file removed from an album stays in the project, with its pipeline and image.
+    // MountService removed the edit data and the images of the mounted photos.
     std::vector<sl_element_id_t> cleanup_element_ids;
     std::vector<image_id_t>      cleanup_image_ids;
     if (batch.delete_from_library_) {
-      const std::unordered_set<sl_element_id_t> deleted_id_set(outcome.deleted_element_ids_.begin(),
-                                                               outcome.deleted_element_ids_.end());
+      const std::unordered_set<sl_element_id_t> deleted_id_set(
+          outcome.deleted_element_ids_.begin(),
+          outcome.deleted_element_ids_.begin() +
+              static_cast<std::ptrdiff_t>(ordinary_deleted_count));
       for (const auto& target : batch.targets_) {
         if (!deleted_id_set.contains(target.element_id_)) {
           continue;
@@ -1011,12 +1074,6 @@ auto ImageController::MakeDeleteJob(DeleteBatch batch) const
       }
     }
 
-    if (!cleanup_element_ids.empty() && export_svc) {
-      try {
-        export_svc->RemoveExportTasks(cleanup_element_ids);
-      } catch (...) {
-      }
-    }
     if (!cleanup_element_ids.empty() && pipeline_svc) {
       try {
         pipeline_svc->DeletePipelines(cleanup_element_ids);
@@ -1076,9 +1133,20 @@ auto ImageController::FinishDeleteBatch(const DeleteBatch& batch, const DeleteBa
   const int  failed_count        = static_cast<int>(failed_ids.size());
   const int  kept_count          = static_cast<int>(kept_id_set.size());
 
-  auto       msg                 = i18n::LocalizedText{};
+  // The mounted photos whose file stays (Mounted File Operations Plan, section 2.1).
+  const QStringList file_messages = MountedFileStayMessages(
+      outcome.mounted_.stays, batch.mounted_file_rule_ == MountedFileRule::kPermanent
+                                  ? MountFileDisposal::kPermanent
+                                  : MountFileDisposal::kTrash);
+  for (const auto& error : outcome.mounted_.storage_errors) {
+    folders_->ReportMountRecord(MountCommandErrorRecord(error));
+  }
+
+  auto msg = i18n::LocalizedText{};
   if (deleted_count == 0 && outcome.refusal_.has_value()) {
     msg = SleeveRefusalText(*outcome.refusal_);
+  } else if (deleted_count == 0 && !file_messages.isEmpty()) {
+    msg = PL_TEXT("%1", file_messages.join(QLatin1Char(' ')));
   } else if (deleted_count == 0 && kept_count > 0) {
     msg = SleeveRefusalText(SleeveError::kMountedPhotoIsPresent);
   } else if (deleted_count == 0) {
@@ -1118,6 +1186,8 @@ auto ImageController::FinishDeleteBatch(const DeleteBatch& batch, const DeleteBa
   result.failed_element_ids_       = std::move(failed_ids);
   result.kept_mounted_element_ids_ = outcome.kept_mounted_element_ids_;
   result.locked_element_ids_       = batch.locked_element_ids_;
+  result.file_stays_               = outcome.mounted_.stays;
+  result.file_messages_            = file_messages;
   result.refusal_                  = outcome.refusal_;
   result.message_                  = msg.Render();
   return result;
@@ -1135,7 +1205,7 @@ auto ImageController::DeleteTargets(const std::vector<DeleteTarget>& targets)
     return result;
   }
   QString refusal;
-  auto    batch = PrepareDeleteBatch(targets, std::nullopt, &refusal);
+  auto    batch = PrepareDeleteBatch(targets, std::nullopt, MountedFileRule::kKeep, &refusal);
   if (!batch.has_value()) {
     DeleteExecutionResult result;
     result.message_ = refusal;

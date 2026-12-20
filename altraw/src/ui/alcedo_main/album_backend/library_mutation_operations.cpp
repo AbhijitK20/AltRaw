@@ -58,14 +58,17 @@ void LibraryMutationOperations::SetInteractionPolicy(
   interaction_policy_ = interaction_policy;
 }
 
-auto LibraryMutationOperations::StartDeleteTargetsAsUser(const QVariantList& targets)
+auto LibraryMutationOperations::StartDeleteTargetsAsUser(const QVariantList& targets,
+                                                         const QString&      mountedFiles)
     -> QVariantMap {
   if (const QString refusal = UserStateChangeRefusal(interaction_policy_); !refusal.isEmpty()) {
     return QVariantMap{{QStringLiteral("started"), false},
                        {QStringLiteral("success"), false},
                        {QStringLiteral("message"), refusal}};
   }
-  return StartDeleteTargets(targets);
+  // A text that names no rule deletes no file.
+  return StartDeleteTargetsWithMountedFiles(
+      targets, MountedFileRuleFromName(mountedFiles).value_or(MountedFileRule::kKeep));
 }
 
 auto LibraryMutationOperations::RateTargetsAsUser(const QVariantList& targets, int rating)
@@ -111,8 +114,20 @@ auto LibraryMutationOperations::SetDeleteMarkOfTargetsAsUser(const QVariantList&
 }
 
 auto LibraryMutationOperations::DeleteScope() const -> QString {
-  return folders_ == nullptr || folders_->CurrentFolderId() == 0 ? QStringLiteral("project")
-                                                                 : QStringLiteral("album");
+  if (folders_ == nullptr || folders_->CurrentFolderId() == 0) {
+    return QStringLiteral("project");
+  }
+  return folders_->CurrentFolderMounted() ? QStringLiteral("disk") : QStringLiteral("album");
+}
+
+auto LibraryMutationOperations::StartDeleteTargetsWithMountedFiles(const QVariantList& targets,
+                                                                   MountedFileRule     rule)
+    -> QVariantMap {
+  if (images_ == nullptr) {
+    return QVariantMap{{QStringLiteral("started"), false},
+                       {QStringLiteral("message"), tr("No valid image was selected.")}};
+  }
+  return images_->StartDeleteImagesWithMountedFiles(targets, rule);
 }
 
 auto LibraryMutationOperations::StartDeleteTargets(const QVariantList& targets) -> QVariantMap {

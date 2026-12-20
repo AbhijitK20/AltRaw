@@ -2273,6 +2273,42 @@ AltRaw 改用 %2。</translation>
         <source>The project changed, so the folder was not imported.</source>
         <translation>项目已切换，因此未导入该文件夹。</translation>
     </message>
+    <message>
+        <source>Recycle Bin</source>
+        <translation>回收站</translation>
+    </message>
+    <message>
+        <source>Trash</source>
+        <translation>废纸篓</translation>
+    </message>
+    <message>
+        <source>The file could not be moved to the %1. Select &quot;Delete permanently&quot; to delete it.</source>
+        <translation>无法将文件移到%1。请勾选“永久删除”以删除该文件。</translation>
+    </message>
+    <message>
+        <source>%1 files could not be moved to the %2. Select &quot;Delete permanently&quot; to delete them.</source>
+        <translation>无法将 %1 个文件移到%2。请勾选“永久删除”以删除这些文件。</translation>
+    </message>
+    <message>
+        <source>The file could not be deleted. Another application uses it, or the folder is read-only.</source>
+        <translation>无法删除文件。其他应用程序正在使用该文件，或文件夹为只读。</translation>
+    </message>
+    <message>
+        <source>%1 files could not be deleted. Another application uses them, or the folder is read-only.</source>
+        <translation>无法删除 %1 个文件。其他应用程序正在使用这些文件，或文件夹为只读。</translation>
+    </message>
+    <message>
+        <source>The file changed on the disk. The folder is read again. Try the delete again.</source>
+        <translation>磁盘上的文件已更改。正在重新读取文件夹。请再次删除。</translation>
+    </message>
+    <message>
+        <source>%1 files changed on the disk. The folder is read again. Try the delete again.</source>
+        <translation>磁盘上的 %1 个文件已更改。正在重新读取文件夹。请再次删除。</translation>
+    </message>
+    <message>
+        <source>The folder is offline. No file was deleted.</source>
+        <translation>文件夹处于离线状态。未删除任何文件。</translation>
+    </message>
 </context>
 <context>
     <name>AgentSessionCard</name>
@@ -2398,6 +2434,58 @@ AltRaw 改用 %2。</translation>
     <message>
         <source>Supported images (%1)</source>
         <translation>支持的图像 (%1)</translation>
+    </message>
+    <message>
+        <source>Delete from Disk...</source>
+        <translation>从磁盘删除...</translation>
+    </message>
+    <message>
+        <source>Recycle Bin</source>
+        <translation>回收站</translation>
+    </message>
+    <message>
+        <source>Trash</source>
+        <translation>废纸篓</translation>
+    </message>
+    <message>
+        <source>Delete Files from Disk</source>
+        <translation>从磁盘删除文件</translation>
+    </message>
+    <message>
+        <source>Delete permanently</source>
+        <translation>永久删除</translation>
+    </message>
+    <message>
+        <source>Delete Permanently</source>
+        <translation>永久删除</translation>
+    </message>
+    <message>
+        <source>Delete Files</source>
+        <translation>删除文件</translation>
+    </message>
+    <message>
+        <source>The file moves to the %1. The edit history and the Versions of the photo are removed.</source>
+        <translation>文件将移到%1。照片的编辑历史和版本将被移除。</translation>
+    </message>
+    <message>
+        <source>The files move to the %1. The edit history and the Versions of the photos are removed.</source>
+        <translation>文件将移到%1。这些照片的编辑历史和版本将被移除。</translation>
+    </message>
+    <message>
+        <source>The file is deleted from the disk permanently. It cannot be restored. The edit history and the Versions of the photo are removed.</source>
+        <translation>文件将从磁盘永久删除，无法恢复。照片的编辑历史和版本将被移除。</translation>
+    </message>
+    <message>
+        <source>The files are deleted from the disk permanently. They cannot be restored. The edit history and the Versions of the photos are removed.</source>
+        <translation>这些文件将从磁盘永久删除，无法恢复。这些照片的编辑历史和版本将被移除。</translation>
+    </message>
+    <message>
+        <source>1 other photo leaves the project. Its file stays on the disk.</source>
+        <translation>另外 1 张照片将从项目中移除，其文件保留在磁盘上。</translation>
+    </message>
+    <message>
+        <source>%1 other photos leave the project. Their files stay on the disk.</source>
+        <translation>另外 %1 张照片将从项目中移除，其文件保留在磁盘上。</translation>
     </message>
 </context>
 <context>
@@ -7393,6 +7481,14 @@ Refresh the library afterwards; they are listed under the User category. Import 
         <location line="+1"/>
         <source>Remove %1 images from this album?</source>
         <translation>从此相册移除 %1 张图像？</translation>
+    </message>
+    <message>
+        <source>Delete this photo and its file?</source>
+        <translation>删除这张照片及其文件？</translation>
+    </message>
+    <message>
+        <source>Delete %1 photos and their files?</source>
+        <translation>删除 %1 张照片及其文件？</translation>
     </message>
 </context>
 <context>

@@ -19,6 +19,11 @@ Item {
 
     // The targets of Delete, set when Delete is picked in the image menu (resolveMenuTargets).
     property var pendingDeleteTargets: []
+    // The mounted photos of the last delete request (requestDeleteConfirmation) in a delete from
+    // the project, and its other photos. More than 0 mounted photos: the delete removes their
+    // files. The values stay until the next request, so the texts of the closing dialog stay.
+    property int pendingDeleteMountedCount: 0
+    property int pendingDeleteOtherCount: 0
     property var pendingRatingTarget: ({})
     property var pendingAdjustmentSource: ({})
     // The targets of Paste Adjustments, set when Paste is picked in the image menu.
@@ -228,7 +233,20 @@ Item {
         if (count <= 0) {
             return
         }
-        const fromProject = appModules.libraryMutations.DeleteScope() === "project"
+        // `project` at the library root, `disk` in a mounted folder, `album` in a collection.
+        const scope = appModules.libraryMutations.DeleteScope()
+        const fromProject = scope !== "album"
+        // A delete from the project with a mounted photo deletes its file: the dialog "Delete
+        // Files from Disk" (AppDialogs binds its texts to these counts).
+        root.pendingDeleteMountedCount = fromProject
+            ? appModules.folders.CountMountedPhotos(root.pendingDeleteTargets) : 0
+        root.pendingDeleteOtherCount = count - root.pendingDeleteMountedCount
+        if (root.pendingDeleteMountedCount > 0) {
+            deleteConfirmDialog.openWith(root.pendingDeleteMountedCount === 1
+                ? qsTr("Delete this photo and its file?")
+                : qsTr("Delete %1 photos and their files?").arg(root.pendingDeleteMountedCount))
+            return
+        }
         let text = ""
         if (count === 1) {
             text = fromProject
@@ -575,8 +593,14 @@ Item {
         // The delete runs on a worker as a background task. When it starts, a deleted editor
         // image closes; when it is complete, the backend prunes the selection and the export
         // queue, and onDeleteTargetsFinished below clears a deleted focused image.
+        // Only the confirmed dialog "Delete Files from Disk" gives a rule that deletes a file;
+        // its check box selects the permanent delete.
+        let mountedFiles = ""
+        if (root.pendingDeleteMountedCount > 0) {
+            mountedFiles = deleteConfirmDialog.checkBoxChecked === true ? "permanent" : "trash"
+        }
         const result = appModules.libraryMutations.StartDeleteTargetsAsUser(
-            root.pendingDeleteTargets)
+            root.pendingDeleteTargets, mountedFiles)
         if (result && result.started !== true && result.message) {
             host.showSnackbar(result.message)
         }
@@ -589,7 +613,12 @@ Item {
     }
 
     function handleDeleteFinished(result) {
-        if (result && result.success === false && result.message) {
+        // The files of mounted photos that stay have their messages, also when the delete
+        // removed other photos (`success` is true then).
+        const fileMessages = (result && result.fileMessages) ? result.fileMessages : []
+        if (fileMessages.length > 0) {
+            host.showSnackbar(fileMessages.join(" "))
+        } else if (result && result.success === false && result.message) {
             host.showSnackbar(result.message)
         }
         const deletedIds = (result && result.deletedElementIds) ? result.deletedElementIds : []

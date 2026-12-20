@@ -229,6 +229,10 @@ class FolderController final : public QObject {
   /// library, and a missing one leaves it only through Remove Missing Photos. The image menu
   /// disables Delete when it is opened on such a photo (#1135).
   Q_INVOKABLE bool IsMountedPhoto(uint elementId) const;
+  /// The count of the mounted photos, present and missing, in @p targets (the entry form of
+  /// ImageController::StartDeleteImages), for the dialog "Delete Files from Disk". It reads the
+  /// id sets of the last count read in C++, so a QML binding reads no list (#1132).
+  Q_INVOKABLE int  CountMountedPhotos(const QVariantList& targets) const;
   /// The directory where the file dialog of Locate opens for @p elementId: the last directory
   /// of the photo when it exists, else the root directory of its mount.
   Q_INVOKABLE QUrl MissingPhotoLocateFolder(uint elementId) const;
@@ -260,6 +264,10 @@ class FolderController final : public QObject {
   [[nodiscard]] auto MountSummaries() const -> const std::vector<MountSummary>& {
     return mount_summaries_;
   }
+  /// Give @p record of a failed mount operation to the error notice (#1304). The mount commands
+  /// of this controller call it, and the delete of ImageController for a mount whose library
+  /// change failed (MountCommandErrorRecord).
+  void               ReportMountRecord(const ErrorRecord& record);
   ///@}
 
   [[nodiscard]] auto Folders() const -> QVariantList { return folders_; }
@@ -386,7 +394,6 @@ class FolderController final : public QObject {
   /// A mount command that does not run: @p text to the status sink and its record of
   /// @p category to the error notice (#1304).
   void                  FailMountCommand(ErrorCategory category, const i18n::LocalizedText& text);
-  void                  ReportMountRecord(const ErrorRecord& record);
 
   ProjectModule*        project_       = nullptr;
   LibraryModule*        library_       = nullptr;

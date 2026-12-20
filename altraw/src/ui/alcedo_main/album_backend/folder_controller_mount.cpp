@@ -221,6 +221,17 @@ auto FolderController::IsMountedPhoto(uint elementId) const -> bool {
   return present_mounted_ids_.contains(element_id) || missing_mounted_ids_.contains(element_id);
 }
 
+auto FolderController::CountMountedPhotos(const QVariantList& targets) const -> int {
+  std::unordered_set<sl_element_id_t> counted;
+  for (const QVariant& target : targets) {
+    const uint element_id = target.toMap().value(QStringLiteral("elementId")).toUInt();
+    if (IsMountedPhoto(element_id)) {
+      counted.insert(static_cast<sl_element_id_t>(element_id));
+    }
+  }
+  return static_cast<int>(counted.size());
+}
+
 auto FolderController::MissingPhotoLocateFolder(uint elementId) const -> QUrl {
   const auto  element_id = static_cast<sl_element_id_t>(elementId);
   // `Image.image_path` is the last location of the file; the album row holds the library path.
