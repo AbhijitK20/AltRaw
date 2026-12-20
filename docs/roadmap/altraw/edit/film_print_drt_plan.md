@@ -1385,6 +1385,34 @@ The first case of a run on the Apple M4 is sometimes 2 ms to 4 ms slower than a 
 - **Verified** (2026-12-20, Debug builds). Apple M4 with the validation layer on: `VulkanFilmPrintTest` 18 of 18, `VulkanFilmGrainTest` 21 of 21 with 1 skipped, `VulkanComputePipelineCacheTest` 15 of 15, no validation message. RTX 3080 Laptop GPU: `FilmPrintImagePlan`, `VulkanFilmPrintTest`, `VulkanFilmGrainTest`, and `VulkanComputePipelineCacheTest` pass through `ctest`. Intel Iris Xe: `VulkanFilmPrintTest` and `VulkanFilmGrainTest` pass. The kernel build ran `spirv-val` and the vendor rules V1 to V4. Each kernel of the catalog compiles on the AMD null devices of the 11 extracted driver folders. **Not verified:** the time of a complete Interactive cycle on macOS (it needs the running application with `ALCEDO_PREVIEW_PERF_LOG`), a Release build, a real AMD GPU, Linux, and the full test suite.
 - **Not changed, for a later step.** The grade passes run again for each frame, also when only a film print value changes (`plan_executor.hpp` has no result check for `PrimaryColorGrade`). FP6 display is the largest stage that stays (about a quarter of the pass).
 
+**Third change: the other passes of the frame** (2026-12-20). The user dragged sliders in the application of build 3020 (before this branch) on the Apple M4 with `ALCEDO_PREVIEW_PERF_LOG`, at a render of 2048 x 1364:
+
+| Display transform | Frames in a second | `e2e_ms` p50 | `pipeline_gpu_ms` | `copy_gpu_ms` |
+| --- | --- | --- | --- | --- |
+| ALDRT | about 50 | 25 | 13.3 to 13.9 | 0.8 |
+| Film print (Kodak 5207 on 2383) | 15 to 18 | 67 | 56.5 to 57 | 0.8 |
+
+So a frame without the film print already takes 13.5 ms of the device. Each frame also had 4 submissions, 3 waits, and a read of 5459 KiB (`api_submits`, `api_waits`, `api_download_kb`): the counts and the curve input map of the Tone Curve histogram. The times of the passes of a default document on the Apple M4 (a temporary cost record, best of 9 frames, a wait after each pass): CameraToAp1 1.4 ms (one matrix for each pixel, so about the time of one pass over an RGBA32F image of this size), Color Grade 4.6 ms, DiffusionFilter 1.2 ms, ALDRT 4.8 ms.
+
+- **A point adjustment without an effect has no command.** The point kernel read the records of each adjustment for each pixel: a neutral HLS computed its 8 band weights, and a neutral RGB curve evaluated its spline. `GradePointRecordsHaveNoEffect` has the rules of `ApplyAdjustment` of the kernel, `BindAndScheduleGrade` sets `GradeScheduleInput::no_effect`, and `MakeGradeSchedule` gives such an adjustment no command. A Grade whose adjustments all have no effect gives its input (`alias_to_input`). The Local Laplacian stage adjusts the scene work image in place, so the point group before it keeps one command when no earlier op writes. A neutral HLS and a neutral RGB curve pack a count of 0.
+- **The histogram read is in the wait of the frame.** `VulkanBackend::QueueBufferDownload` records the copy for the host in the open recording, and the bytes arrive when the host has waited for that batch (`VulkanCommandContext::RecycleStaging`). The renderer queues the counts and the map before the presentation (`QueueCurveInputHistogramRead`), so the read has no submission and no wait of its own.
+- **The first kernel of the DRT pass decodes ACEScc.** The DiffusionFilter pass with strength 0 was one pass over the whole image that only decoded. Its pass encoder now gives the scene of the Color Grades to the DRT pass (`VulkanDrtSceneEncoding`, `SceneEncoding::AcesccAp1`), and `drt_display_scene_rgba32f` and `film_print_exposure` decode each pixel as they read it. `ExecuteVulkanDiffusionFilter` and `ExecuteVulkanDrt` keep their forms for a caller of its own (linear AP1 by default).
+
+Times on the Apple M4 (Debug, validation layer off, default document, CameraToAp1 + Color Grade + DiffusionFilter + ALDRT with one wait, best of 9 frames):
+
+| State | 2048 x 1365 | 4096 x 2730 |
+| --- | --- | --- |
+| Before | 10.7 ms | 40.8 ms |
+| Adjustments without an effect have no command | 7.9 ms | 30.0 ms |
+| And the decode in the DRT kernel | 7.4 ms | 27.8 ms |
+
+The frame with the histogram read at 2048 x 1365 (median): 10.4 ms with the two downloads, 9.2 ms with the queued read, 8.8 ms with no read. The histogram kernel itself takes 0.6 ms to 0.8 ms.
+
+- **Expected frame with the film print.** With these values a frame of 2048 pixels with Kodak 5207 on 2383 is about 1.7 ms (Color Grade with one command) + 10.4 ms (film print) + 0.8 ms (display copy) + 0.8 ms (histogram) = 13.7 ms of the device, against 57 ms in the log above. This is a sum of separate measurements. **Not verified:** the frame rate of the running application with this branch.
+- **Verified** (2026-12-20, Debug builds). RTX 3080 Laptop GPU through `ctest`: `VulkanPrimaryGradeTest`, `VulkanPipelinePointSampleTest`, `VulkanGradeDetailTest`, `VulkanLocalToneTest`, `VulkanMaskTest`, `VulkanDrtTest`, `VulkanFilmPrintTest`, `VulkanFilmGrainTest`, `VulkanComputePipelineCacheTest`, `VulkanWorkspaceFixture`, `PipelineFrameSink`, `ExecutorSnapshotRender`, and the `GradeSchedule` and `GpuDagAdjustmentRuntime` cases pass. Apple M4 with the validation layer on: `VulkanFilmPrintTest` 19 of 19, `VulkanFilmGrainTest` 21 with 1 skipped, `VulkanComputePipelineCacheTest` 15, `VulkanPrimaryGradeTest` 12, `VulkanLocalToneTest` 8, `VulkanGradeDetailTest` 9, `VulkanPipelinePointSampleTest` 11, `VulkanMaskTest` 30, `VulkanDrtTest` 27, `GpuDagVulkanWorkspaceTest` 37, `PipelineFrameSinkTest` 25, no validation message. Intel Iris Xe (`ALCEDO_VULKAN_DEVICE=Iris`): `VulkanDrtTest`, `VulkanFilmPrintTest`, `VulkanPrimaryGradeTest`, `VulkanLocalToneTest`, and `VulkanWorkspaceFixture` pass (103 cases). The kernel build ran `spirv-val` and the vendor rules V1 to V4. Each kernel of the catalog compiles on the AMD null devices of the 11 extracted driver folders. The application of this branch builds in the Release tree of the Mac. **Not verified:** a real AMD GPU, Linux, and the full test suite.
+- **A test that fails on the development PC.** `VulkanExportTest.FullResolutionExportStaysInTheSubmissionBudget` has one submission of 9.4 ms in the first export (limit 8 ms) on the RTX 3080 Laptop GPU, with the same value before and after the third change, and it passed earlier on the same day. The export of the test has no film print. Other programs used 16 % to 26 % of the device during the runs. The cause is not found.
+- **Not changed, for a later step.** The Color Grade and the display transform still run for each frame of a drag. One pass over an RGBA32F image of 2048 x 1365 takes about 1.3 ms on the Apple M4 with no arithmetic, so the count of the passes over the whole image is the limit of a frame.
+
 ---
 
 ## 7. Risks
