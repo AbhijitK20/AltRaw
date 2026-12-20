@@ -2309,6 +2309,62 @@ AltRaw 改用 %2。</translation>
         <source>The folder is offline. No file was deleted.</source>
         <translation>文件夹处于离线状态。未删除任何文件。</translation>
     </message>
+    <message>
+        <source>Moved 1 photo.</source>
+        <translation>已移动 1 张照片。</translation>
+    </message>
+    <message>
+        <source>Moved %1 photos.</source>
+        <translation>已移动 %1 张照片。</translation>
+    </message>
+    <message>
+        <source>The file stays: the folder has a file with the same name.</source>
+        <translation>文件保留在原位置：文件夹中已有同名文件。</translation>
+    </message>
+    <message>
+        <source>%1 files stay: the folder has a file with the same name.</source>
+        <translation>%1 个文件保留在原位置：文件夹中已有同名文件。</translation>
+    </message>
+    <message>
+        <source>The file changed on the disk. The folder is read again. Try the move again.</source>
+        <translation>磁盘上的文件已更改。正在重新读取文件夹。请再次移动。</translation>
+    </message>
+    <message>
+        <source>%1 files changed on the disk. The folder is read again. Try the move again.</source>
+        <translation>磁盘上的 %1 个文件已更改。正在重新读取文件夹。请再次移动。</translation>
+    </message>
+    <message>
+        <source>The file stays: the folder is on another volume.</source>
+        <translation>文件保留在原位置：文件夹位于另一个卷上。</translation>
+    </message>
+    <message>
+        <source>%1 files stay: the folder is on another volume.</source>
+        <translation>%1 个文件保留在原位置：文件夹位于另一个卷上。</translation>
+    </message>
+    <message>
+        <source>The file could not be moved. Another application uses it, or the folder is read-only.</source>
+        <translation>无法移动文件。其他应用程序正在使用该文件，或文件夹为只读。</translation>
+    </message>
+    <message>
+        <source>%1 files could not be moved. Another application uses them, or the folder is read-only.</source>
+        <translation>无法移动 %1 个文件。其他应用程序正在使用这些文件，或文件夹为只读。</translation>
+    </message>
+    <message>
+        <source>1 photo is not in this mounted folder and stays.</source>
+        <translation>1 张照片不在此挂载文件夹中，保留在原位置。</translation>
+    </message>
+    <message>
+        <source>%1 photos are not in this mounted folder and stay.</source>
+        <translation>%1 张照片不在此挂载文件夹中，保留在原位置。</translation>
+    </message>
+    <message>
+        <source>1 photo stays while a task changes it.</source>
+        <translation>有任务正在更改 1 张照片，该照片保留在原位置。</translation>
+    </message>
+    <message>
+        <source>%1 photos stay while a task changes them.</source>
+        <translation>有任务正在更改 %1 张照片，这些照片保留在原位置。</translation>
+    </message>
 </context>
 <context>
     <name>AgentSessionCard</name>

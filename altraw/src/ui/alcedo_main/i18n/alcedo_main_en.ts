@@ -1465,6 +1465,62 @@ AltRaw uses %2 instead.</translation>
         <source>The folder is offline. No file was deleted.</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>Moved 1 photo.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Moved %1 photos.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The file stays: the folder has a file with the same name.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 files stay: the folder has a file with the same name.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The file changed on the disk. The folder is read again. Try the move again.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 files changed on the disk. The folder is read again. Try the move again.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The file stays: the folder is on another volume.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 files stay: the folder is on another volume.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The file could not be moved. Another application uses it, or the folder is read-only.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 files could not be moved. Another application uses them, or the folder is read-only.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>1 photo is not in this mounted folder and stays.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 photos are not in this mounted folder and stay.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>1 photo stays while a task changes it.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 photos stay while a task changes them.</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>AgentSessionCard</name>

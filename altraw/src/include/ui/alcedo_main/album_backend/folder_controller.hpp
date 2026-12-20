@@ -25,11 +25,13 @@
 #include "ui/alcedo_main/album_backend/album_types.hpp"
 #include "ui/alcedo_main/album_backend/error_record_service.hpp"
 #include "ui/alcedo_main/album_backend/mount_scan_coordinator.hpp"
+#include "ui/alcedo_main/album_backend/mounted_photo_move.hpp"
 #include "ui/alcedo_main/i18n.hpp"
 
 namespace altraw::ui {
 
 class ImportExportHandler;
+class InteractionPolicyController;
 class LibraryModule;
 class ProjectModule;
 class SearchController;
@@ -39,6 +41,9 @@ class IUiStatusSink;
 /// Called on the UI thread when a mount command ended: @p error is empty on success, else the
 /// exception of the operation (MountOperationError for a refusal of MountService).
 using MountCommandDone = std::function<void(std::exception_ptr error)>;
+/// Called on the UI thread when a move of mounted photos ended, after the Library refresh.
+using MountedPhotoMoveDone =
+    std::function<void(std::exception_ptr error, const MountedPhotoMove& move)>;
 
 /// The text of a mount command error for the status line and the automation answer.
 auto                   MountCommandErrorText(std::exception_ptr error) -> QString;
@@ -117,6 +122,12 @@ class FolderController final : public QObject {
   /// The scan coordinator of the application; the mount commands run on its worker. Its
   /// VolumeWithoutMountArrived sets arrivedVolume, and its MountPointRemoved closes the card.
   void               BindMountScans(MountScanCoordinator* mount_scans);
+  /// The policy of the move of mounted photos: its agent control refuses MoveMountedPhotos, and
+  /// its delete lock of a photo keeps that photo out of StartMoveMountedPhotos. Null refuses
+  /// nothing.
+  void SetInteractionPolicy(InteractionPolicyController* interaction_policy) {
+    interaction_policy_ = interaction_policy;
+  }
 
   /// Starts one read of the whole folder tree on the library query worker and returns. The
   /// current rows stay until the result is applied on the UI thread; a newer call replaces a
@@ -234,11 +245,27 @@ class FolderController final : public QObject {
   /// id sets of the last count read in C++, so a QML binding reads no list (#1132).
   Q_INVOKABLE int  CountMountedPhotos(const QVariantList& targets) const;
   /// What a drop of a photo drag on the row @p folderUiId does, for the pressed photo
-  /// @p elementId of the drag: `link` for an ordinary collection (the photos get a link to it,
-  /// as Add to does), or an empty text when the row takes no drop: the library root, a mounted
-  /// folder, a row id of no row, or no photo. The only place of the target rule; the drop areas
-  /// of QML call it for the row under the pointer. It reads the folder rows only.
+  /// @p elementId of the drag. The only place of the target rule; the drop areas of QML call it
+  /// for the row under the pointer. It reads the folder rows, the mount states of the last count
+  /// read, and the loaded Library row of the photo.
+  ///
+  /// - `link`: an ordinary collection. The photos get a link to it, as Add to does.
+  /// - `move`: a mount root or a mounted folder, when the photo is a present photo of the mount
+  ///   of the row, the mount is not offline, and the row is not the folder that the Library
+  ///   shows the photo in. The files of the dragged photos move to the directory of the row
+  ///   (MoveMountedPhotos). In a view that shows photos of more than one folder (All Photos, a
+  ///   collection), the row of the home folder of the photo also answers `move`; the drop
+  ///   changes nothing there (MountFileFailureReason::kAlreadyInFolder).
+  /// - An empty text when the row takes no drop: the library root, another mounted row, a row
+  ///   id of no row, or no photo.
   Q_INVOKABLE QString PhotoDropAction(uint elementId, uint folderUiId) const;
+  /// Move the files of the photos @p targets (the entry form of
+  /// ImageController::StartDeleteImages) to the directory of the mounted row @p folderUiId: the
+  /// `move` drop of a photo drag (Mounted File Operations Plan, section 2.3). Returns the
+  /// refusal text, also reported through the status sink, when the move does not start: an
+  /// agent has control, the row is not mounted, no photo, or MountCommandRefusal. Else it
+  /// returns an empty text, and MountedPhotoMoveFinished reports the end.
+  Q_INVOKABLE QString MoveMountedPhotos(const QVariantList& targets, uint folderUiId);
   /// The directory where the file dialog of Locate opens for @p elementId: the last directory
   /// of the photo when it exists, else the root directory of its mount.
   Q_INVOKABLE QUrl MissingPhotoLocateFolder(uint elementId) const;
@@ -266,6 +293,24 @@ class FolderController final : public QObject {
   auto StartRemoveMissingPhotos(
       mount_id_t                                                               mount_id,
       std::function<void(std::exception_ptr, const MountMissingPhotoRemoval&)> done) -> QString;
+  /**
+   * @brief Move the files of @p element_ids to the directory of the folder
+   *        @p destination_folder_id of the mount @p mount_id (MountService::MoveFiles on the
+   *        worker of the scan coordinator).
+   *
+   * A photo that a running task locks (InteractionCapability::DeleteImages, the capability of
+   * the delete) gets no command and is in MountedPhotoMove::locked_element_ids.
+   *
+   * On the UI thread after the worker: when a photo moved, the selection loses the moved photos
+   * that left the shown mounted folder, the Library content and the folder counts with the
+   * mount states are read again, and the project is saved. Then, also after a failure, a scan of
+   * the mount is requested (MountScanTrigger::kDirectoryChange): it applies the folder rules of
+   * the scan and reads each file that the move left. @p done runs last. With an error, the
+   * result has the locked photos only.
+   */
+  auto StartMoveMountedPhotos(mount_id_t mount_id, std::vector<sl_element_id_t> element_ids,
+                              sl_element_id_t destination_folder_id, MountedPhotoMoveDone done)
+      -> QString;
   /// The mounts of the open project as the last count read found them.
   [[nodiscard]] auto MountSummaries() const -> const std::vector<MountSummary>& {
     return mount_summaries_;
@@ -317,6 +362,13 @@ class FolderController final : public QObject {
   /// The mount states of the rows or of the current folder changed.
   void MountStateChanged();
   void ArrivedVolumeChanged();
+  /// A move that MoveMountedPhotos started ended. @p message has the result messages of plan
+  /// section 2.3 in one text, or the text of the error; it is empty when there is nothing to
+  /// report.
+  void MountedPhotoMoveFinished(const QString& message);
+  // QML Connections maps a handler onFoo to the signal foo, so a signal that starts with an
+  // uppercase letter needs a lowercase twin for QML.
+  void mountedPhotoMoveFinished(const QString& message);
 
  private:
   struct FolderNodeState {
@@ -409,6 +461,7 @@ class FolderController final : public QObject {
   SearchController*     search_        = nullptr;
   ImportExportHandler*  import_export_ = nullptr;
   MountScanCoordinator*                                       mount_scans_   = nullptr;
+  InteractionPolicyController*                                interaction_policy_ = nullptr;
 
   std::unordered_map<std::wstring, FolderNodeState>           nodes_by_path_{};
   std::unordered_map<std::wstring, std::vector<std::wstring>> child_keys_by_path_{};

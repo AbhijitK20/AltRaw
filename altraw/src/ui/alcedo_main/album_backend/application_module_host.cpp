@@ -791,6 +791,7 @@ ApplicationModuleHost::ApplicationModuleHost(QObject* parent, LifecycleObserver 
       workspace_router_.get(), this);
   RecordConstruction("LibraryMutationOperations", library_mutations_.get());
   library_mutations_->SetInteractionPolicy(interaction_policy_.get());
+  folders_->SetInteractionPolicy(interaction_policy_.get());
   connect(library_mutations_.get(), &LibraryMutationOperations::ElementsDeleted,
           export_queue_.get(), &ExportQueue::RemoveElements);
 

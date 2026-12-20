@@ -5,7 +5,7 @@
 
 // An ApplicationModuleHost with a real project, a real scan coordinator, and the mounted
 // directory `disk_/Trip` with two photos: `a.jpg` in the root and `Day1/b.jpg`. The fixture of
-// the mount cases of FolderController and of the delete of mounted photo files.
+// the mount cases of FolderController and of the delete and the move of mounted photo files.
 
 #include <OpenImageIO/imageio.h>
 #include <gtest/gtest.h>
@@ -27,6 +27,9 @@
 #include "ui/album_backend_test_fixture.hpp"
 #include "ui/alcedo_main/album_backend/application_module_host.hpp"
 #include "ui/alcedo_main/album_backend/folder_controller.hpp"
+#include "ui/alcedo_main/album_backend/import_export.hpp"
+#include "ui/alcedo_main/album_backend/library_module.hpp"
+#include "ui/alcedo_main/album_backend/mount_scan_coordinator.hpp"
 
 namespace altraw::ui::test {
 
@@ -123,8 +126,50 @@ class MountedLibraryFixture : public ApplicationModuleHostTestFixture {
     ProcessEvents(300);
   }
 
+  /// MountTrip, then the element of `Day1/b.jpg` (from the rows of its folder) and of `a.jpg`.
+  /// The library root is the current folder at the end.
+  void MountTripAndFindPhotos() {
+    ASSERT_NO_FATAL_FAILURE(MountTrip());
+    const auto present = Summary().present_element_ids;
+    ASSERT_EQ(present.size(), 2u);
+    Folders().SelectFolder(RowNamed("Day1")->value("folderId").toUInt());
+    ASSERT_TRUE(WaitFor([this] { return backend_.library()->Thumbnails().size() == 1; }));
+    b_id_ = static_cast<sl_element_id_t>(
+        backend_.library()->Thumbnails().front().toMap().value("elementId").toUInt());
+    ASSERT_TRUE(b_id_ == present[0] || b_id_ == present[1]);
+    a_id_ = b_id_ == present[0] ? present[1] : present[0];
+    Folders().SelectLibraryRoot();
+    ASSERT_TRUE(WaitFor([this] { return Folders().CurrentFolderId() == 0; }));
+    a_path_ = disk_ / "Trip" / "a.jpg";
+    b_path_ = disk_ / "Trip" / "Day1" / "b.jpg";
+  }
+
+  /// Import one ordinary photo from outside the mounted directory; the library root shows it.
+  void ImportOrdinaryPhoto() {
+    ordinary_path_ = temp_dir_ / "Other" / "c.jpg";
+    WriteJpeg(ordinary_path_, 3);
+    backend_.import_export()->StartImport({PathToQString(ordinary_path_)});
+    ASSERT_TRUE(WaitFor([this] {
+      return !backend_.import_export()->ImportRunning() &&
+             !backend_.mount_scans()->HasPendingScans() && ProjectPhotoCount() == 3 &&
+             backend_.library()->Thumbnails().size() == 1;
+    }));
+    ordinary_id_ = static_cast<sl_element_id_t>(
+        backend_.library()->Thumbnails().front().toMap().value("elementId").toUInt());
+    ASSERT_NE(ordinary_id_, 0u);
+    ASSERT_NE(ordinary_id_, a_id_);
+    ASSERT_NE(ordinary_id_, b_id_);
+  }
+
   ApplicationModuleHost backend_;
   std::filesystem::path disk_;
+  /// The photos of MountTripAndFindPhotos and of ImportOrdinaryPhoto, with their files.
+  sl_element_id_t       a_id_        = 0;
+  sl_element_id_t       b_id_        = 0;
+  sl_element_id_t       ordinary_id_ = 0;
+  std::filesystem::path a_path_;
+  std::filesystem::path b_path_;
+  std::filesystem::path ordinary_path_;
 };
 
 }  // namespace altraw::ui::test

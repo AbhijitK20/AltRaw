@@ -2,8 +2,8 @@
 
 Date: 2026-12-19
 
-Status: **in work**. FO1, FO2, FO3, and FO4 have their completion records (2026-12-19); the
-manual checks of FO3 and FO4 by the user are open. FO5 is planned.
+Status: **in work**. FO1, FO2, FO3, and FO4 have their completion records (2026-12-19), and FO5
+has its record (2026-12-20). The manual checks of FO3, FO4, and FO5 by the user are open.
 
 Parent: [Roadmap](../../README.md).
 
@@ -563,7 +563,7 @@ The boolean of a command is for the log only. The service decides from the read 
 | FO2 | `MountService::DeleteFiles` and `MoveFiles` | `app` | FO1 | 900 to 1400 | implemented, 2026-12-19 |
 | FO3 | Delete from Disk in the Library and in automation | album backend, QML, automation, documents | FO2 | 900 to 1500 | implemented, 2026-12-19; manual check open |
 | FO4 | Photo drag in the Library; a drop on an ordinary collection links the photos | QML, album backend | none | 700 to 1200 | implemented, 2026-12-19; manual check open |
-| FO5 | A drop on a mounted folder moves the files; `library.mount.move` | album backend, QML, automation, documents | FO2, FO4 | 700 to 1200 | planned |
+| FO5 | A drop on a mounted folder moves the files; `library.mount.move` | album backend, QML, automation, documents | FO2, FO4 | 700 to 1200 | implemented, 2026-12-20; manual check open |
 
 FO4 needs no other phase of this plan. FO3 and FO5 do not depend on each other. Each phase is one pull request, and FO2 is two: its diff passed the limit of its section, so the move is the second pull request. The drag is two phases because the link by a drop is complete without the file operations, and one phase could pass 2000 lines. FO2 is one phase because
 the two operations share the check, the read, and the apply function.
@@ -1951,9 +1951,9 @@ ctest --test-dir build/debug -R 'FolderControllerMountTest|AutomationLibraryComm
 
 **Exit criteria**
 
-- [ ] Each test above is discovered and passes.
+- [x] Each test above is discovered and passes.
 - [ ] The user confirmed the move by a drop and the messages in the application.
-- [ ] `docs/mounted_folders.md` describes the photo drag, the move, and its limits (one mount,
+- [x] `docs/mounted_folders.md` describes the photo drag, the move, and its limits (one mount,
       no replace).
 
 **Expected diff**
@@ -1962,7 +1962,147 @@ ctest --test-dir build/debug -R 'FolderControllerMountTest|AutomationLibraryComm
 
 **Completion record**
 
-Not filled.
+##### Phase FO5 completion record (2026-12-20)
+
+**Status:** partial. The code, the tests, and the user document are complete. The check of the
+move by a drop in the application by the user is open.
+
+```text
+Phase / date / status: FO5 / 2026-12-20 / partial (the manual check by the user is open)
+Source revision and branch: feat/mounted-photo-move, on feat/library-photo-drag
+Actual changed modules: album backend (FolderController; mounted_photo_move, new), QML
+  (ImageActionsController), automation (mount_commands), translations, docs/mounted_folders.md,
+  tests/ui, tests/automation
+Explicitly unimplemented items: none
+Manual verification: not done. The user checks the move by a drop and the messages on Windows
+  and macOS.
+Evidence path: the test output of this record; build/tmp is not kept
+```
+
+**Implemented behavior**
+
+- `FolderController::PhotoDropAction` answers `move` for a mount root or a mounted folder when
+  the pressed photo is a present photo of the mount of the row, the mount is not offline, and
+  the row is not the folder that the Library shows the photo in.
+- `FolderController::StartMoveMountedPhotos(mount_id, element_ids, destination_folder_id, done)`
+  runs `MountService::MoveFiles` through `MountScanCoordinator::RunMountOperation`. A photo
+  that a task locks (`InteractionPolicyController::DeleteImageRefusal`, the capability of the
+  delete) gets no command. After the worker, on the UI thread: when a photo moved, the selection
+  loses the moved photos that left the shown mounted folder, the Library content and the folder
+  counts are read again, and the project is saved. A scan of the mount is requested then, also
+  after a failure.
+- `FolderController::MoveMountedPhotos(targets, folderUiId)` is the entry of QML. It refuses
+  while an agent has control (`UserStateChangeRefusal`) and returns the refusal text. The end of
+  the move emits `MountedPhotoMoveFinished(message)` with the messages of section 2.3.
+- `mounted_photo_move` has the result type `MountedPhotoMove`, the reason names of automation,
+  and the message builder `MountedPhotoMoveMessages`.
+- `ImageActionsController.runPhotoDrop` calls `MoveMountedPhotos` for the action `move`, with no
+  confirmation. It shows a refusal and the message of the end in the snackbar of the Library.
+- `library.mount.move` (`element_ids`, `folder_id`) answers `moved_ids`, `failed` (`element_id`
+  and `reason`), and `message`. A folder that is not mounted answers -32002 with `data.error`
+  `folder_not_mounted`.
+- `docs/mounted_folders.md` has the section "Drag photos to a folder" and the command.
+  The command reference is a pull request of alcedo-skills.
+
+**Changes to the plan and details that the plan did not give**
+
+- `StartMoveMountedPhotos` takes the mount id and the element id of the destination folder, not
+  a row id. Automation has a folder id of `library.folders` and no row id. The entry of QML
+  reads both values from the row. The automation command reads the mount of the folder from
+  `AlbumBrowseService::ListFolderTree`.
+- The rule "the row is not the home folder of the photo" reads the folder of the loaded Library
+  row of the photo (`AlbumItem::folder_id`). The controller has no read of the home folder on the
+  UI thread, and a storage read for each row under the pointer can wait for a scan. In the view
+  of a mounted folder, that folder is the home folder. In a view of more than one folder (All
+  Photos, a collection), the home folder also answers `move`; the drop there changes nothing
+  (`kAlreadyInFolder`) and shows no message.
+- A photo with the reason `kAlreadyInFolder` has no message: it is in the folder that the user
+  chose.
+- A locked photo has the message `%1 photos stay while a task changes them.` and the reason
+  `locked` in automation. Section 2.3 had no row for it.
+- Each message has a form for one file or photo, as the messages of the delete have.
+- The done step calls no `MountScanCoordinator::ReloadMounts`: a move adds and removes no mount.
+  `RefreshImageCounts` reads the mount states and the counts.
+- `library.mount.move` answers a result also when no photo moved. `failed` gives each reason.
+- The new case of `MountScanCoordinatorTest` has the name `AMountOperationWaitsForTheRunningScan`:
+  the coordinator runs each mount operation the same way, and the case runs no move.
+- The helpers `MountTripAndFindPhotos` and `ImportOrdinaryPhoto` moved from the delete cases to
+  `tests/ui/mounted_library_fixture.hpp`.
+
+**Primary success call chain**
+
+```text
+photo drag -> PhotoDropArea: folders.PhotoDropAction -> "move" -> release
+  -> ImageActionsController.runPhotoDrop -> FolderController::MoveMountedPhotos
+  -> StartMoveMountedPhotos -> MountScanCoordinator::RunMountOperation
+  -> worker: MountService::MoveFiles
+  -> UI thread: selection prune, RequestLibraryContentRefresh, RefreshImageCounts,
+     SaveProjectState, RequestScan(kDirectoryChange)
+  -> MountedPhotoMoveFinished("Moved 12 photos.") -> snackbar
+```
+
+**Primary failure call chain**
+
+```text
+MountService::MoveFiles -> failures {kNameTaken x 2}, element_ids {10 photos}
+  -> the done step runs for the 10 photos; the scan is requested
+  -> MountedPhotoMoveFinished("Moved 10 photos. 2 files stay: the folder has a file with the
+     same name.")
+  -> the two photos stay in their folder, present
+
+MountService::MoveFiles throws MountOperationError (offline mount, removed folder, storage)
+  -> no Library refresh; the scan is requested
+  -> ReportMountCommand: status line and error record; MountedPhotoMoveFinished(error text)
+```
+
+**What was proven (executed tests)**
+
+| Case | Verifies | Result |
+| --- | --- | --- |
+| `FolderControllerMountTest.PhotoDropActionMovesToAnotherFolderOfTheMountOfThePhoto` | `move` for the mount root and a mounted folder; an empty text for the folder that shows the photo | PASS |
+| `FolderControllerMountTest.PhotoDropActionRefusesTheHomeFolderAnotherMountAnOfflineMountAndAnOrdinaryPhoto` | An empty text for the library root, a row id of no row, the element id 0, a folder of another mount, an ordinary photo, the shown folder, and an offline mount | PASS |
+| `FolderControllerMountTest.MoveMountedPhotosMovesTheFileAndKeepsThePhoto` | The file is in the destination directory; the element ids of the mount are equal; the row count of the destination changed; a scan changes nothing | PASS |
+| `FolderControllerMountTest.MoveToATakenNameReportsTheFileAndKeepsBothPhotos` | The message of a taken name; both files and both photos stay | PASS |
+| `FolderControllerMountTest.MoveIsRefusedWhileAnImportRuns` | The refusal text; no file moved; no end signal | PASS |
+| `FolderControllerMountTest.MoveRequestsAScanOfTheMount` | The scan after the move of the last photo of a folder removes the mounted folder | PASS |
+| `FolderControllerMountTest.MoveTakesThePhotoOutOfTheSelectionOfItsMountedFolderOnly` | The selection of All Photos keeps a moved photo; the selection of a mounted folder loses it | PASS |
+| `MountedPhotoMoveMessagesTest.EachResultOfAMoveHasItsMessage` | Each message of section 2.3, its order, the form for one, and no message for `kAlreadyInFolder` | PASS |
+| `AutomationLibraryCommandsTest.MountMoveReturnsTheMovedIdsAndTheFailureReasons` | `moved_ids`; `already_in_folder` and `not_in_mount` in `failed`; the files; the counts after the scan | PASS |
+| `AutomationLibraryCommandsTest.MountMoveRejectsAFolderThatIsNotMounted` | `folder_not_mounted`, `unknown_folder`, and the parameter error of the folder id 0; no file moved | PASS |
+| `MountScanCoordinatorTest.AMountOperationWaitsForTheRunningScan` | An operation that is given during a scan starts after that scan | PASS |
+
+Commands (Windows 11, `win_debug`, exit code 0 for each):
+
+```text
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target FolderControllerMountTest AutomationLibraryCommandsTest MountScanCoordinatorTest AlbumBackendImageDeleteTest
+ctest --test-dir build/debug -R "FolderControllerMountTest|MountScanCoordinatorTest|AlbumBackendImageDeleteTest" -j 2
+ctest --test-dir build/debug -R "FolderControllerMountTest|AutomationLibraryCommandsTest" -j 2
+```
+
+Results: the first `ctest` command ran 83 cases. 81 passed; the two failures were wrong
+expectations of two new cases (the row of a mount root counts each photo of the mount). After
+the correction, the second command ran 53 cases and 53 passed (the binary `FolderControllerMountTest` 22
+with the two corrected cases, `AutomationLibraryCommandsTest` 31).
+`AlbumBackendImageDeleteTest` ran because its helpers moved to the shared fixture.
+
+**Checklist / exit condition:** two of three boxes. The check in the application by the user is
+open.
+
+**Diff size:** about 1250 lines with this record (1031 added and 72 removed in 17 files, of
+which 112 lines are translation entries and 42 removed lines are the moved test helpers). The
+expected range was 700 to 1200 lines.
+
+**Residual gaps**
+
+- The drop itself has no executed test: `runPhotoDrop` with the action `move`, the move cursor,
+  and the snackbar. Pure UI input has no automated test (`AGENTS.md`). The user checks them.
+- No executed test locks a photo with a task, and no test gives the entry of QML an agent that
+  has control. `MountedPhotoMoveMessagesTest` covers the message of a locked photo.
+- No executed test makes `MoveFiles` throw in the controller. The error cases of the service are
+  in `MountServiceFileOperationTest` (FO2).
+- A moved photo that the editor has open was not checked in the application.
+- The cases ran on Windows only. macOS and Linux did not build the phase.
+- The full suite did not run.
 
 ---
 

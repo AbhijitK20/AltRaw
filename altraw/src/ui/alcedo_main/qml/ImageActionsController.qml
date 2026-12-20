@@ -313,15 +313,38 @@ Item {
 
     // A drop of the photo drag on the folder @p folderId (ui id of FolderController) with the
     // action @p action of FolderController.PhotoDropAction. `link` gives the dragged photos a
-    // link to the collection: the call and the message of "Add to".
+    // link to the collection: the call and the message of "Add to". `move` moves the files of
+    // the dragged photos to the directory of the mounted folder, with no confirmation; the end
+    // of the move reports its messages (onMountedPhotoMoveFinished).
     function runPhotoDrop(folderId, action) {
         const targets = root.dragTargets
-        if (action !== "link" || !targets || targets.length === 0) {
+        if (!targets || targets.length === 0) {
+            return
+        }
+        if (action === "move") {
+            const refusal = appModules.folders.MoveMountedPhotos(targets, Number(folderId))
+            if (refusal) {
+                host.showSnackbar(refusal)
+            }
+            return
+        }
+        if (action !== "link") {
             return
         }
         const result = appModules.images.AddImagesToFolder(targets, Number(folderId))
         if (result && result.message) {
             host.showSnackbar(result.message)
+        }
+    }
+
+    Connections {
+        target: appModules.folders
+        function onMountedPhotoMoveFinished(message) {
+            if (message) {
+                host.showSnackbar(message)
+            }
+            // The inspection of the focused photo shows its path.
+            root.refreshFocusedImageInspection()
         }
     }
 

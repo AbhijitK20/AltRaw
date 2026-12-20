@@ -201,6 +201,49 @@ Rules of the delete:
 - After the delete, a scan of the mount removes a mounted collection whose directory holds no
   supported image file.
 
+## Drag photos to a folder
+
+You can drag photos from the Library grid to a row of the Collections panel or to a folder tile
+above the photos.
+
+1. Press a photo and move the pointer. To drag more than one photo, select them first and press
+   one of them. A press on the space between the photos starts the selection rectangle.
+2. Move the pointer to a row or a folder tile. A collapsed row opens after a short time.
+3. Release the button. The Escape key stops the drag with no change.
+
+The cursor shows what the drop does:
+
+| Target | Result |
+| --- | --- |
+| An ordinary collection | The photos get a link to the collection, as **Add to** does. No file changes. |
+| A mounted folder of the same mount as the pressed photo | The files move to the directory of that folder. |
+| Another row | The "not allowed" cursor. The drop changes nothing. |
+
+A move has no confirmation dialog. To move the photos back, drag them to their first folder.
+
+A moved file keeps its name. The photo keeps its edit history, its Versions, its marks, and its
+links to ordinary collections.
+
+Rules of the move:
+
+- A move stays in one mount. A photo of another mount, an ordinary photo, and a missing photo
+  stay, and a message gives their count.
+- A move replaces no file. When the folder has a file with the same name, the file and the photo
+  stay in their folder.
+- The move applies to the file of the photo only. A file with the same base name, for example a
+  sidecar file of another application or the JPEG of a RAW and JPEG pair, stays in its directory.
+- The targets are the folders that the last scan found. A directory with no supported image file
+  has no folder. Make the directory and put one image file into it with the file manager first.
+- A file that another application uses, or a file in a read-only folder, stays with its photo.
+- AltRaw moves only the file that the last scan read. A file with another byte size or
+  modification time stays; the scan reads it, and you can move it then.
+- While the mount is offline, its rows take no drop.
+- After the move, a scan of the mount removes a mounted collection whose directory holds no
+  supported image file.
+- On an exFAT volume on macOS, and on a Linux file system without an exclusive rename, AltRaw
+  reads the folder for the file name and then moves the file. A file that another application
+  makes with the same name between these two steps is replaced.
+
 ## Photos of the library root
 
 The **Library** row lists the photos that no collection holds. Its count counts those photos and
@@ -210,13 +253,15 @@ photos included.
 
 ## Rules for mounted collections
 
-- **New Collection**, **Rename**, **Delete collection**, and dragging apply to ordinary rows; a
-  mounted row follows its directory.
+- **New Collection**, **Rename**, **Delete collection**, and a drag of a row apply to ordinary
+  rows; a mounted row follows its directory.
 - A file drop on a mounted row or on the grid of a mounted folder shows the "not allowed"
   cursor; the files stay outside the library. Copy them into the directory instead.
 - **Add to** lists the library root and the ordinary collections; a mounted folder is not in
   the list. **Add to** and a drag to an ordinary collection link a mounted photo into that
   collection.
+- A drag of a mounted photo to another folder of its mount moves the file (see "Drag photos to
+  a folder").
 - **Delete** at the library root removes an ordinary photo from the project and keeps its file.
   For a mounted photo, the item is **Delete from Disk...**, which deletes the file (see
   "Delete a photo from the disk"). Use the Delete mark to mark photos for review.
@@ -237,7 +282,13 @@ returns the card of an arrived volume.
 With `mounted_files: "trash"` and the scope `project`, it moves the file of each mounted photo to
 the trash and removes the photo from the project. A photo whose file stays is in `failed_ids`,
 and `file_failures` gives its reason (`file_stays`, `file_changed`, `mount_offline`, or
-`storage_failure`). The command has no permanent delete. The
+`storage_failure`). The command has no permanent delete.
+
+`library.mount.move` moves the files of the mounted photos `element_ids` to the directory of the
+mounted folder `folder_id`, with the rules of "Drag photos to a folder". It returns `moved_ids`
+and `failed`: each photo that stays, with its reason (`name_taken`, `file_changed`,
+`file_stays`, `other_volume`, `not_in_mount`, `photo_is_missing`, `already_in_folder`, or
+`locked`). The
 [alcedo-skills command reference](https://github.com/zidage/alcedo-skills/blob/main/skills/alcedo/references/reference/library.md)
 describes them.
 

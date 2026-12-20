@@ -619,6 +619,35 @@ TEST_F(MountScanCoordinatorTest, BeginStopLetsTheRunningOperationComplete) {
   EXPECT_EQ(done_count, 1);
 }
 
+// Mounted File Operations Plan, section 2.5: a file operation and a scan do not run together.
+// An operation that is given during a scan starts after that scan.
+TEST_F(MountScanCoordinatorTest, AMountOperationWaitsForTheRunningScan) {
+  StartAndWaitForTheOpenScan();
+  port_->HoldInBatch();
+  coordinator_->RequestScan(kMount, MountScanTrigger::kSynchronize);
+  ASSERT_TRUE(port_->WaitUntilScanIsHeld());
+  std::atomic<bool> operation_ran{false};
+  int               done_count = 0;
+  bool              done_error = false;
+  ASSERT_TRUE(coordinator_->RunMountOperation([&operation_ran] { operation_ran.store(true); },
+                                              [&](std::exception_ptr error) {
+                                                ++done_count;
+                                                done_error = error != nullptr;
+                                              }));
+
+  ProcessQueuedEvents();
+  QThread::msleep(50);
+  ProcessQueuedEvents();
+  EXPECT_FALSE(operation_ran.load());
+  EXPECT_EQ(done_count, 0);
+
+  port_->ReleaseScans();
+  ASSERT_TRUE(WaitUntil([&done_count] { return done_count == 1; }));
+  EXPECT_TRUE(operation_ran.load());
+  EXPECT_FALSE(done_error);
+  EXPECT_EQ(port_->ScanCount(), 2);
+}
+
 TEST_F(MountScanCoordinatorTest, AutomaticScanShowsATaskWhenItImportsNewFiles) {
   StartAndWaitForTheOpenScan();
   MountScanResult result;
