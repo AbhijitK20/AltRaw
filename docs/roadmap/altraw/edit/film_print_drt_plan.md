@@ -1334,7 +1334,7 @@ Report: [#1639](https://github.com/zidage/AltRaw/issues/1639) (user, 2026-12-20)
 - **Measured and rejected** (Apple M4, 2048 and 4096; each gave the same times as the change above within 0.2 ms, so the simple form stays):
   - The weights of the three layers of one tap in adjacent words.
   - A window with constant places and taps in chunks of 8, which moves no value.
-  - The `log` of GLSL.std.450 in place of `AlcedoLog` in the Gaussian of the grain: 2.5 ms less of the 10 ms that the grain of the negative adds at 2048, with a result that depends on the driver. Not kept.
+  - The `log` of GLSL.std.450 in place of `AlcedoLog` in the Gaussian of the grain: 2.5 ms less of the 10 ms that the grain of the negative adds at 2048, with a result that depends on the driver. Not kept at that time; the second change below uses it.
 - **Cost that stays.** With the change, the passes of a 2048 frame move about 1.1 GB in 17 ms, so the frame is at the memory speed of the M4 for this chain, and the form of the blur arithmetic no longer changes the time. The grain of the negative adds 10 ms at 2048 and is limited by arithmetic, not by memory.
 - **Planes of 8 bytes for each texel** (user, 2026-12-20: an effect of a look can have less precision when the quality stays stable). A plane texel had three floats (12 bytes). It now has three values of 21 bits each in two words: sign, 5 bits of exponent, 15 bits of mantissa (`FilmLoad` and `FilmStore` of `film_print.slangh`, `ALCEDO_VK_FP_TEXEL_BYTES`). A value keeps 16 significant bits between 2^-16 and 2^16; a smaller magnitude reads as 0, and a larger one as the largest value. The kernels use integer operations and `OpBitcast` only, so they need no more SPIR-V capability. A plane of a 61 megapixel export goes from 0.73 GB to 0.49 GB.
   - Measured difference: two forms of the same print (fused spread against separate passes, 2048 x 1024) differ by at most 7.8e-5 (0.02 of an 8-bit code), rms 2.6e-6.
@@ -1358,6 +1358,32 @@ The RTX 3080 values are the smallest of three runs and are equal within the spre
 
 - **Tests.** `VulkanFilmPrintTest.SceneTurnedByAHalfTurnGivesThePrintTurnedByAHalfTurn` is new: each blur kernel is symmetric and the boundary rule is a reflection, so a scene turned by a half turn gives the turned print. A 317 x 203 render gives each pass a last thread with fewer than 8 outputs. The largest difference is 5.0e-5 (limit 1e-4; about 1e-6 with planes of floats); with a window that reads one texel off, the test fails with 0.72. `DISABLED_CostRecordOfTheEditorFrames` is the cost record above.
 - **Verified** (2026-12-20, Debug builds). Apple M4 with the validation layer on: `VulkanFilmPrintTest` 18 of 18, `VulkanFilmGrainTest` 21 of 21 with 1 skipped (no lab grain values), `VulkanComputePipelineCacheTest` 15 of 15 (each catalog kernel has a pipeline, so each kernel compiles as MSL), no validation message. RTX 3080 Laptop GPU: the same three executables pass through `ctest`. Intel Iris Xe (`ALCEDO_VULKAN_DEVICE=Iris`): `VulkanFilmPrintTest` 18 of 18, `VulkanFilmGrainTest` 21 of 21 with 1 skipped. `VulkanExportTest` passes on the RTX 3080. The kernel build ran `spirv-val` and the vendor rules V1 to V4 of `spirv_vendor_lint.py` on each kernel. Each of the 112 kernels of the catalog compiles on the AMD null devices of the 11 extracted driver folders (Adrenalin 26.6.2 to 26.12.1, with the legacy and the Polaris and Vega packages) through `amd_vulkan_check.py`. **Not verified:** a Release build, the running application on macOS, a real AMD GPU, Linux, and the full test suite.
+
+**Second change: size rules and the functions of the driver** (user, 2026-12-20: the frame of the editor still takes more than 16.7 ms, and the goal is 60 frames in a second). One Interactive cycle of the editor is the grade passes, the diffusion filter, the DRT, the display copy, and the wait for the device (`EditorInteractivePacing`: the next cycle starts at the completion of this one, and not before 16 ms after its start). So the film print must leave time for the other passes.
+
+- **Halation on a reduced canvas.** Rule 'large_blur_on_reduced_image' now also applies to Halation (`halation_extent`, `render_to_halation`), and its values are a sigma of 6 texels (was 12) for the reduction and about 3 texels (was 6) on the reduced image. The Halation of a `35mm` frame has a sigma of 6.8 texels on the canvas of 2048, so it runs on 1024 x 683 with a radius of 14 (was 2048 x 1366 with a radius of 27). The flare image of a default print is 30 x 20 texels (was 60 x 40).
+- **Inhibitor on the half-size image from a sigma of 1.9 pixels** (was 4). A preview of 2048 pixels of a whole `35mm` frame has a sigma of 1.99, and a frame of 4096 has 3.98, so each of them now has the half-size blur. The values of the two rules now differ from the values of the lab (4, and 12 with 6), which phase F5 kept.
+- **One reduction for a small cell.** `CanvasReduceTo` reads the render directly into the reduced image when a cell has at most 4 canvas texels for each axis. A larger cell keeps the two reductions: one dispatch with few threads and many samples for each thread is slower (flare canvas 2.5 ms against 4.0 ms on the Apple M4).
+- **Functions of the driver.** The film print kernels use `exp`, `log10`, and `pow` of GLSL.std.450 (`FilmExp`, `FilmLog10`, `FilmPow`), and the grain kernels use `log` and `exp`. The functions of `math.slangh` stay for the other kernel groups. The tests against the host forms pass with no change of a tolerance on the three devices.
+- **Measured difference of the size rules** (a 2048 x 1365 render of a 6000 x 4000 frame with a bright patch with hard edges and a checker of 2 pixels, against the same render with the old values): half-size inhibitor: largest 0.0021 (Kodak 5207) and 0.0052 (Portra 400), rms 3e-5 and 8e-5; reduced Halation and flare: largest 0.0050 and 0.0061, rms 3e-5 and 4e-5. The largest values are at the hard edges. Rejected: a reduced sigma of 2 texels (largest 0.015 to 0.018), and a half-size inhibitor from a sigma of 1.5 (at a sigma of 1.56: largest 0.010, rms 3e-4).
+
+Times of `ExecuteVulkanDrt` alone as in the table above, the planes of 8 bytes against the second change:
+
+| Device | Case | 2048 x 1365 | 4096 x 2730 |
+| --- | --- | --- | --- |
+| Apple M4 | Kodak 5207 on 2383 | 14.9 to 10.3 ms | 55.1 to 41.0 ms |
+| Apple M4 | Kodak 5207 on 2383, grain 1 | 24.8 to 17.6 ms | 71.6 to 56.0 ms |
+| Apple M4 | Portra 400 on 2383 | 14.8 to 10.7 ms | 55.4 to 41.4 ms |
+| Apple M4 | Gold 200 on 2383 | 10.5 to 7.8 ms | 27.0 to 22.5 ms |
+| Apple M4 | negative grade on cine_look | 17.1 to 13.3 ms | 55.2 to 46.1 ms |
+| Apple M4 | Velvia 50 on the light table | 14.5 to 11.0 ms | 54.2 to 43.0 ms |
+| Apple M4 | Kodak 5207, Negative Scan | 18.7 to 15.0 ms | 71.2 to 57.9 ms |
+| Intel Iris Xe | Kodak 5207 on 2383 | 48.5 to 40.0 ms | 190.1 to 163.3 ms |
+
+The first case of a run on the Apple M4 is sometimes 2 ms to 4 ms slower than a later run of the same case (10.3 ms, 12.6 ms, and 14.2 ms in three runs), so the device speed depends on the load before the frame. The RTX 3080 Laptop GPU stays in the spread of its runs (6.4 ms to 10.1 ms at 2048, 28.6 ms to 30.3 ms at 4096).
+
+- **Verified** (2026-12-20, Debug builds). Apple M4 with the validation layer on: `VulkanFilmPrintTest` 18 of 18, `VulkanFilmGrainTest` 21 of 21 with 1 skipped, `VulkanComputePipelineCacheTest` 15 of 15, no validation message. RTX 3080 Laptop GPU: `FilmPrintImagePlan`, `VulkanFilmPrintTest`, `VulkanFilmGrainTest`, and `VulkanComputePipelineCacheTest` pass through `ctest`. Intel Iris Xe: `VulkanFilmPrintTest` and `VulkanFilmGrainTest` pass. The kernel build ran `spirv-val` and the vendor rules V1 to V4. Each kernel of the catalog compiles on the AMD null devices of the 11 extracted driver folders. **Not verified:** the time of a complete Interactive cycle on macOS (it needs the running application with `ALCEDO_PREVIEW_PERF_LOG`), a Release build, a real AMD GPU, Linux, and the full test suite.
+- **Not changed, for a later step.** The grade passes run again for each frame, also when only a film print value changes (`plan_executor.hpp` has no result check for `PrimaryColorGrade`). FP6 display is the largest stage that stays (about a quarter of the pass).
 
 ---
 
