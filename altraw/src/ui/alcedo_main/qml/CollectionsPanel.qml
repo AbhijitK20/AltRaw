@@ -98,6 +98,12 @@ ColumnLayout {
     property bool fileDropEnabled: false
     property int fileDropFolderId: -1
 
+    // Photo drag of the Library (PhotoDragSource): the row under the drag that takes the drop,
+    // -1 when none takes it.
+    readonly property int photoDropFolderId: photoDropArea.targetFolderId
+    // A collapsed row expands after the photo drag stayed on it for this time.
+    readonly property int photoDropExpandDelay: 700
+
     function withAlpha(colorValue, alphaValue) {
         return Qt.rgba(colorValue.r, colorValue.g, colorValue.b, alphaValue)
     }
@@ -785,6 +791,15 @@ ColumnLayout {
                 .arg(Number(row.mountMissingCount)).arg(row.name))
     }
 
+    // The folder row at a point of the tree view for a photo drag: its folder id, or -1 for a
+    // section header, a volume row, the draft row, the row being renamed, and the space below
+    // the rows. FolderController.PhotoDropAction decides whether the folder takes the drop.
+    function photoDropFolderIdAt(listX, listY) {
+        const row = rowAtListPoint(listX, listY)
+        return isFolderRow(row) && Number(row.elementId) !== renamingElementId
+                ? Number(row.folderId) : -1
+    }
+
     function updateFileDropTarget(listX, listY) {
         const index = folderList.indexAt(listX, listY + folderList.contentY)
         const target = index >= 0 ? folderRows[index] : null
@@ -808,8 +823,9 @@ ColumnLayout {
                                       || mountedFolderMenu.visible || importMenu.visible
                                       || deleteDialog.visible || removeMissingDialog.visible
     readonly property bool hovered: panelHover.hovered
-    // True while an inline editor or a drag is in progress.
+    // True while an inline editor or a drag is in progress, or a photo drag is over the tree.
     readonly property bool busy: dragActive || renamingElementId >= 0 || draftParentFolderId >= 0
+                                 || photoDropArea.containsDrag
 
     HoverHandler {
         id: panelHover
@@ -982,6 +998,13 @@ ColumnLayout {
                         panel.foldersModule.SelectFolder(0)
                     }
                 }
+
+                // All Photos is a view and no container: it names no folder, so a photo drag
+                // over it shows that the row takes no drop.
+                PhotoDropArea {
+                    objectName: "collectionsAllPhotosPhotoDrop"
+                    anchors.fill: parent
+                }
             }
             ListView {
                 id: folderList
@@ -1045,7 +1068,8 @@ ColumnLayout {
                     readonly property bool dropTarget: isFolder && !isDraft
                         && ((panel.dragActive
                              && Number(modelData.folderId) === panel.dropTargetFolderId)
-                            || Number(modelData.folderId) === panel.fileDropFolderId)
+                            || Number(modelData.folderId) === panel.fileDropFolderId
+                            || Number(modelData.folderId) === panel.photoDropFolderId)
                     readonly property bool renaming: !isDraft
                         && Number(modelData.elementId) === panel.renamingElementId
                     readonly property bool editing: isDraft || renaming
@@ -1817,18 +1841,64 @@ ColumnLayout {
                     }
                 }
 
+                // Drop of the photo drag of the Library onto a row. The row under the pointer
+                // that takes the drop shows the drop highlight; a collapsed row expands after
+                // photoDropExpandDelay; the tree scrolls at its top and bottom edge.
+                PhotoDropArea {
+                    id: photoDropArea
+                    objectName: "collectionsPhotoDropArea"
+                    parent: folderList
+                    anchors.fill: parent
+                    folderIdAt: function(x, y) { return panel.photoDropFolderIdAt(x, y) }
+
+                    onPointChanged: {
+                        autoScroll.edgeDelta = !containsDrag ? 0
+                                             : point.y < 24 ? -1 : (point.y > height - 24 ? 1 : 0)
+                    }
+                    onContainsDragChanged: {
+                        if (!containsDrag) {
+                            autoScroll.edgeDelta = 0
+                        }
+                    }
+                    onPointFolderIdChanged: {
+                        if (pointFolderId >= 0) {
+                            photoDropExpandTimer.restart()
+                        } else {
+                            photoDropExpandTimer.stop()
+                        }
+                    }
+                }
+
+                Timer {
+                    id: photoDropExpandTimer
+                    interval: panel.photoDropExpandDelay
+                    onTriggered: {
+                        const row = photoDropArea.containsDrag
+                                  ? panel.rowForFolder(photoDropArea.pointFolderId) : null
+                        if (row && row.hasChildren === true && !panel.isExpanded(row)) {
+                            panel.toggleExpanded(row)
+                            photoDropArea.refresh()
+                        }
+                    }
+                }
+
                 Timer {
                     id: autoScroll
                     property int edgeDelta: 0
                     interval: 30
                     repeat: true
-                    running: (panel.dragActive || fileDropArea.containsDrag) && edgeDelta !== 0
+                    running: (panel.dragActive || fileDropArea.containsDrag
+                              || photoDropArea.containsDrag) && edgeDelta !== 0
                     onTriggered: {
                         const maxY = Math.max(0, folderList.contentHeight - folderList.height)
                         folderList.contentY = Math.max(0, Math.min(maxY,
                             folderList.contentY + edgeDelta * 6))
                         if (fileDropArea.containsDrag) {
                             panel.updateFileDropTarget(fileDropArea.point.x, fileDropArea.point.y)
+                            return
+                        }
+                        if (photoDropArea.containsDrag) {
+                            photoDropArea.refresh()
                             return
                         }
                         const local = collectionsSurface.mapToItem(folderList,

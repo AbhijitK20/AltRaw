@@ -168,6 +168,43 @@ TEST_F(FolderControllerMountTest, CountMountedPhotosCountsPresentAndMissingTarge
   EXPECT_EQ(Folders().CountMountedPhotos({present, missing, present, target_of(999999)}), 2);
 }
 
+// Mounted File Operations Plan, section 2.2: a drop of a photo drag on an ordinary collection
+// links the photos. The answer is the same for a mounted photo and for a row below another
+// collection.
+TEST_F(FolderControllerMountTest, PhotoDropActionLinksToAnOrdinaryCollection) {
+  ASSERT_NO_FATAL_FAILURE(MountTrip());
+  ASSERT_NE(Folders().CreateFolderIn(0, QStringLiteral("Album")), 0u);
+  ASSERT_TRUE(WaitFor([this] { return RowNamed("Album").has_value(); }));
+  const uint album = RowNamed("Album")->value("folderId").toUInt();
+  ASSERT_NE(Folders().CreateFolderIn(album, QStringLiteral("Inner")), 0u);
+  ASSERT_TRUE(WaitFor([this] { return RowNamed("Inner").has_value(); }));
+  const uint inner   = RowNamed("Inner")->value("folderId").toUInt();
+  const uint mounted = static_cast<uint>(Summary().present_element_ids.front());
+
+  EXPECT_EQ(Folders().PhotoDropAction(mounted, album), QStringLiteral("link"));
+  EXPECT_EQ(Folders().PhotoDropAction(mounted, inner), QStringLiteral("link"));
+  // The rule of an ordinary collection reads no state of the photo.
+  EXPECT_EQ(Folders().PhotoDropAction(999999, album), QStringLiteral("link"));
+}
+
+// The library root, a mount root, a mounted folder, a row id of no row, and a drag with no photo
+// take no drop.
+TEST_F(FolderControllerMountTest, PhotoDropActionRefusesTheLibraryRootAndAMountedFolder) {
+  ASSERT_NO_FATAL_FAILURE(MountTrip());
+  ASSERT_NE(Folders().CreateFolderIn(0, QStringLiteral("Album")), 0u);
+  ASSERT_TRUE(WaitFor([this] { return RowNamed("Album").has_value(); }));
+  const uint album   = RowNamed("Album")->value("folderId").toUInt();
+  const uint trip    = RowNamed("Trip")->value("folderId").toUInt();
+  const uint day     = RowNamed("Day1")->value("folderId").toUInt();
+  const uint mounted = static_cast<uint>(Summary().present_element_ids.front());
+
+  EXPECT_TRUE(Folders().PhotoDropAction(mounted, 0).isEmpty());
+  EXPECT_TRUE(Folders().PhotoDropAction(mounted, trip).isEmpty());
+  EXPECT_TRUE(Folders().PhotoDropAction(mounted, day).isEmpty());
+  EXPECT_TRUE(Folders().PhotoDropAction(mounted, 777777).isEmpty());
+  EXPECT_TRUE(Folders().PhotoDropAction(0, album).isEmpty());
+}
+
 TEST_F(FolderControllerMountTest, OfflineMountRowReportsOfflineUntilLocateFolder) {
   ASSERT_NO_FATAL_FAILURE(MountTrip());
   const auto ids = Summary().present_element_ids;

@@ -2,8 +2,8 @@
 
 Date: 2026-12-19
 
-Status: **in work**. FO1, FO2, and FO3 have their completion records (2026-12-19); the manual
-check of FO3 by the user is open. FO4 and FO5 are planned.
+Status: **in work**. FO1, FO2, FO3, and FO4 have their completion records (2026-12-19); the
+manual checks of FO3 and FO4 by the user are open. FO5 is planned.
 
 Parent: [Roadmap](../../README.md).
 
@@ -189,8 +189,10 @@ drag today. This plan adds it for each photo, ordinary and mounted (FD7).
   the image menu (`LibraryMutationOperations::ResolveTargets`).
 - A drag does not start while an agent has control, or while the interaction policy refuses a
   change of the library.
-- The drag image follows the pointer: the thumbnail of the pressed photo, 96 px on its long side,
-  with the count of the dragged photos in a badge when the count is more than 1.
+- The drag image follows the pointer: the thumbnail of the pressed photo, 96 px on its long side.
+  When the count of the dragged photos is more than 1, a text line below the photo gives the
+  count. (FO4 changed the badge of the first plan to a text line: `DESIGN.md` prohibits a badge
+  that the user did not request.)
 - The Escape key and a release outside a drop target end the drag with no change.
 - The drag is inside the AltRaw window. A drag to another application is not part of this plan.
 
@@ -493,8 +495,8 @@ AltRaw stops after a command and before the apply step
 | --- | --- |
 | `include/utils/file/source_file_commands.hpp`, `utils/file/source_file_commands.cpp` | The three commands and their platform branches. |
 | `tests/utils/source_file_commands_test.cpp` | `SourceFileCommandsTest`. |
-| `ui/alcedo_main/qml/PhotoDragSource.qml` | The item that carries the photo drag: the `Drag` attached properties, the drag image, and the count badge. |
-| `ui/alcedo_main/qml/PhotoDropArea.qml` | The `DropArea` for the key of the photo drag, shared by the Collections panel and the folder tiles. |
+| `ui/alcedo_main/qml/PhotoDragSource.qml` (added in FO4) | The item that carries the photo drag: the `Drag` attached properties, the drag image with the count, the cursor of the drag, and the Escape key. A drop area asks it for the action of a folder (`dropAction`, which calls `FolderController::PhotoDropAction`) and gives it the drop (`takeDrop`). |
+| `ui/alcedo_main/qml/PhotoDropArea.qml` (added in FO4) | The `DropArea` for the key of the photo drag, shared by the Collections panel, the rail of the folded sidebar, and the folder tiles. Its owner gives `folderIdAt`. |
 | `include/app/mount_change_apply.hpp`, `app/mount_change_apply.cpp` (added in FO2) | `ApplyMountChanges`, the apply step that the scan and the file operations call, and the path and record functions that it shares with `MountService`. |
 | `include/app/mount_file_operation.hpp`, `app/mount_file_operation.cpp` (added in FO2) | The types of section 5.2, the port `MountFileCommands`, and `MountFileOperationRun`: the read of a request, the check, the commands, the read of the disk, and the comparison. |
 | `tests/app/mount_service_file_delete_test.cpp`, `tests/app/mount_service_file_move_test.cpp`, `tests/support/mount_file_operation_fixture.hpp`, `tests/support/mount_service_fixture.hpp` (added in FO2) | The cases of FO2 and their fixture. The fixture of the scan cases moved from `mount_service_test.cpp` to a header. |
@@ -560,7 +562,7 @@ The boolean of a command is for the log only. The service decides from the read 
 | FO1 | File commands on three platforms; share mode of the file mapping | `utils/file`, `image/metadata` | none | 500 to 800 | implemented, 2026-12-19 |
 | FO2 | `MountService::DeleteFiles` and `MoveFiles` | `app` | FO1 | 900 to 1400 | implemented, 2026-12-19 |
 | FO3 | Delete from Disk in the Library and in automation | album backend, QML, automation, documents | FO2 | 900 to 1500 | implemented, 2026-12-19; manual check open |
-| FO4 | Photo drag in the Library; a drop on an ordinary collection links the photos | QML, album backend | none | 700 to 1200 | planned |
+| FO4 | Photo drag in the Library; a drop on an ordinary collection links the photos | QML, album backend | none | 700 to 1200 | implemented, 2026-12-19; manual check open |
 | FO5 | A drop on a mounted folder moves the files; `library.mount.move` | album backend, QML, automation, documents | FO2, FO4 | 700 to 1200 | planned |
 
 FO4 needs no other phase of this plan. FO3 and FO5 do not depend on each other. Each phase is one pull request, and FO2 is two: its diff passed the limit of its section, so the move is the second pull request. The drag is two phases because the link by a drop is complete without the file operations, and one phase could pass 2000 lines. FO2 is one phase because
@@ -1672,10 +1674,11 @@ ctest --test-dir build/debug -R 'FolderControllerMountTest|CollectionsPanelQmlTe
 
 **Exit criteria**
 
-- [ ] The tests above are discovered and pass, or are recorded as skipped with the reason.
+- [x] The tests above are discovered and pass, or are recorded as skipped with the reason.
 - [ ] The user confirmed the drag behavior in the application in both layouts.
-- [ ] The rubber band from a gap and with a selection modifier works as before the phase.
-- [ ] No file of a photo changed in this phase: the drop calls `AddImagesToFolder` only.
+- [ ] The rubber band from a gap and with a selection modifier works as before the phase. (The
+      code of the rubber band is unchanged; the check in the application is the user check.)
+- [x] No file of a photo changed in this phase: the drop calls `AddImagesToFolder` only.
 
 **Expected diff**
 
@@ -1683,7 +1686,167 @@ ctest --test-dir build/debug -R 'FolderControllerMountTest|CollectionsPanelQmlTe
 
 **Completion record**
 
-Not filled.
+##### Phase FO4 completion record (2026-12-19)
+
+**Status:** partial. The code, the tests, and the design document are complete. The check of the
+drag in the application by the user is open.
+
+```text
+Phase / date / status: FO4 / 2026-12-19 / partial (the manual check by the user is open)
+Source revision and branch: feat/library-photo-drag, on feat/library-delete-from-disk
+Actual changed modules: album backend (FolderController), QML (PhotoDragSource and PhotoDropArea,
+  new; ThumbnailGridView, AlbumSectionView, LibraryFolderSection, CollectionsPanel,
+  CollectionsRail, LibraryWorkspace, Main, ImageActionsController), DESIGN.md, tests/ui
+Explicitly unimplemented items: none
+Manual verification: not done. The user checks the drag on Windows and macOS, in the classic
+  layout, the justified layout, and the grouped view.
+Evidence path: the test output of this record; build/tmp is not kept
+```
+
+**Implemented behavior**
+
+- `FolderController::PhotoDropAction(elementId, folderUiId)` answers `link` for an ordinary
+  collection row that is not the library root. It answers an empty text for the library root, a
+  mounted row, a row id of no row, and an element id of 0.
+- `PhotoDragSource` is one item of `Main.qml`, above the workspace. `begin` starts a drag inside
+  the window (`Drag.Internal`) with the key `application/x-altraw-photos`; `moveTo` moves it;
+  `finish` drops or cancels. It shows the drag image and sets the cursor: the link cursor over a
+  folder that takes the drop, the forbidden cursor over a row or a tile that takes none, and the
+  closed hand outside each drop area. The Escape key ends the drag with no drop.
+- The input overlay of `ThumbnailGridView` arms a photo drag at a left press on a tile with no
+  star under the pointer and no selection modifier. A move of more than 8 px starts the drag. The
+  pressed photo becomes the selection when the selection does not hold it. Each other press runs
+  the code of the rubber band with no change. During a drag the hover state of the tiles stays,
+  and the wheel scrolls the grid.
+- `AlbumSectionView` (the grouped view) starts the same drag from a photo cell.
+- `ImageActionsController` reads `dragTargets` once at the start (`ResolveTargets`) and clears
+  the list when the drag ends. `runPhotoDrop` with the action `link` calls `AddImagesToFolder`
+  and shows its message.
+- `PhotoDropArea` is over the tree of `CollectionsPanel`, on the row **All Photos**, on the rail
+  of the folded sidebar, and in each folder tile of `LibraryFolderSection`. The row or the tile
+  that takes the drop shows the drop highlight. A collapsed row under the drag expands after
+  700 ms. The tree scrolls while the pointer is in its top or bottom 24 px.
+- A drag does not start while the project service is not ready or the interaction policy refuses
+  a state change of the user (`canChangeStateAsUser`). A running drag ends with no drop when the
+  policy changes to a refusal.
+
+**Changes to the plan, with the reason**
+
+- The drop area does not give `photosDropped` to its owner. It reads the `PhotoDragSource` as
+  the source of the drag (`drag.source`), asks it for the action (`dropAction`), and gives it the
+  drop (`takeDrop`). The source emits `photosDropped(folderId, action)`, and `Main.qml` connects
+  it to `runPhotoDrop`. Reason: the folder tiles are in three views; a signal through each owner
+  needs the same wiring three times. The target rule stays in `PhotoDropAction` only.
+- The count of the dragged photos is a text line below the photo, not a badge: `DESIGN.md`
+  prohibits a badge that the user did not request. Section 2.2 has the new text.
+- The grouped view (`AlbumSectionView`) has the photo drag too. The plan named
+  `ThumbnailGridView` only, but FD7 gives the Library a photo drag for each photo. A press on a
+  photo cell with no selection modifier no longer scrolls the list of the grouped view with a
+  mouse drag; the wheel, the scroll bar, and a drag from a header or a gap scroll as before.
+- `photoDragStarted` has the tile layer, the rectangle of the photo, and the scene point as
+  parameters. The drag image is a `ShaderEffectSource` of that rectangle of the tile layer,
+  read once at the start: the Library has no image provider for thumbnails.
+- The rail of the folded sidebar takes the photo drag and shows the sidebar. Without this, a
+  folded sidebar has no drop target in the tree.
+- The cursor outside each drop area is the closed hand. The plan gave a cursor for the rows only.
+- `CollectionsPanel.busy` is true while a photo drag is over the tree, so the sidebar that shows
+  over the workspace stays during the drag.
+- A tile whose photo is not loaded starts no photo drag; the press starts the rubber band.
+- Cases added to the list of the plan:
+  `CollectionsPanelQmlTest.APhotoDragDropsOnACollectionRowAndNotOnTheLibraryRow` and
+  `CollectionsPanelQmlTest.APhotoDragExpandsTheCollapsedRowUnderIt`. They run the production
+  `PhotoDragSource` and `PhotoDropArea` in the offscreen window; the internal drag needs no
+  platform drag.
+- The harness of `CollectionsPanelQmlTest` got the color `colTextMuted`. FO3 added a read of it
+  to `DeleteConfirmDialog`, and 13 cases of the suite failed with the warning
+  `Unable to assign [undefined] to QColor`. FO3 did not run this suite.
+
+**Primary success call chain**
+
+```text
+ThumbnailGridView overlay: left press on a tile -> photoDragArmed -> move > 8 px
+  -> beginPhotoDrag: imageFocused; replaceSelection when the photo is not selected
+  -> photoDragStarted(item, tileLayer, photoRect, scene point)
+  -> LibraryWorkspace -> Main.beginPhotoDrag
+       -> ImageActionsController.beginPhotoDrag: dragTargets = ResolveTargets(pressed item)
+       -> PhotoDragSource.begin: Drag.active = true
+  -> photoDragMoved -> PhotoDragSource.moveTo
+  -> PhotoDropArea (Collections tree): folderIdAt -> source.dropAction
+       -> FolderController::PhotoDropAction(pressed id, row) -> "link"
+       -> row highlight; source.showTarget -> link cursor
+  -> release -> photoDragEnded(true) -> PhotoDragSource.finish(true) -> Drag.drop()
+  -> PhotoDropArea.onDropped -> source.takeDrop -> photosDropped(folderId, "link")
+  -> ImageActionsController.runPhotoDrop -> ImageController::AddImagesToFolder -> snackbar
+  -> PhotoDragSource.ended -> ImageActionsController.endPhotoDrag: dragTargets cleared
+```
+
+**Primary failure and restore call chain**
+
+```text
+release over a row whose PhotoDropAction is empty, or outside each drop area
+  -> Drag.drop(): no area accepts -> no photosDropped -> dragTargets cleared; the selection stays
+
+Escape -> PhotoDragSource.finish(false) -> Drag.cancel() -> dragTargets cleared
+  -> the later release of the button ends the press with no click and no drop
+
+the interaction policy refuses a state change during a drag
+  -> Main.onPhotoDragAllowedChanged -> PhotoDragSource.finish(false)
+
+a press with a selection modifier, on a star, on a stack control, or between the tiles
+  -> photoDragArmed stays false -> the rubber band and the controls run as before
+```
+
+**What was proven (executed tests)**
+
+| Case | Verifies | Result |
+| --- | --- | --- |
+| `FolderControllerMountTest.PhotoDropActionLinksToAnOrdinaryCollection` | `link` for a collection of the library root and for a collection below it, for a mounted photo and for an id of no photo | PASS |
+| `FolderControllerMountTest.PhotoDropActionRefusesTheLibraryRootAndAMountedFolder` | An empty text for the library root, the mount root, a mounted folder, a row id of no row, and the element id 0 | PASS |
+| `CollectionsPanelQmlTest.AFileDragDoesNotEnterThePhotoDropArea` | A drag of a local file enters the file drop area only; a photo drag enters the photo drop area only | PASS |
+| `CollectionsPanelQmlTest.APhotoDragDropsOnACollectionRowAndNotOnTheLibraryRow` | The highlight and the state `link` on a collection row; `refused` on the Library row and on All Photos; a drop there and a cancelled drag name no folder; a drop on a collection row gives its folder id and `link` | PASS |
+| `CollectionsPanelQmlTest.APhotoDragExpandsTheCollapsedRowUnderIt` | A collapsed row under the drag shows its child row after the delay | PASS |
+
+Commands (Windows 11, `win_debug`, exit code 0 for each):
+
+```text
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target FolderControllerMountTest CollectionsPanelQmlTest LibraryFolderSectionQmlTest AlbumSectionQmlTest MainQmlWorkflowTest alcedo_main
+ctest --test-dir build/debug -R "FolderControllerMountTest|CollectionsPanelQmlTest|LibraryFolderSectionQmlTest"
+ctest --test-dir build/debug -R "MainQmlWorkflowTest|AlbumSectionQmlTest"
+```
+
+Results: the first `ctest` command ran 56 cases and 56 passed (`CollectionsPanelQmlTest` 33,
+`FolderControllerMountTest` 15, `LibraryFolderSectionQmlTest` 8), also after the last change of the
+QML files. The second command ran 43 cases and 41 passed. The two failures exist without this
+phase:
+
+- `MainQmlWorkflowTests.ProductionWindowLoadsAndRoutesCoreWorkspaceActions`:
+  `invokeMethod(task_bar, "toggleByUser")` returns false (#722).
+- `AlbumSectionQmlTests.FourteenColumnScrollMakesNoDelegateAndPinsOnlyTheRowsNearTheView`: photos
+  outside the rows near the view are pinned. The case fails the same way with the
+  `ThumbnailGridView.qml` and `LibraryFolderSection.qml` of the commit before this phase. The
+  Backlog section of #1544 lists it.
+
+13 cases of `CollectionsPanelQmlTest` failed before this phase on the branch of FO3: the test
+window had no `colTextMuted` color, and `DeleteConfirmDialog.qml` reads it. This phase adds the
+color to the test window.
+
+**Checklist / exit condition:** two of four boxes. The two checks in the application by the user
+are open.
+
+**Diff size:** about 1050 lines with this record (758 added and 21 removed in 15 changed files,
+and 287 lines in the two new QML files). The expected range was 700 to 1200 lines.
+
+**Residual gaps**
+
+- The drag input has no executed test: the start distance, the selection at the start, the drag
+  image, the cursor, the Escape key, the edge scroll, and the photo drag of the grouped view. Pure
+  UI input has no automated test (`AGENTS.md`). The user checks them on Windows and macOS.
+- No executed test drops on a folder tile of `LibraryFolderSection`. The tile uses the
+  `PhotoDropArea` that the cases of the Collections tree run.
+- No executed test runs `runPhotoDrop` with a real project. `AddImagesToFolder` has the tests of
+  **Add to**.
+- The cases ran on Windows only. macOS and Linux did not build the phase.
+- The full suite did not run.
 
 ### FO5. Move by a drop on a mounted folder, and `library.mount.move`
 

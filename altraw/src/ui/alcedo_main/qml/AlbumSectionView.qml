@@ -122,6 +122,15 @@ Item {
     // A click on the tile of child folder @p folderId (ui id of FolderController).
     signal folderActivated(int folderId)
 
+    // ── Photo drag (as ThumbnailGridView) ──
+    // A press on a photo cell with no selection modifier, then a move of more than the drag
+    // start distance, starts a photo drag. That press does not scroll the list. The owner sets
+    // photoDragEnabled while the user may change the library.
+    property bool photoDragEnabled: false
+    signal photoDragStarted(var item, Item imageSource, rect imageRect, real sceneX, real sceneY)
+    signal photoDragMoved(real sceneX, real sceneY)
+    signal photoDragEnded(bool drop)
+
     activeFocusOnTab: true
     Accessible.role: Accessible.List
     Accessible.name: qsTr("Grouped photos")
@@ -1420,8 +1429,72 @@ Item {
                         return root.occurrenceItem(photo, stack.occurrenceKey || "")
                     }
 
+                    // The left press is on a loaded photo and can start a photo drag.
+                    property bool photoDragArmed: false
+                    // A photo drag started with this press. It stays true until the press
+                    // ends, also when the Escape key ended the drag.
+                    property bool photoDragRunning: false
+                    // The press started a photo drag: its release is no click.
+                    property bool photoDragSuppressesClick: false
+                    property int pressOccurrence: -1
+                    property var pressItem: null
+                    property point pressPoint: Qt.point(0, 0)
+
+                    // The pressed photo becomes the selection when the selection does not hold
+                    // it.
+                    function beginPhotoDrag(mouseX, mouseY) {
+                        photoDragArmed = false
+                        photoDragRunning = true
+                        photoDragSuppressesClick = true
+                        const item = pressItem
+                        root.focusOccurrence = pressOccurrence
+                        root.imageFocused(item, root.photos.rowByElementId(item.elementId))
+                        if (!root.isSelected(item.elementId)) {
+                            root.replaceSelection([item])
+                            root.anchorOccurrence = pressOccurrence
+                        }
+                        const scenePoint = rowHit.mapToItem(null, mouseX, mouseY)
+                        root.photoDragStarted(item, tileLayer, tileLayer.photoRect(pressOccurrence),
+                                              scenePoint.x, scenePoint.y)
+                    }
+
+                    function endPhotoDrag(drop) {
+                        photoDragRunning = false
+                        preventStealing = false
+                        root.photoDragEnded(drop)
+                    }
+
                     onPositionChanged: function(mouse) {
+                        if (photoDragRunning) {
+                            const scenePoint = rowHit.mapToItem(null, mouse.x, mouse.y)
+                            root.photoDragMoved(scenePoint.x, scenePoint.y)
+                            return
+                        }
+                        if (photoDragArmed && (mouse.buttons & Qt.LeftButton)) {
+                            const dx = mouse.x - pressPoint.x
+                            const dy = mouse.y - pressPoint.y
+                            if (dx * dx + dy * dy > 64) {
+                                beginPhotoDrag(mouse.x, mouse.y)
+                                return
+                            }
+                        }
                         root.hoveredOccurrence = occurrenceAt(mouse.x)
+                    }
+                    onReleased: function(mouse) {
+                        photoDragArmed = false
+                        if (photoDragRunning && mouse.button === Qt.LeftButton) {
+                            endPhotoDrag(true)
+                        } else if (!photoDragRunning) {
+                            preventStealing = false
+                        }
+                    }
+                    onCanceled: {
+                        photoDragArmed = false
+                        if (photoDragRunning) {
+                            endPhotoDrag(false)
+                        } else {
+                            preventStealing = false
+                        }
                     }
                     onExited: {
                         const first = Number(rowItem.firstOccurrence)
@@ -1431,6 +1504,10 @@ Item {
                         }
                     }
                     onPressed: function(mouse) {
+                        if (photoDragRunning) {
+                            // A second button during a photo drag does nothing.
+                            return
+                        }
                         root.forceActiveFocus()
                         const item = itemAt(mouse.x)
                         if (!item) {
@@ -1440,10 +1517,22 @@ Item {
                             root.imageFocused(item, root.photos.rowByElementId(item.elementId))
                             const scenePoint = rowHit.mapToItem(null, mouse.x, mouse.y)
                             root.contextMenuRequested(item, scenePoint.x, scenePoint.y)
+                            return
                         }
+                        photoDragArmed = root.photoDragEnabled
+                            && !ShortcutRegistry.modifierMatches("library.extendSelection",
+                                                                 mouse.modifiers)
+                            && !ShortcutRegistry.modifierMatches("library.toggleSelection",
+                                                                 mouse.modifiers)
+                        photoDragSuppressesClick = false
+                        pressOccurrence = occurrenceAt(mouse.x)
+                        pressItem = item
+                        pressPoint = Qt.point(mouse.x, mouse.y)
+                        // The list does not take this press for a scroll.
+                        preventStealing = photoDragArmed
                     }
                     onClicked: function(mouse) {
-                        if (mouse.button !== Qt.LeftButton) {
+                        if (mouse.button !== Qt.LeftButton || photoDragSuppressesClick) {
                             return
                         }
                         const occurrence = occurrenceAt(mouse.x)

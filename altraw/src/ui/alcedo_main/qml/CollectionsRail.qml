@@ -48,6 +48,18 @@ Rectangle {
         }
     }
 
+    // A photo drag of the Library over the rail shows the sidebar, so the drag reaches the
+    // rows of the tree. The rail names no folder and takes no drop.
+    PhotoDropArea {
+        objectName: "collectionsRailPhotoDrop"
+        anchors.fill: parent
+        onContainsDragChanged: {
+            if (containsDrag) {
+                rail.peekRequested()
+            }
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.topMargin: appTheme.spaceSm

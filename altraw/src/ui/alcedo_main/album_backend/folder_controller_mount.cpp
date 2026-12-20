@@ -232,6 +232,21 @@ auto FolderController::CountMountedPhotos(const QVariantList& targets) const -> 
   return static_cast<int>(counted.size());
 }
 
+auto FolderController::PhotoDropAction(uint elementId, uint folderUiId) const -> QString {
+  if (elementId == 0 || folderUiId == 0) {
+    return {};
+  }
+  const auto key = path_key_by_ui_id_.find(folderUiId);
+  if (key == path_key_by_ui_id_.end()) {
+    return {};
+  }
+  const auto node = nodes_by_path_.find(key->second);
+  if (node == nodes_by_path_.end() || node->second.mount_id_.has_value()) {
+    return {};
+  }
+  return QStringLiteral("link");
+}
+
 auto FolderController::MissingPhotoLocateFolder(uint elementId) const -> QUrl {
   const auto  element_id = static_cast<sl_element_id_t>(elementId);
   // `Image.image_path` is the last location of the file; the album row holds the library path.
