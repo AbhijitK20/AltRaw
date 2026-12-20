@@ -150,13 +150,34 @@ void PlanHalation(const ResolvedRenderGeometry& geometry, const FilmImagePlaneCo
   const auto   reference = geometry.full_reference_extent;
   const auto   canvas    = plan.canvas_extent;
   const double sigma     = constants.halation_um / pixel_um;
-  // A canvas at the size of the frame has no reduction, and a read at a texel center is exact.
-  plan.halation_x        = canvas.width < reference.width
-                               ? MakeKernel(ReducedSigma(sigma, canvas.width, reference.width))
-                               : MakeKernel(sigma);
-  plan.halation_y        = canvas.height < reference.height
-                               ? MakeKernel(ReducedSigma(sigma, canvas.height, reference.height))
-                               : MakeKernel(sigma);
+  const double on_canvas =
+      sigma * (std::max)(static_cast<double>(canvas.width) / static_cast<double>(reference.width),
+                         static_cast<double>(canvas.height) /
+                             static_cast<double>(reference.height));
+  if (on_canvas < static_cast<double>(kFilmLargeSigma)) {
+    plan.halation_extent    = canvas;
+    plan.render_to_halation = plan.render_to_canvas;
+    // A canvas at the size of the frame has no reduction, and a read at a texel center is exact.
+    plan.halation_x         = canvas.width < reference.width
+                                  ? MakeKernel(ReducedSigma(sigma, canvas.width, reference.width))
+                                  : MakeKernel(sigma);
+    plan.halation_y         = canvas.height < reference.height
+                                  ? MakeKernel(ReducedSigma(sigma, canvas.height, reference.height))
+                                  : MakeKernel(sigma);
+    return;
+  }
+  const auto factor = static_cast<double>(
+      static_cast<std::uint32_t>(on_canvas / static_cast<double>(kFilmReducedBlurSigma)));
+  plan.halation_extent = {
+      (std::max)(static_cast<std::uint32_t>(std::lround(canvas.width / factor)), 2U),
+      (std::max)(static_cast<std::uint32_t>(std::lround(canvas.height / factor)), 2U)};
+  plan.halation_x = MakeKernel(ReducedSigma(sigma, plan.halation_extent.width, reference.width));
+  plan.halation_y = MakeKernel(ReducedSigma(sigma, plan.halation_extent.height, reference.height));
+  plan.render_to_halation =
+      Matrix3x3::Scale(
+          static_cast<float>(plan.halation_extent.width) / static_cast<float>(canvas.width),
+          static_cast<float>(plan.halation_extent.height) / static_cast<float>(canvas.height)) *
+      plan.render_to_canvas;
 }
 
 void PlanFlare(const FilmImagePlaneConstants& constants, const FilmPrintParams& film,

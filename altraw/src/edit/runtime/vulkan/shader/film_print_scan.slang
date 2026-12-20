@@ -8,8 +8,8 @@
 // arithmetic in the same order. The names, the bindings, and the push constant layouts are in
 // include/vulkan/vulkan_film_print_scan_kernels.hpp.
 //
-// The dye amounts after FP5 and the middle image of the prescan are row-major float arrays with 3
-// floats per pixel in the transient arena of the render (a device address). The prescan is an
+// The dye amounts after FP5 and the middle image of the prescan are row-major arrays of 8-byte
+// texels (FilmLoad and FilmStore) in the transient arena of the render (a device address). The prescan is an
 // RGBA32F storage image (a canonical result). The scene and the display output are a cached
 // RGBA32F storage image or a scene-work member (an RGBA32F row-major buffer): a kernel reads or
 // writes the buffer when its address is not 0, else the image of its binding.

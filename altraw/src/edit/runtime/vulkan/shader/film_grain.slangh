@@ -10,6 +10,10 @@
 // (film_print_display_grain), and the FP6 kernel of Negative Scan (film_print_scan.slang) include
 // it, so every grain on Vulkan reads one field.
 //
+// log and exp are the GLSL.std.450 functions. The grain is a look: the functions of a driver are
+// faster than the functions of math.slangh, and the grain of two drivers differs only by the
+// rounding of these functions (issue 1639).
+//
 // The fixed values are a FilmGrainFieldParams followed by a FilmGrainPostParams or a
 // FilmGrainNegativeParams, in one value buffer at a device address. Each workgroup copies their
 // words into `g_grain_words` first (OpenCL copies them into local memory too: the blur loops read
@@ -72,7 +76,7 @@ static uint3 GrainHash3(uint x, uint y, uint seed) {
 static float GrainGaussian(uint bits) {
   const float u = float(bits >> 9u) * (1.0f / 8388608.0f) + (1.0f / 16777216.0f);
   const float x = 2.0f * u - 1.0f;
-  float       w = -AlcedoLog(4.0f * u * (1.0f - u));
+  float       w = -log(4.0f * u * (1.0f - u));
   float       p;
   if (w < 5.0f) {
     w = w - 2.5f;
@@ -277,15 +281,15 @@ static float GrainPostScaledCode(int transfer, float code, float light, float er
   if (transfer == CE_TF_GAMMA_1_8) inverse_gamma = 1.0f / CE_GAMMA_1_8_EXPONENT;
   if (transfer == CE_TF_BT1886) inverse_gamma = 1.0f / CE_BT1886_GAMMA;
   if (inverse_gamma > 0.0f) {
-    return code * AlcedoExp(-error * inverse_gamma);
+    return code * exp(-error * inverse_gamma);
   }
   if (transfer == CE_TF_SRGB && code > 0.04045f) {
-    const float scaled = (code + 0.055f) * AlcedoExp(-error * (1.0f / 2.4f)) - 0.055f;
+    const float scaled = (code + 0.055f) * exp(-error * (1.0f / 2.4f)) - 0.055f;
     if (scaled > 0.04045f) {
       return scaled;
     }
   }
-  return CeEncode(transfer, light * AlcedoExp(-error));
+  return CeEncode(transfer, light * exp(-error));
 }
 
 /// FilmGrainPostChannel.

@@ -12,6 +12,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <vector>
 
 namespace altraw {
@@ -32,6 +34,20 @@ struct VulkanStagingRange {
   /// The host address of the first byte of the range.
   std::byte*    mapped     = nullptr;
   VmaAllocation allocation = VK_NULL_HANDLE;
+};
+
+/**
+ * @brief A download whose copy is in a recording: `VulkanBackend::QueueBufferDownload`.
+ *
+ * The bytes arrive in @ref out when the host has waited for the batch of that recording, in the
+ * wait that some other work of the render needs. @ref owner keeps the storage of @ref out. Owner:
+ * the caller and the command context (shared). The render thread writes and reads it.
+ */
+struct VulkanQueuedDownload {
+  std::shared_ptr<void> owner;
+  std::span<std::byte>  out;
+  /// True when @ref out holds the bytes. Stays false when the recording was dropped.
+  bool                  complete = false;
 };
 
 /**

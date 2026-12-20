@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 
 #include "edit/operators/models/operator_type_id.hpp"
 
@@ -43,6 +44,18 @@ struct alignas(16) GradeAdjustmentParams {
 };
 
 static_assert(sizeof(GradeAdjustmentParams) == 208);
+
+/**
+ * @brief True when the point kernel leaves each color unchanged for the packed @p records.
+ *
+ * @param records The records of one slot: four for the Curve, one for each other behavior.
+ * The rules are those of ApplyAdjustment of the grade kernel. A behavior that is not a point
+ * operation of the Color Grade gives false. The grade schedule leaves such an adjustment out of
+ * the commands of the point kernel (issue #1639).
+ */
+[[nodiscard]] auto GradePointRecordsHaveNoEffect(AdjustmentBehavior                     behavior,
+                                                 std::span<const GradeAdjustmentParams> records)
+    -> bool;
 
 struct GradeAdjustmentCommand {
   std::uint32_t parameter_offset = 0;

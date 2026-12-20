@@ -191,7 +191,7 @@ auto MeasureRow(VulkanRenderDevice& device, const PipelineDocument& document,
                             device.CommandContext());
     const auto scene = FrameSceneBinding::CachedImage(linear_id);
     // The DRT pass: it packs the parameter block, acquires the display output, and dispatches.
-    PassEncoder<VulkanBackend, GpuPassKind::Drt>::Encode(device, plan, input, document, scene);
+    (void)ExecuteVulkanDrt(device, plan, document, scene);
 
     const auto source      = VulkanBindScene(device, scene);
     const auto destination = VulkanBindScene(device, FrameSceneBinding::DisplayImage(plan.display_output));

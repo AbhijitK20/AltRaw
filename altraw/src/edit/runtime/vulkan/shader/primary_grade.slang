@@ -181,6 +181,10 @@ static float ApplyToneWheel(float c, uint64_t record, uint ch) {
 
 // HLS of primary_grade.cl (ApplyHls).
 static float3 ApplyHls(float3 c, uint64_t record) {
+  // Count 0: no band has an adjustment (MakeGradeRuntimeParams).
+  if (RecordCount(record) == 0u) {
+    return c;
+  }
   const float maximum = max(c.x, max(c.y, c.z));
   const float minimum = min(c.x, min(c.y, c.z));
   const float chroma  = maximum - minimum;

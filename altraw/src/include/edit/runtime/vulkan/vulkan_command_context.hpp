@@ -219,8 +219,12 @@ class VulkanCommandContext {
    * @throws VulkanError When a wait fails (for example `VK_ERROR_DEVICE_LOST`). The batches stay.
    */
   auto                   WaitSubmittedBatches() -> std::uint64_t;
-  /// The staging memory of the batches up to @p completed_serial returns for reuse.
+  /// The staging memory of the batches up to @p completed_serial returns for reuse. The queued
+  /// downloads of those batches copy their bytes first.
   void                   RecycleStaging(std::uint64_t completed_serial) noexcept;
+  /// @p download reads @p range when the batch of the open recording is complete.
+  void                   QueueDownload(const VulkanStagingRange&             range,
+                                       std::shared_ptr<VulkanQueuedDownload> download);
 
   [[nodiscard]] auto     AcquireCommandBuffer() -> VkCommandBuffer;
   [[nodiscard]] auto     AcquireFence() -> VkFence;
@@ -245,6 +249,13 @@ class VulkanCommandContext {
   std::vector<VkFence>              free_fences_;
   VulkanStagingBuffers              upload_staging_;
   VulkanStagingBuffers              download_staging_;
+  /// A queued download and its staging range. Serial 0: its copy is in the open recording.
+  struct PendingDownload {
+    std::shared_ptr<VulkanQueuedDownload> download;
+    VulkanStagingRange                    range;
+    std::uint64_t                         serial = 0;
+  };
+  std::vector<PendingDownload>      queued_downloads_;
   std::uint64_t                     submission_id_               = 0;
   std::uint64_t                     command_buffer_create_count_ = 0;
   std::uint64_t                     fence_create_count_          = 0;

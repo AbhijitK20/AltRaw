@@ -11,29 +11,53 @@
 // of phase VK4). The table of a selection (`values`) and the print table (`print`, 4 floats per
 // node) are float arrays at a device address.
 //
-// log10, pow, and exp are the math.slangh functions (the GLSL.std.450 functions are less precise
-// than the OpenCL built-in functions: phase VK3 record). Every base of a power here is above 0.
+// log10, pow, and exp are the GLSL.std.450 functions (FilmLog10, FilmPow, FilmExp). The film print
+// is a look: the functions of a driver are faster than the functions of math.slangh, and the
+// prints of two drivers differ only by the rounding of these functions (issue 1639). Every base
+// of a power here is above 0.
 
 #pragma once
 
 #include "edit/runtime/vulkan/vulkan_film_print_layout.h"
 #include "vulkan/shader/math.slangh"
 
+// ---- Math --------------------------------------------------------------------------------------
+
+static float FilmExp(float x) { return exp(x); }
+static float FilmLog10(float x) { return log10(x); }
+static float FilmPow(float x, float y) { return pow(x, y); }
+
 // ---- Device memory ---------------------------------------------------------------------------
 
 static float FilmF(uint64_t block, uint word) { return *((float*)(block + uint64_t(word) * 4u)); }
 static uint  FilmU(uint64_t block, uint word) { return *((uint*)(block + uint64_t(word) * 4u)); }
 
+// A plane texel is 8 bytes: three values of 21 bits each (sign, 5 bits of exponent, 15 bits of
+// mantissa). A value keeps 16 significant bits between 2^-16 and 2^16; a smaller magnitude reads
+// as 0 and a larger one as the largest value. The planes hold the stages of a look, and the frame
+// is limited by the bytes that its passes move (issue 1639).
+static const uint kFilmTexelLowExponent = (127u - 16u) << 15u;
+
 static float3 FilmLoad(uint64_t image, uint index) {
-  const uint64_t texel = image + uint64_t(index) * 12u;
-  return float3(FilmF(texel, 0u), FilmF(texel, 1u), FilmF(texel, 2u));
+  const uint64_t texel = image + uint64_t(index) * ALCEDO_VK_FP_TEXEL_BYTES;
+  const uint     w0    = FilmU(texel, 0u);
+  const uint     w1    = FilmU(texel, 1u);
+  const uint3    code  = uint3(w0 & 0x1fffffu, (w0 >> 21u) | ((w1 & 0x3ffu) << 11u), w1 >> 10u);
+  const uint3    body  = code & 0xfffffu;
+  const uint3    bits  = select(body == uint3(0u), uint3(0u), (body + kFilmTexelLowExponent) << 8u);
+  return asfloat(bits | ((code >> 20u) << 31u));
 }
 
 static void FilmStore(uint64_t image, uint index, float3 value) {
-  float* texel = (float*)(image + uint64_t(index) * 12u);
-  texel[0]     = value.x;
-  texel[1]     = value.y;
-  texel[2]     = value.z;
+  const uint3 bits    = asuint(value);
+  // Bit 7 rounds the mantissa to 15 bits; a carry goes into the exponent.
+  const uint3 rounded = ((bits & 0x7fffffffu) + 0x80u) >> 8u;
+  const uint3 body    = min(max(rounded, uint3(kFilmTexelLowExponent)) - kFilmTexelLowExponent,
+                            uint3(0xfffffu));
+  const uint3 code    = body | ((bits >> 31u) << 20u);
+  uint*       texel   = (uint*)(image + uint64_t(index) * ALCEDO_VK_FP_TEXEL_BYTES);
+  texel[0]            = code.x | (code.y << 21u);
+  texel[1]            = (code.y >> 11u) | (code.z << 10u);
 }
 
 // ---- Shared helpers --------------------------------------------------------------------------
@@ -122,7 +146,7 @@ static float3 FilmLayerExposure(uint64_t params, uint64_t values, float r, float
 
 // ---- FP4 and FP5 -----------------------------------------------------------------------------
 
-static float FilmLogExposure(float q) { return AlcedoLog10(FilmMax(q, 1e-30f)); }
+static float FilmLogExposure(float q) { return FilmLog10(FilmMax(q, 1e-30f)); }
 
 static float3 FilmLogExposures(float3 q) {
   return float3(FilmLogExposure(q.x), FilmLogExposure(q.y), FilmLogExposure(q.z));
@@ -262,14 +286,14 @@ static float3 FilmPrintDisplay(uint64_t params, uint64_t print, float3 amounts) 
 }
 
 // Transmittance 10^-a of a dye amount.
-static float FilmTransmittance(float amount) { return AlcedoExp(-2.302585092994046f * amount); }
+static float FilmTransmittance(float amount) { return FilmExp(-2.302585092994046f * amount); }
 
 // The Enlarger flare (FilmKernelFlareAmounts).
 static float3 FilmFlareAmounts(float3 amounts, float3 blurred, float flare) {
   const float keep = 1.0f - flare;
-  return float3(-AlcedoLog10(keep * FilmTransmittance(amounts.x) + flare * blurred.x),
-                -AlcedoLog10(keep * FilmTransmittance(amounts.y) + flare * blurred.y),
-                -AlcedoLog10(keep * FilmTransmittance(amounts.z) + flare * blurred.z));
+  return float3(-FilmLog10(keep * FilmTransmittance(amounts.x) + flare * blurred.x),
+                -FilmLog10(keep * FilmTransmittance(amounts.y) + flare * blurred.y),
+                -FilmLog10(keep * FilmTransmittance(amounts.z) + flare * blurred.z));
 }
 
 // The loupe flare in linear display light (FilmKernelLoupeFlare).
@@ -285,14 +309,14 @@ static float3 FilmDisplaySurround(uint64_t params, float3 rgb) {
   if (power == 0.0f) return rgb;
   const float y =
       FilmMax(FilmRow(params, ALCEDO_VK_FP_DISPLAY_LUMINANCE, rgb.x, rgb.y, rgb.z), 1e-12f);
-  const float scale = AlcedoPow(y, power);
+  const float scale = FilmPow(y, power);
   return float3(rgb.x * scale, rgb.y * scale, rgb.z * scale);
 }
 
 static float FilmCompressedDistance(float distance, float threshold, float scale, float power) {
   if (!(distance > threshold)) return distance;
   const float normal = (distance - threshold) / scale;
-  return threshold + scale * normal / AlcedoPow(1.0f + AlcedoPow(normal, power), 1.0f / power);
+  return threshold + scale * normal / FilmPow(1.0f + FilmPow(normal, power), 1.0f / power);
 }
 
 static float FilmClipUnit(float value) { return FilmMin(FilmMax(value, 0.0f), 1.0f); }
@@ -359,11 +383,11 @@ static float3 FilmNegativeGrade(uint64_t params, float3 record, float3 soft_reco
 
 static float FilmSrgbEncode(float linear) {
   return linear <= 0.0031308f ? 12.92f * linear
-                              : 1.055f * AlcedoPow(linear, 1.0f / 2.4f) - 0.055f;
+                              : 1.055f * FilmPow(linear, 1.0f / 2.4f) - 0.055f;
 }
 
 static float FilmSrgbDecode(float code) {
-  return code <= 0.04045f ? code / 12.92f : AlcedoPow((code + 0.055f) / 1.055f, 2.4f);
+  return code <= 0.04045f ? code / 12.92f : FilmPow((code + 0.055f) / 1.055f, 2.4f);
 }
 
 static float FilmCinemaPrintDown(float x) {
@@ -386,9 +410,9 @@ static float3 FilmCinemaLook(float3 linear) {
   const float smallest   = 1e-6f;
   const float ten_to     = -2.302585092994046f;
 
-  const float d0_r = -AlcedoLog10(FilmMax(FilmSrgbEncode(linear.x), smallest));
-  const float d0_g = -AlcedoLog10(FilmMax(FilmSrgbEncode(linear.y), smallest));
-  const float d0_b = -AlcedoLog10(FilmMax(FilmSrgbEncode(linear.z), smallest));
+  const float d0_r = -FilmLog10(FilmMax(FilmSrgbEncode(linear.x), smallest));
+  const float d0_g = -FilmLog10(FilmMax(FilmSrgbEncode(linear.y), smallest));
+  const float d0_b = -FilmLog10(FilmMax(FilmSrgbEncode(linear.z), smallest));
   const float mean = (d0_r + d0_g + d0_b) / 3.0f;
   const float d1_r = mean + separation * (d0_r - mean);
   const float d1_g = mean + separation * (d0_g - mean);
@@ -396,9 +420,9 @@ static float3 FilmCinemaLook(float3 linear) {
   const float d_r  = 1.039f * d1_r - 0.026f * d1_g - 0.013f * d1_b;
   const float d_g  = -0.0195f * d1_r + 1.026f * d1_g - 0.0065f * d1_b;
   const float d_b  = -0.013f * d1_r - 0.052f * d1_g + 1.065f * d1_b;
-  const float x0_r = AlcedoExp(ten_to * d_r);
-  const float x0_g = AlcedoExp(ten_to * d_g);
-  const float x0_b = AlcedoExp(ten_to * d_b);
+  const float x0_r = FilmExp(ten_to * d_r);
+  const float x0_g = FilmExp(ten_to * d_g);
+  const float x0_b = FilmExp(ten_to * d_b);
 
   const float keep = 1.0f - strength;
   const float x1_r = strength * FilmCinemaPrintDown(x0_r) + keep * x0_r;
@@ -407,7 +431,7 @@ static float3 FilmCinemaLook(float3 linear) {
 
   const float y1          = luma_r * x1_r + luma_g * x1_g + luma_b * x1_b;
   const float y1_scaled   = y1 / 0.25f;
-  const float blue_blacks = AlcedoExp(-y1_scaled * y1_scaled) * (1.0f - AlcedoExp(-y1 / 0.025f));
+  const float blue_blacks = FilmExp(-y1_scaled * y1_scaled) * (1.0f - FilmExp(-y1 / 0.025f));
   const float warm        = 4.0f * y1 * (1.0f - y1);
   const float x2_r = FilmClipUnit(x1_r + strength * (-0.009f * blue_blacks + 0.012f * warm));
   const float x2_g = FilmClipUnit(x1_g + strength * (0.002f * blue_blacks + 0.002f * warm));

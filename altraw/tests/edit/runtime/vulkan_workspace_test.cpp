@@ -159,6 +159,45 @@ TEST_F(VulkanWorkspaceFixture, BufferRangeUploadsAndDownloadsAtItsOffset) {
   EXPECT_EQ(range, std::vector<std::byte>(100, std::byte{0x7C}));
 }
 
+TEST_F(VulkanWorkspaceFixture, QueuedBufferDownloadArrivesWithTheNextWait) {
+  VulkanRenderDevice device;
+  auto&              backend  = device.Workspace().Device();
+  auto&              commands = device.CommandContext();
+  auto               buffer   = backend.CreateBuffer(1024);
+  backend.UploadBufferRange(buffer, 0, std::vector<std::byte>(1024, std::byte{0x11}), commands);
+  backend.UploadBufferRange(buffer, 256, std::vector<std::byte>(100, std::byte{0x7C}), commands);
+
+  // The copy is recorded with the uploads: no submission and no wait of its own.
+  const auto submits  = backend.SubmitCount();
+  const auto waits    = backend.WaitCount();
+  auto       storage  = std::make_shared<std::vector<std::byte>>(100, std::byte{0});
+  const auto download = backend.QueueBufferDownload(buffer, 256, *storage, storage, commands);
+  EXPECT_FALSE(download->complete);
+  EXPECT_EQ(backend.SubmitCount(), submits);
+  EXPECT_EQ(backend.WaitCount(), waits);
+  EXPECT_EQ(*storage, std::vector<std::byte>(100, std::byte{0}));
+
+  // The wait of other work completes it.
+  backend.SynchronizeRecordedWork(commands);
+  EXPECT_TRUE(download->complete);
+  EXPECT_EQ(backend.SubmitCount(), submits + 1);
+  EXPECT_EQ(*storage, std::vector<std::byte>(100, std::byte{0x7C}));
+
+  // A download completes the queued downloads of its batch too.
+  auto       second  = std::make_shared<std::vector<std::byte>>(8, std::byte{0});
+  const auto queued  = backend.QueueBufferDownload(buffer, 0, *second, second, commands);
+  std::vector<std::byte> direct(4);
+  backend.DownloadBufferRange(buffer, 300, direct, commands);
+  EXPECT_TRUE(queued->complete);
+  EXPECT_EQ(*second, std::vector<std::byte>(8, std::byte{0x11}));
+  EXPECT_EQ(direct, std::vector<std::byte>(4, std::byte{0x7C}));
+
+  // An empty range is complete at once, and a range outside the buffer records nothing.
+  EXPECT_TRUE(backend.QueueBufferDownload(buffer, 0, {}, nullptr, commands)->complete);
+  EXPECT_THROW((void)backend.QueueBufferDownload(buffer, 1000, *storage, storage, commands),
+               std::runtime_error);
+}
+
 TEST_F(VulkanWorkspaceFixture, BufferFillWritesTheValueOnlyInItsRange) {
   VulkanRenderDevice device;
   auto&              backend  = device.Workspace().Device();

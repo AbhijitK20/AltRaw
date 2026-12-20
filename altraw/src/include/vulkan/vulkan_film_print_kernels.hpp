@@ -62,8 +62,10 @@ struct ExposurePushConstants {
   VkDeviceAddress params = 0;
   uint32_t        width  = 0;
   uint32_t        height = 0;
+  uint32_t        source_acescc = 0;  ///< 1: the source is ACEScc AP1, and the kernel decodes it
+  uint32_t        reserved      = 0;
 };
-static_assert(sizeof(ExposurePushConstants) == 40);
+static_assert(sizeof(ExposurePushConstants) == 48);
 
 struct FirstAmountsPushConstants {
   VkDeviceAddress q              = 0;
@@ -123,7 +125,9 @@ struct StepVerticalPushConstants {
 };
 static_assert(sizeof(StepVerticalPushConstants) == 56);
 
-/// The three blur kernels; `film_print_blur_vertical_to_image` writes the result binding.
+/// The three blur kernels; `film_print_blur_vertical_to_image` writes the result binding. One thread
+/// covers ALCEDO_VK_FP_SLIDE pixels along the line of its pass (vulkan_film_print_layout.h), as one
+/// thread of `film_print_step_vertical` and of `film_print_spread_vertical` does.
 struct BlurPushConstants {
   VkDeviceAddress source      = 0;
   VkDeviceAddress destination = 0;

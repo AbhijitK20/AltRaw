@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -119,7 +120,7 @@ using Lease   = ResourceLease<VulkanBackend>;
   throw std::runtime_error(std::string(kErrorPrefix) + ": " + message);
 }
 
-/// One image between the steps: 3 floats per pixel in the transient arena.
+/// One image between the steps: ALCEDO_VK_FP_TEXEL_BYTES per pixel in the transient arena.
 struct Plane {
   VkDeviceAddress address = 0;
 };
@@ -148,7 +149,7 @@ class PassNames {
 };
 
 auto AllocatePlane(VulkanRenderDevice& device, std::uint32_t width, std::uint32_t height) -> Plane {
-  const auto bytes   = static_cast<std::size_t>(width) * height * 3U * sizeof(float);
+  const auto bytes   = static_cast<std::size_t>(width) * height * ALCEDO_VK_FP_TEXEL_BYTES;
   void*      pointer = device.Workspace().TransientBuffers().Allocate(bytes);
   if (pointer == nullptr) {
     Fail("transient allocation failed");
@@ -171,6 +172,11 @@ void Dispatch(VulkanRenderDevice& device, const vulkan::VulkanKernelDescriptor& 
                        WorkgroupsCovering(width, height, kernels::kGroupSize, kernels::kGroupSize));
 }
 
+/// The threads of a blur pass along a line of @p size pixels: one per ALCEDO_VK_FP_SLIDE pixels.
+constexpr auto SlideThreads(std::uint32_t size) -> std::uint32_t {
+  return (size + ALCEDO_VK_FP_SLIDE - 1U) / ALCEDO_VK_FP_SLIDE;
+}
+
 void BlurHorizontal(const Recording& r, const Plane& src, const Plane& dst, std::uint32_t width,
                     std::uint32_t height, std::size_t blur_member) {
   static const auto          kKernel = kernels::BlurHorizontalDescriptor();
@@ -180,7 +186,7 @@ void BlurHorizontal(const Recording& r, const Plane& src, const Plane& dst, std:
   push.blur        = r.Member(blur_member);
   push.width       = static_cast<std::int32_t>(width);
   push.height      = static_cast<std::int32_t>(height);
-  Dispatch(r.device, kKernel, push, width, height);
+  Dispatch(r.device, kKernel, push, SlideThreads(width), height);
 }
 
 void BlurVertical(const Recording& r, const Plane& src, const Plane& dst, std::uint32_t width,
@@ -194,7 +200,7 @@ void BlurVertical(const Recording& r, const Plane& src, const Plane& dst, std::u
   push.height      = static_cast<std::int32_t>(height);
   push.weight      = weight;
   push.accumulate  = accumulate ? 1 : 0;
-  Dispatch(r.device, kKernel, push, width, height);
+  Dispatch(r.device, kKernel, push, width, SlideThreads(height));
 }
 
 void BlurVerticalToImage(const Recording& r, const Plane& src, const Texture& dst,
@@ -205,7 +211,7 @@ void BlurVerticalToImage(const Recording& r, const Plane& src, const Texture& ds
   push.blur   = r.Member(blur_member);
   push.width  = static_cast<std::int32_t>(width);
   push.height = static_cast<std::int32_t>(height);
-  Dispatch(r.device, kKernel, push, width, height,
+  Dispatch(r.device, kKernel, push, width, SlideThreads(height),
            std::array<VulkanImageBinding, 1>{VulkanImageBinding{kernels::kResultBinding, &dst}});
 }
 
@@ -239,6 +245,35 @@ void BoxReduce(const Recording& r, const vulkan::VulkanKernelDescriptor& kernel,
   push.columns     = static_cast<std::int32_t>(extent.width);
   push.rows        = static_cast<std::int32_t>(extent.height);
   Dispatch(r.device, kernel, push, extent.width, extent.height);
+}
+
+/// A thread of `film_print_canvas_reduce` reads at most this number of canvas texels for each
+/// axis. A larger cell takes a second reduction: a dispatch with few threads and many samples for
+/// each thread is slower than two dispatches (issue 1639).
+constexpr std::uint32_t kCanvasDirectReduceLargestCell = 4;
+
+/// The mean of the render over the cells of a canvas result of @p extent: the canvas, or the
+/// canvas reduced by rule 'large_blur_on_reduced_image'.
+void CanvasReduceTo(const Recording& r, const Plane& src, std::uint32_t width, std::uint32_t height,
+                    const Plane& dst, ImageExtent extent, const FilmPrintImagePlan& image, int mode,
+                    VkDeviceAddress print) {
+  const auto  canvas  = image.canvas_extent;
+  const float scale_x = static_cast<float>(canvas.width) / static_cast<float>(extent.width);
+  const float scale_y = static_cast<float>(canvas.height) / static_cast<float>(extent.height);
+  const auto  cell =
+      static_cast<std::uint32_t>(std::ceil((std::max)(scale_x, scale_y) - 1.0e-4f));
+  if (cell <= kCanvasDirectReduceLargestCell) {
+    // One dispatch reads the render, with the samples of each canvas texel under a cell.
+    CanvasReduce(r, src, width, height, dst, extent,
+                 image.canvas_to_render * Matrix3x3::Scale(scale_x, scale_y),
+                 image.canvas_samples * (std::max)(cell, 1U), mode, print);
+    return;
+  }
+  static const auto kKernel = kernels::BoxReduceDescriptor();
+  const Plane       full    = AllocatePlane(r.device, canvas.width, canvas.height);
+  CanvasReduce(r, src, width, height, full, canvas, image.canvas_to_render, image.canvas_samples,
+               mode, print);
+  BoxReduce(r, kKernel, full, canvas.width, canvas.height, dst, extent);
 }
 
 /**
@@ -333,7 +368,8 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
                            const DrtNodeModel& drt, std::optional<FilmRawWhite> raw_white,
                            const FrameSceneBinding& scene, const FrameSceneBinding& display,
                            std::uint32_t width, std::uint32_t height, float grain_strength,
-                           std::vector<std::string>* pass_names, bool separate_narrow_spread) {
+                           std::vector<std::string>* pass_names, bool separate_narrow_spread,
+                           SceneEncoding scene_encoding) {
   auto& workspace = device.Workspace();
   if (!workspace.IsRendering()) {
     Fail("BeginRender has not been called");
@@ -429,7 +465,7 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
       tables_data->kernel_key, std::as_bytes(std::span(tables_data->kernel_values)), context);
   // BeginRender waited for the earlier render, so an idle slab has no queued work.
   workspace.TransientBuffers().ReleaseIdleSlabsWhenNoneHolds(static_cast<std::size_t>(width) *
-                                                             height * 3U * sizeof(float));
+                                                             height * ALCEDO_VK_FP_TEXEL_BYTES);
   // An export gives the planes back at their last use (#1615): a full-size plane of a 61 megapixel
   // photo is 0.7 GB. A preview keeps them: its arena is packed and the next frame takes them.
   auto&      arena        = workspace.TransientBuffers();
@@ -456,6 +492,7 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
     static const auto              kKernel = kernels::ExposureDescriptor();
     kernels::ExposurePushConstants push;
     push.source = scene_view.buffer;
+    push.source_acescc = scene_encoding == SceneEncoding::AcesccAp1 ? 1U : 0U;
     push.q      = q.address;
     push.values = values;
     push.params = params_address;
@@ -489,7 +526,7 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
       push.height        = h;
       push.wide_weight   = image.spread_weight[1];
       push.narrow_weight = image.spread_weight[0];
-      Dispatch(device, kKernel, push, width, height);
+      Dispatch(device, kKernel, push, width, SlideThreads(height));
       names.Mark("FP2 vertical, with the narrow Gaussian");
     } else {
       for (std::uint32_t pass = 0; pass < image.spread_passes; ++pass) {
@@ -520,16 +557,17 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
   std::optional<Lease> temporary_halation;
   const Texture*       halation = &unused_image;
   if (image.halation_active) {
-    halation = ReadOrBuildCanvasResult(
-        device, plan, FilmHalationResultId(plan.drt.node_id), canvas, long_edge, temporary_halation,
+    const auto extent = image.halation_extent;
+    halation          = ReadOrBuildCanvasResult(
+        device, plan, FilmHalationResultId(plan.drt.node_id), extent, long_edge, temporary_halation,
         [&](const Texture& target) {
-          const Plane reduced = AllocatePlane(device, canvas.width, canvas.height);
-          const Plane middle  = AllocatePlane(device, canvas.width, canvas.height);
-          CanvasReduce(recording, q, width, height, reduced, canvas, image.canvas_to_render,
-                       image.canvas_samples, ALCEDO_VK_FP_CANVAS_VALUE, print_rgba);
-          BlurHorizontal(recording, reduced, middle, canvas.width, canvas.height,
+          const Plane reduced = AllocatePlane(device, extent.width, extent.height);
+          const Plane middle  = AllocatePlane(device, extent.width, extent.height);
+          CanvasReduceTo(recording, q, width, height, reduced, extent, image,
+                         ALCEDO_VK_FP_CANVAS_VALUE, print_rgba);
+          BlurHorizontal(recording, reduced, middle, extent.width, extent.height,
                          offsetof(FilmPrintDeviceData, halation_x));
-          BlurVerticalToImage(recording, middle, target, canvas.width, canvas.height,
+          BlurVerticalToImage(recording, middle, target, extent.width, extent.height,
                               offsetof(FilmPrintDeviceData, halation_y));
         });
     names.Mark("FP3 canvas");
@@ -539,12 +577,12 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
   const auto fill_halation = [&](kernels::HalationPushConstants& push) {
     push.values = values;
     push.params = params_address;
-    CopyAffine(push.render_to_canvas, image.render_to_canvas);
+    CopyAffine(push.render_to_canvas, image.render_to_halation);
     for (std::size_t k = 0; k < 3; ++k) {
       push.strength[k] = image.halation_strength[k];
     }
-    push.canvas_width  = static_cast<std::int32_t>(canvas.width);
-    push.canvas_height = static_cast<std::int32_t>(canvas.height);
+    push.canvas_width  = static_cast<std::int32_t>(image.halation_extent.width);
+    push.canvas_height = static_cast<std::int32_t>(image.halation_extent.height);
     push.width         = w;
     push.height        = h;
   };
@@ -653,7 +691,7 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
         push.params  = params_address;
         push.width   = w;
         push.height  = h;
-        Dispatch(device, kKernel, push, width, height);
+        Dispatch(device, kKernel, push, width, SlideThreads(height));
         names.Mark("FP4 vertical and FP5 inhibited step");
       }
     }
@@ -690,21 +728,13 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
                                     : FilmFlareResultId(plan.drt.node_id);
     flare             = ReadOrBuildCanvasResult(
         device, plan, id, extent, long_edge, temporary_flare, [&](const Texture& target) {
-          const Plane reduced = AllocatePlane(device, canvas.width, canvas.height);
-          CanvasReduce(
-              recording, a, width, height, reduced, canvas, image.canvas_to_render,
-              image.canvas_samples,
+          const Plane reduced = AllocatePlane(device, extent.width, extent.height);
+          const Plane middle  = AllocatePlane(device, extent.width, extent.height);
+          CanvasReduceTo(
+              recording, a, width, height, reduced, extent, image,
               light_table ? ALCEDO_VK_FP_CANVAS_DISPLAY_LIGHT : ALCEDO_VK_FP_CANVAS_TRANSMITTANCE,
               print_rgba);
-          const Plane middle = AllocatePlane(device, extent.width, extent.height);
-          // A canvas with a small flare sigma has no second reduction.
-          Plane       source = reduced;
-          if (extent.width != canvas.width || extent.height != canvas.height) {
-            static const auto kKernel = kernels::BoxReduceDescriptor();
-            source                    = AllocatePlane(device, extent.width, extent.height);
-            BoxReduce(recording, kKernel, reduced, canvas.width, canvas.height, source, extent);
-          }
-          BlurHorizontal(recording, source, middle, extent.width, extent.height,
+          BlurHorizontal(recording, reduced, middle, extent.width, extent.height,
                                      offsetof(FilmPrintDeviceData, flare_x));
           BlurVerticalToImage(recording, middle, target, extent.width, extent.height,
                                           offsetof(FilmPrintDeviceData, flare_y));

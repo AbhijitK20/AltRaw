@@ -169,9 +169,12 @@ auto Render(VulkanRenderDevice& device, const ExecutionPlan& plan, const Prepare
     ExecuteVulkanCameraColor(device, plan, document);
     const auto scene  = ExecuteVulkanPrimaryGrade(device, plan, input, document).output_binding;
     const auto before = vulkan::ReadVulkanApiCounters();
-    const auto linear = PassEncoder<VulkanBackend, GpuPassKind::DiffusionFilter>::Encode(
+    // The scene of the DRT pass: linear AP1 of the DiffusionFilter pass, or the ACEScc scene of
+    // the Color Grades when that pass has strength 0.
+    const auto drt_scene = PassEncoder<VulkanBackend, GpuPassKind::DiffusionFilter>::Encode(
         device, plan, input, document, scene);
-    render.result    = ExecuteVulkanDrt(device, plan, document, linear);
+    render.result =
+        ExecuteVulkanDrt(device, plan, document, drt_scene, VulkanDrtSceneEncoding(document));
     render.drt_delta = vulkan::VulkanApiCounterDelta(before, vulkan::ReadVulkanApiCounters());
     device.EndRender();
     device.WaitIdle();
@@ -221,8 +224,7 @@ auto RenderDrtOnly(VulkanRenderDevice& device, const ExecutionPlan& plan,
         linear_id, {extent.width, extent.height, TextureFormat::Rgba32f});
     workspace.Device().UploadTexture2D(lease.Texture(), std::as_bytes(std::span(linear)),
                                        device.CommandContext());
-    PassEncoder<VulkanBackend, GpuPassKind::Drt>::Encode(device, plan, input, document,
-                                                         FrameSceneBinding::CachedImage(linear_id));
+    (void)ExecuteVulkanDrt(device, plan, document, FrameSceneBinding::CachedImage(linear_id));
     device.EndRender();
     device.WaitIdle();
   } catch (...) {
@@ -708,6 +710,47 @@ TEST_F(VulkanDrtTest, StableRenderPacksOnceAndCreatesNothing) {
   const auto plain = Render(device, plan, input, document);
   EXPECT_GE(plain.drt_delta.upload_bytes, sizeof(VulkanDrtParamBlock));
   EXPECT_EQ(plain.display, first.display);
+}
+
+TEST_F(VulkanDrtTest, DrtDecodesAnAcesccSceneAsTheDiffusionFilterPass) {
+  // With strength 0 the pass encoders give the ACEScc scene to the DRT pass (one dispatch less).
+  // The display equals the display of the decode pass and the DRT pass on its linear AP1.
+  const auto input = MakeDisplayInput();
+  for (const auto method : {DrtMethod::Aldrt, DrtMethod::Aces20}) {
+    auto document = MakeDocument();
+    SetEncoding(document, {method, DrtColorSpace::Rec709, DrtEotf::Gamma22});
+    ASSERT_EQ(VulkanDrtSceneEncoding(document), SceneEncoding::AcesccAp1);
+    const auto         plan = Compile(document, input);
+    VulkanRenderDevice device;
+    const auto         fused = Render(device, plan, input, document);
+    EXPECT_EQ(fused.drt_delta.dispatches, 1U);
+
+    VulkanRenderDevice separate_device;
+    separate_device.BeginRender();
+    ExecuteVulkanDevelop(separate_device, plan, input, document);
+    ExecuteVulkanGeometryResample(separate_device, plan);
+    ExecuteVulkanCameraColor(separate_device, plan, document);
+    const auto scene =
+        ExecuteVulkanPrimaryGrade(separate_device, plan, input, document).output_binding;
+    const auto linear = ExecuteVulkanDiffusionFilter(separate_device, plan, document, scene);
+    const auto result = ExecuteVulkanDrt(separate_device, plan, document, linear);
+    separate_device.EndRender();
+    separate_device.WaitIdle();
+    const auto separate = DownloadImage(separate_device, result.output);
+    separate_device.PublishResults();
+
+    ASSERT_EQ(fused.display.size(), separate.size());
+    double largest = 0.0;
+    for (std::size_t i = 0; i < separate.size(); ++i) {
+      largest = std::max(largest, std::abs(static_cast<double>(fused.display[i]) - separate[i]));
+    }
+    EXPECT_LE(largest, 1.0e-6) << "method " << static_cast<int>(method);
+  }
+
+  // A strength above 0 keeps the DiffusionFilter pass and its linear AP1.
+  auto diffused = MakeDocument();
+  SetEncoding(diffused, {DrtMethod::Aldrt, DrtColorSpace::Rec709, DrtEotf::Gamma22, 100.0F, 0.5F});
+  EXPECT_EQ(VulkanDrtSceneEncoding(diffused), SceneEncoding::LinearAp1);
 }
 
 TEST_F(VulkanDrtTest, DrtRecordsIntoTheOpenRecordingWithoutASubmission) {

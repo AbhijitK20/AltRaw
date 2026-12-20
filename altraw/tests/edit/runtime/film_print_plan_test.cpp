@@ -74,19 +74,22 @@ TEST(FilmPrintImagePlan, A24MegapixelFrameHasTheSizesOfTheLab) {
   EXPECT_EQ(plan.inhibitor_extent.height, 2000U);
   EXPECT_EQ(plan.inhibitor_x.radius, 11U);
 
-  // Halation: sigma 20 pixels of the frame, on the canvas sqrt((20 * 2048 / 6000)^2 - 1/4) = 6.81.
+  // Halation: sigma 20 pixels of the frame, 6.83 texels of the canvas, so a factor of 2 gives
+  // sqrt((20 * 1024 / 6000)^2 - 1/4) = 3.38 texels on the small image.
   EXPECT_EQ(plan.canvas_extent.width, static_cast<std::uint32_t>(kDiffusionCanvasMaxLongEdge));
   EXPECT_TRUE(plan.halation_active);
-  EXPECT_EQ(plan.halation_x.radius, 27U);
+  EXPECT_EQ(plan.halation_extent.width, 1024U);
+  EXPECT_EQ(plan.halation_extent.height, 683U);
+  EXPECT_EQ(plan.halation_x.radius, 14U);
   EXPECT_FLOAT_EQ(plan.halation_strength[0], 0.03f);
   EXPECT_FLOAT_EQ(plan.halation_strength[2], 0.0f);
 
-  // Flare: sigma 204.8 canvas texels, so a factor of 34 gives about 6 texels on the small image.
+  // Flare: sigma 204.8 canvas texels, so a factor of 68 gives about 3 texels on the small image.
   EXPECT_TRUE(plan.flare_active);
   EXPECT_FLOAT_EQ(plan.flare, 0.01f);
-  EXPECT_EQ(plan.flare_extent.width, 60U);
-  EXPECT_EQ(plan.flare_extent.height, 40U);
-  EXPECT_EQ(plan.flare_x.radius, 24U);
+  EXPECT_EQ(plan.flare_extent.width, 30U);
+  EXPECT_EQ(plan.flare_extent.height, 20U);
+  EXPECT_EQ(plan.flare_x.radius, 12U);
 }
 
 TEST(FilmPrintImagePlan, TheNarrowSpreadFusesOnlyWhileItsRadiusFitsOneDispatch) {
@@ -161,14 +164,16 @@ TEST(FilmPrintImagePlan, ASmallFrameHasNoImagePlane) {
                   .image_plane);
 }
 
-TEST(FilmPrintImagePlan, SmallCanvasKeepsTheFlareOnTheCanvas) {
-  const auto plan = MakeFilmPrintImagePlan(FullFrame(100, 80), Constants(), kLayerSpreadUm, true,
+TEST(FilmPrintImagePlan, SmallCanvasKeepsTheFlareAndTheHalationOnTheCanvas) {
+  const auto plan = MakeFilmPrintImagePlan(FullFrame(50, 40), Constants(), kLayerSpreadUm, true,
                                            FilmPrintParams{}, k35mm);
-  EXPECT_EQ(plan.canvas_extent.width, 100U);
-  EXPECT_EQ(plan.flare_extent.width, 100U);
-  EXPECT_EQ(plan.flare_extent.height, 80U);
-  // Sigma 10 texels, radius int(40.5), with no reduction to take out.
-  EXPECT_EQ(plan.flare_x.radius, 40U);
+  EXPECT_EQ(plan.canvas_extent.width, 50U);
+  EXPECT_EQ(plan.flare_extent.width, 50U);
+  EXPECT_EQ(plan.flare_extent.height, 40U);
+  // Sigma 5 texels, radius int(20.5), with no reduction to take out.
+  EXPECT_EQ(plan.flare_x.radius, 20U);
+  EXPECT_EQ(plan.halation_extent.width, 50U);
+  EXPECT_EQ(plan.halation_extent.height, 40U);
 }
 
 TEST(FilmPrintImagePlan, SlidersAtZeroTurnOffTheirSteps) {
@@ -261,7 +266,7 @@ auto InhibitorFrameSigma(const FilmPrintImagePlan& plan) -> double {
 auto HalationFrameSigma(const FilmPrintImagePlan& plan, std::uint32_t long_edge) -> double {
   const double sigma = KernelSigma(plan.halation_x, 0);
   return std::sqrt(sigma * sigma + 0.25) * static_cast<double>(long_edge) /
-         static_cast<double>(plan.canvas_extent.width);
+         static_cast<double>(plan.halation_extent.width);
 }
 
 TEST(FilmPrintImagePlan, TheFormatScalesEachLengthOnTheFilmBy36OverItsFrame) {
@@ -302,13 +307,13 @@ TEST(FilmPrintImagePlan, TheFormatScalesEachLengthOnTheFilmBy36OverItsFrame) {
     EXPECT_EQ(plan.flare_x.weights[0][1], base.flare_x.weights[0][1]);
     EXPECT_EQ(plan.halation_strength, base.halation_strength);
   }
-  // 16mm at 6000 pixels: the inhibitor stays on the half-size image; 70mm takes it to the size of
-  // the render (sigma 35 / 11.67 = 3.0 pixels, below 4).
+  // 16mm at 6000 pixels: the inhibitor stays on the half-size image; 70mm at 3000 pixels takes it
+  // to the size of the render (sigma 35 / 23.33 = 1.5 pixels, below 1.9).
   EXPECT_TRUE(MakeFilmPrintImagePlan(frame, Constants(), kLayerSpreadUm, true, FilmPrintParams{},
                                      FilmFormat::Film16mm)
                   .inhibitor_half_size);
-  EXPECT_FALSE(MakeFilmPrintImagePlan(frame, Constants(), kLayerSpreadUm, true, FilmPrintParams{},
-                                      FilmFormat::Film70mm)
+  EXPECT_FALSE(MakeFilmPrintImagePlan(FullFrame(3000, 2000), Constants(), kLayerSpreadUm, true,
+                                      FilmPrintParams{}, FilmFormat::Film70mm)
                    .inhibitor_half_size);
 }
 

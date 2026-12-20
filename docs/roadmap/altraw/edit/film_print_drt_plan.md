@@ -1324,6 +1324,95 @@ Request: [#718](https://github.com/zidage/AlcedoStudio/issues/718). An agent sel
 - **Reference.** `generate_cli_reference.py` wrote `commands.json`, `editor_catalog.json`, and the generated blocks of the alcedo-skills checkout. The committed reference was also behind earlier work (`search.prewarm`, `skipped_ai_masks` of `adjustments.copy`, `color_wheel`), so the regeneration includes it, and `search.md` has a section for `search.prewarm`.
 - **Verified** (Windows, Debug build, CUDA editor backend, 2026-11-06): `EditorParameterCatalogTest` 43 of 43, `AdjustmentTransferCatalogTest` 12 of 12, `AutomationEditorCommandsTest` 8 of 8 (the balance light case with `ALCEDO_FILM_PRINT_RESOURCE_DIR`), `AutomationEditorE2ETest` 16 of 16 (12 existing and 4 `AutomationFilmPrintE2ETest`), `EditorDisplayTransformSnapshotQmlTest` 38 of 38 with no QML error or `QTRY` message in the log, `AutomationReferenceDocsTest` 2 of 2, and `generate_cli_reference.py --check`. **Not verified:** the Release build, macOS, the running application (the panel through a real click), and the full test suite.
 
+### Issue #1639: blur passes of the Vulkan film print with 8 outputs for each thread
+
+Report: [#1639](https://github.com/zidage/AltRaw/issues/1639) (user, 2026-12-20). On macOS the editor had a low frame rate with method Film Print. The film print pass alone took 39 ms for a preview frame (long edge 2048) of a 6000 x 4000 photo on the Apple M4.
+
+- **Cause.** The blur kernels of `film_print.slang` had the form of the OpenCL kernels: one output for each thread, so a pass read each texel once for each tap. The Apple M4 and the Intel Iris Xe are limited by the bytes that a pass moves. The Halation canvas (2048 x 1366 for this photo, blur radius 27) took 19 ms at each render size, and the four passes of the inhibitor took 12 ms at 2048 and 86 ms at 4096.
+- **Change.** A thread of `film_print_blur_horizontal`, `film_print_blur_vertical`, `film_print_blur_vertical_to_image`, `film_print_step_vertical`, and `film_print_spread_vertical` computes `ALCEDO_VK_FP_SLIDE` (8) outputs along the line of its pass from one window of 8 texels that moves one texel for each tap (`FilmBlurSlide`), the form of `FilmBlurSlide` of the Metal pass of F7. A thread reads each texel of its reach once. A block of 8 outputs that the reach of the blur keeps inside the line reads without rule 'reflect'. The host dispatches one thread for each 8 pixels of the direction of the pass (`SlideThreads`). The weights, the planes, the push constants, and the kernel names do not change.
+- **Arithmetic.** A pass now adds the taps from one end of the kernel to the other, where it added the centre and then each pair of taps. The largest difference of a print is the rounding of that order.
+- **Measured and rejected** (Apple M4, 2048 and 4096; each gave the same times as the change above within 0.2 ms, so the simple form stays):
+  - The weights of the three layers of one tap in adjacent words.
+  - A window with constant places and taps in chunks of 8, which moves no value.
+  - The `log` of GLSL.std.450 in place of `AlcedoLog` in the Gaussian of the grain: 2.5 ms less of the 10 ms that the grain of the negative adds at 2048, with a result that depends on the driver. Not kept at that time; the second change below uses it.
+- **Cost that stays.** With the change, the passes of a 2048 frame move about 1.1 GB in 17 ms, so the frame is at the memory speed of the M4 for this chain, and the form of the blur arithmetic no longer changes the time. The grain of the negative adds 10 ms at 2048 and is limited by arithmetic, not by memory.
+- **Planes of 8 bytes for each texel** (user, 2026-12-20: an effect of a look can have less precision when the quality stays stable). A plane texel had three floats (12 bytes). It now has three values of 21 bits each in two words: sign, 5 bits of exponent, 15 bits of mantissa (`FilmLoad` and `FilmStore` of `film_print.slangh`, `ALCEDO_VK_FP_TEXEL_BYTES`). A value keeps 16 significant bits between 2^-16 and 2^16; a smaller magnitude reads as 0, and a larger one as the largest value. The kernels use integer operations and `OpBitcast` only, so they need no more SPIR-V capability. A plane of a 61 megapixel export goes from 0.73 GB to 0.49 GB.
+  - Measured difference: two forms of the same print (fused spread against separate passes, 2048 x 1024) differ by at most 7.8e-5 (0.02 of an 8-bit code), rms 2.6e-6.
+  - Rejected: three half floats for each texel (`UnpackHalf2x16`). It is faster (Apple M4: 14.0 ms at 2048, 50.0 ms at 4096), but the same comparison differs by 2.5e-3 (0.64 of an 8-bit code), which can show as bands in a smooth gradient on a 10-bit display. The functions `f16tof32` and `f32tof16` of Slang are also not usable: they declare the capabilities `Float16` and `Int16`, which the device does not enable.
+
+**Times of `ExecuteVulkanDrt` alone** (`VulkanFilmPrintTest.DISABLED_CostRecordOfTheEditorFrames`: a 6000 x 4000 frame, the scene on the device before the clock starts, each frame builds its canvases; Debug host build, validation layer off, best frame). The three values of a cell are `main` at c12393a5b, the blur passes with 8 outputs, and the blur passes with the planes of 8 bytes:
+
+| Device | Case | 2048 x 1365 | 4096 x 2730 |
+| --- | --- | --- | --- |
+| Apple M4 (MoltenVK) | Kodak 5207 on 2383 | 39.1, 17.0, 14.9 ms | 144.9, 57.5, 55.1 ms |
+| Apple M4 | Kodak 5207 on 2383, grain 1 | 48.9, 26.8, 24.8 ms | 160.9, 73.9, 71.6 ms |
+| Apple M4 | Portra 400 on 2383 | 39.0, 17.0, 14.8 ms | 144.8, 57.4, 55.4 ms |
+| Apple M4 | Gold 200 on 2383 (no spread, no inhibitor) | 25.9, 11.2, 10.5 ms | 44.1, 29.1, 27.0 ms |
+| Apple M4 | negative grade on cine_look | 37.1, 18.0, 17.1 ms | 113.6, 58.0, 55.2 ms |
+| Apple M4 | Velvia 50 on the light table | 38.4, 16.3, 14.5 ms | 143.6, 56.1, 54.2 ms |
+| Apple M4 | Kodak 5207, Negative Scan | 42.4, 21.1, 18.7 ms | 160.7, 73.0, 71.2 ms |
+| Intel Iris Xe | Kodak 5207 on 2383 | 84.9, 58.8, 48.5 ms | 317.3, 215.1, 190.1 ms |
+| NVIDIA RTX 3080 Laptop GPU | Kodak 5207 on 2383 | 9.3, 9.7, 9.6 ms | 29.8, 28.7, 26.5 ms |
+
+The RTX 3080 values are the smallest of three runs and are equal within the spread of the runs. At 4096 the planes of 8 bytes give the Apple M4 less than at 2048: the blur passes of radius 16 then spend their time on the arithmetic of the texel values.
+
+- **Tests.** `VulkanFilmPrintTest.SceneTurnedByAHalfTurnGivesThePrintTurnedByAHalfTurn` is new: each blur kernel is symmetric and the boundary rule is a reflection, so a scene turned by a half turn gives the turned print. A 317 x 203 render gives each pass a last thread with fewer than 8 outputs. The largest difference is 5.0e-5 (limit 1e-4; about 1e-6 with planes of floats); with a window that reads one texel off, the test fails with 0.72. `DISABLED_CostRecordOfTheEditorFrames` is the cost record above.
+- **Verified** (2026-12-20, Debug builds). Apple M4 with the validation layer on: `VulkanFilmPrintTest` 18 of 18, `VulkanFilmGrainTest` 21 of 21 with 1 skipped (no lab grain values), `VulkanComputePipelineCacheTest` 15 of 15 (each catalog kernel has a pipeline, so each kernel compiles as MSL), no validation message. RTX 3080 Laptop GPU: the same three executables pass through `ctest`. Intel Iris Xe (`ALCEDO_VULKAN_DEVICE=Iris`): `VulkanFilmPrintTest` 18 of 18, `VulkanFilmGrainTest` 21 of 21 with 1 skipped. `VulkanExportTest` passes on the RTX 3080. The kernel build ran `spirv-val` and the vendor rules V1 to V4 of `spirv_vendor_lint.py` on each kernel. Each of the 112 kernels of the catalog compiles on the AMD null devices of the 11 extracted driver folders (Adrenalin 26.6.2 to 26.12.1, with the legacy and the Polaris and Vega packages) through `amd_vulkan_check.py`. **Not verified:** a Release build, the running application on macOS, a real AMD GPU, Linux, and the full test suite.
+
+**Second change: size rules and the functions of the driver** (user, 2026-12-20: the frame of the editor still takes more than 16.7 ms, and the goal is 60 frames in a second). One Interactive cycle of the editor is the grade passes, the diffusion filter, the DRT, the display copy, and the wait for the device (`EditorInteractivePacing`: the next cycle starts at the completion of this one, and not before 16 ms after its start). So the film print must leave time for the other passes.
+
+- **Halation on a reduced canvas.** Rule 'large_blur_on_reduced_image' now also applies to Halation (`halation_extent`, `render_to_halation`), and its values are a sigma of 6 texels (was 12) for the reduction and about 3 texels (was 6) on the reduced image. The Halation of a `35mm` frame has a sigma of 6.8 texels on the canvas of 2048, so it runs on 1024 x 683 with a radius of 14 (was 2048 x 1366 with a radius of 27). The flare image of a default print is 30 x 20 texels (was 60 x 40).
+- **Inhibitor on the half-size image from a sigma of 1.9 pixels** (was 4). A preview of 2048 pixels of a whole `35mm` frame has a sigma of 1.99, and a frame of 4096 has 3.98, so each of them now has the half-size blur. The values of the two rules now differ from the values of the lab (4, and 12 with 6), which phase F5 kept.
+- **One reduction for a small cell.** `CanvasReduceTo` reads the render directly into the reduced image when a cell has at most 4 canvas texels for each axis. A larger cell keeps the two reductions: one dispatch with few threads and many samples for each thread is slower (flare canvas 2.5 ms against 4.0 ms on the Apple M4).
+- **Functions of the driver.** The film print kernels use `exp`, `log10`, and `pow` of GLSL.std.450 (`FilmExp`, `FilmLog10`, `FilmPow`), and the grain kernels use `log` and `exp`. The functions of `math.slangh` stay for the other kernel groups. The tests against the host forms pass with no change of a tolerance on the three devices.
+- **Measured difference of the size rules** (a 2048 x 1365 render of a 6000 x 4000 frame with a bright patch with hard edges and a checker of 2 pixels, against the same render with the old values): half-size inhibitor: largest 0.0021 (Kodak 5207) and 0.0052 (Portra 400), rms 3e-5 and 8e-5; reduced Halation and flare: largest 0.0050 and 0.0061, rms 3e-5 and 4e-5. The largest values are at the hard edges. Rejected: a reduced sigma of 2 texels (largest 0.015 to 0.018), and a half-size inhibitor from a sigma of 1.5 (at a sigma of 1.56: largest 0.010, rms 3e-4).
+
+Times of `ExecuteVulkanDrt` alone as in the table above, the planes of 8 bytes against the second change:
+
+| Device | Case | 2048 x 1365 | 4096 x 2730 |
+| --- | --- | --- | --- |
+| Apple M4 | Kodak 5207 on 2383 | 14.9 to 10.3 ms | 55.1 to 41.0 ms |
+| Apple M4 | Kodak 5207 on 2383, grain 1 | 24.8 to 17.6 ms | 71.6 to 56.0 ms |
+| Apple M4 | Portra 400 on 2383 | 14.8 to 10.7 ms | 55.4 to 41.4 ms |
+| Apple M4 | Gold 200 on 2383 | 10.5 to 7.8 ms | 27.0 to 22.5 ms |
+| Apple M4 | negative grade on cine_look | 17.1 to 13.3 ms | 55.2 to 46.1 ms |
+| Apple M4 | Velvia 50 on the light table | 14.5 to 11.0 ms | 54.2 to 43.0 ms |
+| Apple M4 | Kodak 5207, Negative Scan | 18.7 to 15.0 ms | 71.2 to 57.9 ms |
+| Intel Iris Xe | Kodak 5207 on 2383 | 48.5 to 40.0 ms | 190.1 to 163.3 ms |
+
+The first case of a run on the Apple M4 is sometimes 2 ms to 4 ms slower than a later run of the same case (10.3 ms, 12.6 ms, and 14.2 ms in three runs), so the device speed depends on the load before the frame. The RTX 3080 Laptop GPU stays in the spread of its runs (6.4 ms to 10.1 ms at 2048, 28.6 ms to 30.3 ms at 4096).
+
+- **Verified** (2026-12-20, Debug builds). Apple M4 with the validation layer on: `VulkanFilmPrintTest` 18 of 18, `VulkanFilmGrainTest` 21 of 21 with 1 skipped, `VulkanComputePipelineCacheTest` 15 of 15, no validation message. RTX 3080 Laptop GPU: `FilmPrintImagePlan`, `VulkanFilmPrintTest`, `VulkanFilmGrainTest`, and `VulkanComputePipelineCacheTest` pass through `ctest`. Intel Iris Xe: `VulkanFilmPrintTest` and `VulkanFilmGrainTest` pass. The kernel build ran `spirv-val` and the vendor rules V1 to V4. Each kernel of the catalog compiles on the AMD null devices of the 11 extracted driver folders. **Not verified:** the time of a complete Interactive cycle on macOS (it needs the running application with `ALCEDO_PREVIEW_PERF_LOG`), a Release build, a real AMD GPU, Linux, and the full test suite.
+- **Not changed, for a later step.** The grade passes run again for each frame, also when only a film print value changes (`plan_executor.hpp` has no result check for `PrimaryColorGrade`). FP6 display is the largest stage that stays (about a quarter of the pass).
+
+**Third change: the other passes of the frame** (2026-12-20). The user dragged sliders in the application of build 3020 (before this branch) on the Apple M4 with `ALCEDO_PREVIEW_PERF_LOG`, at a render of 2048 x 1364:
+
+| Display transform | Frames in a second | `e2e_ms` p50 | `pipeline_gpu_ms` | `copy_gpu_ms` |
+| --- | --- | --- | --- | --- |
+| ALDRT | about 50 | 25 | 13.3 to 13.9 | 0.8 |
+| Film print (Kodak 5207 on 2383) | 15 to 18 | 67 | 56.5 to 57 | 0.8 |
+
+So a frame without the film print already takes 13.5 ms of the device. Each frame also had 4 submissions, 3 waits, and a read of 5459 KiB (`api_submits`, `api_waits`, `api_download_kb`): the counts and the curve input map of the Tone Curve histogram. The times of the passes of a default document on the Apple M4 (a temporary cost record, best of 9 frames, a wait after each pass): CameraToAp1 1.4 ms (one matrix for each pixel, so about the time of one pass over an RGBA32F image of this size), Color Grade 4.6 ms, DiffusionFilter 1.2 ms, ALDRT 4.8 ms.
+
+- **A point adjustment without an effect has no command.** The point kernel read the records of each adjustment for each pixel: a neutral HLS computed its 8 band weights, and a neutral RGB curve evaluated its spline. `GradePointRecordsHaveNoEffect` has the rules of `ApplyAdjustment` of the kernel, `BindAndScheduleGrade` sets `GradeScheduleInput::no_effect`, and `MakeGradeSchedule` gives such an adjustment no command. A Grade whose adjustments all have no effect gives its input (`alias_to_input`). The Local Laplacian stage adjusts the scene work image in place, so the point group before it keeps one command when no earlier op writes. A neutral HLS and a neutral RGB curve pack a count of 0.
+- **The histogram read is in the wait of the frame.** `VulkanBackend::QueueBufferDownload` records the copy for the host in the open recording, and the bytes arrive when the host has waited for that batch (`VulkanCommandContext::RecycleStaging`). The renderer queues the counts and the map before the presentation (`QueueCurveInputHistogramRead`), so the read has no submission and no wait of its own.
+- **The first kernel of the DRT pass decodes ACEScc.** The DiffusionFilter pass with strength 0 was one pass over the whole image that only decoded. Its pass encoder now gives the scene of the Color Grades to the DRT pass (`VulkanDrtSceneEncoding`, `SceneEncoding::AcesccAp1`), and `drt_display_scene_rgba32f` and `film_print_exposure` decode each pixel as they read it. `ExecuteVulkanDiffusionFilter` and `ExecuteVulkanDrt` keep their forms for a caller of its own (linear AP1 by default).
+
+Times on the Apple M4 (Debug, validation layer off, default document, CameraToAp1 + Color Grade + DiffusionFilter + ALDRT with one wait, best of 9 frames):
+
+| State | 2048 x 1365 | 4096 x 2730 |
+| --- | --- | --- |
+| Before | 10.7 ms | 40.8 ms |
+| Adjustments without an effect have no command | 7.9 ms | 30.0 ms |
+| And the decode in the DRT kernel | 7.4 ms | 27.8 ms |
+
+The frame with the histogram read at 2048 x 1365 (median): 10.4 ms with the two downloads, 9.2 ms with the queued read, 8.8 ms with no read. The histogram kernel itself takes 0.6 ms to 0.8 ms.
+
+- **Expected frame with the film print.** With these values a frame of 2048 pixels with Kodak 5207 on 2383 is about 1.7 ms (Color Grade with one command) + 10.4 ms (film print) + 0.8 ms (display copy) + 0.8 ms (histogram) = 13.7 ms of the device, against 57 ms in the log above. This is a sum of separate measurements. **Not verified:** the frame rate of the running application with this branch.
+- **Verified** (2026-12-20, Debug builds). RTX 3080 Laptop GPU through `ctest`: `VulkanPrimaryGradeTest`, `VulkanPipelinePointSampleTest`, `VulkanGradeDetailTest`, `VulkanLocalToneTest`, `VulkanMaskTest`, `VulkanDrtTest`, `VulkanFilmPrintTest`, `VulkanFilmGrainTest`, `VulkanComputePipelineCacheTest`, `VulkanWorkspaceFixture`, `PipelineFrameSink`, `ExecutorSnapshotRender`, and the `GradeSchedule` and `GpuDagAdjustmentRuntime` cases pass. Apple M4 with the validation layer on: `VulkanFilmPrintTest` 19 of 19, `VulkanFilmGrainTest` 21 with 1 skipped, `VulkanComputePipelineCacheTest` 15, `VulkanPrimaryGradeTest` 12, `VulkanLocalToneTest` 8, `VulkanGradeDetailTest` 9, `VulkanPipelinePointSampleTest` 11, `VulkanMaskTest` 30, `VulkanDrtTest` 27, `GpuDagVulkanWorkspaceTest` 37, `PipelineFrameSinkTest` 25, no validation message. Intel Iris Xe (`ALCEDO_VULKAN_DEVICE=Iris`): `VulkanDrtTest`, `VulkanFilmPrintTest`, `VulkanPrimaryGradeTest`, `VulkanLocalToneTest`, and `VulkanWorkspaceFixture` pass (103 cases). The kernel build ran `spirv-val` and the vendor rules V1 to V4. Each kernel of the catalog compiles on the AMD null devices of the 11 extracted driver folders. The application of this branch builds in the Release tree of the Mac. **Not verified:** a real AMD GPU, Linux, and the full test suite.
+- **A test that fails on the development PC.** `VulkanExportTest.FullResolutionExportStaysInTheSubmissionBudget` has one submission of 9.4 ms in the first export (limit 8 ms) on the RTX 3080 Laptop GPU, with the same value before and after the third change, and it passed earlier on the same day. The export of the test has no film print. Other programs used 16 % to 26 % of the device during the runs. The cause is not found.
+- **Not changed, for a later step.** The Color Grade and the display transform still run for each frame of a drag. One pass over an RGBA32F image of 2048 x 1365 takes about 1.3 ms on the Apple M4 with no arithmetic, so the count of the passes over the whole image is the limit of a frame.
+
 ---
 
 ## 7. Risks

@@ -8,7 +8,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
+#include <vector>
 #include <stdexcept>
 #include <utility>
 
@@ -322,6 +324,11 @@ auto VulkanCommandContext::SubmitRecording(std::uint64_t serial) -> std::vector<
   }
   upload_staging_.CloseRecording(serial);
   download_staging_.CloseRecording(serial);
+  for (auto& pending : queued_downloads_) {
+    if (pending.serial == 0) {
+      pending.serial = serial;
+    }
+  }
   recorded_layouts_.clear();
   recording_backend_->NoteRecordingClosed(*this);
   recording_            = VK_NULL_HANDLE;
@@ -344,6 +351,9 @@ void VulkanCommandContext::DropRecording() noexcept {
   }
   upload_staging_.DiscardRecording();
   download_staging_.DiscardRecording();
+  // The copies of the dropped recording do not run: their downloads stay incomplete.
+  std::erase_if(queued_downloads_,
+                [](const PendingDownload& pending) { return pending.serial == 0; });
   if (split_) {
     split_->DiscardRecording();
   }
@@ -476,7 +486,25 @@ void VulkanCommandContext::EndBand(VulkanBackend& backend, VkCommandBuffer comma
   }
 }
 
+void VulkanCommandContext::QueueDownload(const VulkanStagingRange&             range,
+                                         std::shared_ptr<VulkanQueuedDownload> download) {
+  queued_downloads_.push_back(PendingDownload{std::move(download), range, 0});
+}
+
 void VulkanCommandContext::RecycleStaging(std::uint64_t completed_serial) noexcept {
+  std::erase_if(queued_downloads_, [&](const PendingDownload& pending) {
+    if (pending.serial == 0 || pending.serial > completed_serial) {
+      return false;
+    }
+    // A failed invalidation leaves the download incomplete; its reader then has no bytes.
+    if (vmaInvalidateAllocation(context_->PipelineAllocator(), pending.range.allocation,
+                                pending.range.offset, pending.range.bytes) == VK_SUCCESS) {
+      std::memcpy(pending.download->out.data(), pending.range.mapped, pending.download->out.size());
+      pending.download->complete = true;
+      vulkan::NoteVulkanDownload(pending.download->out.size());
+    }
+    return true;
+  });
   upload_staging_.Recycle(completed_serial);
   download_staging_.Recycle(completed_serial);
 }

@@ -154,10 +154,11 @@ inline auto PointInputs() -> std::vector<float> {
 
 /// The DRT pass of @p device alone on @p linear (a cached RGBA32F image of the render extent of
 /// @p plan); the display output. @p publish ends the render and publishes its results; otherwise
-/// the render is cancelled.
+/// the render is cancelled. With @p encoding ACEScc, @p linear holds ACEScc AP1 and FP1 decodes it.
 inline auto RenderFilm(VulkanRenderDevice& device, const ExecutionPlan& plan,
                        const PipelineDocument& document, const std::vector<float>& linear,
-                       bool publish = true) -> std::vector<float> {
+                       bool publish = true, SceneEncoding encoding = SceneEncoding::LinearAp1)
+    -> std::vector<float> {
   const auto&      extent = plan.geometry.render_extent;
   PreparedRawInput input;
   device.ResetPassStats();
@@ -174,8 +175,9 @@ inline auto RenderFilm(VulkanRenderDevice& device, const ExecutionPlan& plan,
         kSceneId, {extent.width, extent.height, TextureFormat::Rgba32f});
     workspace.Device().UploadTexture2D(lease.Texture(), std::as_bytes(std::span(linear)),
                                        device.CommandContext());
-    const auto output =
-        ExecuteVulkanDrt(device, plan, document, FrameSceneBinding::CachedImage(kSceneId)).output;
+    const auto output = ExecuteVulkanDrt(device, plan, document,
+                                         FrameSceneBinding::CachedImage(kSceneId), encoding)
+                            .output;
     display = DownloadImage(device, output);
     if (publish) {
       device.EndRender();

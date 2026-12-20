@@ -91,14 +91,19 @@ inline constexpr std::uint32_t kFilmBlurMaxRadius          = 128;
 /// 'no_image_plane_steps_on_ramps'. Only the point stages run.
 inline constexpr std::uint32_t kFilmImagePlaneSmallestEdge = 16;
 
-/// Lab rule 'inhibitor_on_half_size': from this sigma in pixels, the inhibitor blur runs on a
-/// half-size image.
-inline constexpr float         kFilmHalfSizeSmallestSigma  = 4.0f;
+/// Rule 'inhibitor_on_half_size': from this sigma in pixels, the inhibitor blur runs on a
+/// half-size image. A preview of 2048 pixels of a whole `35mm` frame has a sigma of 1.99, and a
+/// zoom makes it larger, so each preview frame of that size has the half-size image. On a frame
+/// with hard edges and a checker of 2 pixels, the print differs from the print of a full-size blur
+/// by an rms of 8e-5 at that sigma (issue 1639).
+inline constexpr float         kFilmHalfSizeSmallestSigma  = 1.9f;
 
-/// Lab rule 'large_blur_on_reduced_image': from this sigma in pixels, a blur runs on a reduced
-/// image, with a sigma of about @ref kFilmReducedBlurSigma on that image.
-inline constexpr float         kFilmLargeSigma             = 12.0f;
-inline constexpr float         kFilmReducedBlurSigma       = 6.0f;
+/// Rule 'large_blur_on_reduced_image': from this sigma in pixels, a blur runs on a reduced
+/// image, with a sigma of about @ref kFilmReducedBlurSigma on that image. A Gaussian with a sigma
+/// of 3 texels has no content above the limit of its grid, so the enlargement of the reduced
+/// image adds no error that the eye can see: the print differs by an rms of 4e-5 (issue 1639).
+inline constexpr float         kFilmLargeSigma             = 6.0f;
+inline constexpr float         kFilmReducedBlurSigma       = 3.0f;
 
 /**
  * @brief One pass of a separable Gaussian, with its own kernel for each layer.
@@ -161,9 +166,12 @@ struct FilmPrintImagePlan {
   Matrix3x3                     canvas_to_render{};
   std::uint32_t                 canvas_samples  = 1;  ///< Render samples per axis for one texel
 
-  /// FP3. @ref halation_active is false when all strengths are 0.
+  /// FP3. @ref halation_active is false when all strengths are 0. The published image is the
+  /// canvas, reduced by rule 'large_blur_on_reduced_image'.
   bool                          halation_active = false;
   std::array<float, 3>          halation_strength{};
+  ImageExtent                   halation_extent{};
+  Matrix3x3                     render_to_halation{};
   FilmBlurKernel                halation_x{};
   FilmBlurKernel                halation_y{};
 

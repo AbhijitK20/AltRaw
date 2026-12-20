@@ -26,7 +26,7 @@ namespace altraw {
  *
  * Steps FP1 to FP6 of the Film Print DRT Plan with the kernel groups `film_print` and
  * `film_print_scan`, in the order and with the decisions of the OpenCL pass. The images between the
- * steps are allocations in the transient arena of the render, with 3 floats per pixel. The
+ * steps are allocations in the transient arena of the render, with 8 bytes per pixel. The
  * canonical Halation, Enlarger flare, and loupe flare results are RGBA32F images: a full-edit
  * render builds and publishes them, a region of interest samples a published one (the rule of
  * `DecideDiffusionScatter`). The tables of the selection come from the LUT cache of the backend
@@ -45,6 +45,7 @@ namespace altraw {
  *        disabled): the strength of the grain of the negative.
  * @param pass_names When set, the name of each kernel group that this function records.
  * @param separate_narrow_spread True runs the narrow Gaussian of FP2 as its own two passes.
+ * @param scene_encoding The encoding of @p scene. FP1 decodes an ACEScc scene.
  * @throws std::runtime_error before any command for an output that the film print does not
  *         support, a missing resource, a blur beyond the tap limit, scan terms with a black at or
  *         above the grey, or a device with too little shared memory for the grain; after the
@@ -56,7 +57,8 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
                            const FrameSceneBinding& scene, const FrameSceneBinding& display,
                            std::uint32_t width, std::uint32_t height, float grain_strength,
                            std::vector<std::string>* pass_names             = nullptr,
-                           bool                      separate_narrow_spread = false);
+                           bool                      separate_narrow_spread = false,
+                           SceneEncoding scene_encoding = SceneEncoding::LinearAp1);
 
 }  // namespace altraw
 

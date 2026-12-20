@@ -377,6 +377,10 @@ TEST(GpuDagAdjustmentRuntime, PackedGradeParamsMatchOwnerFieldsWithoutFullDtoCop
   hls.ApplyUpdate(hls_update);
   const auto packed_hls = MakeGradeRuntimeParams(hls, AdjustmentBehavior::Hls);
   EXPECT_EQ(packed_hls.count, 8U);
+  // An HLS without a band adjustment has count 0: the kernel leaves the color.
+  const auto neutral_hls = MakeGradeRuntimeParams(HlsModel{}, AdjustmentBehavior::Hls);
+  EXPECT_EQ(neutral_hls.count, 0U);
+  EXPECT_FLOAT_EQ(neutral_hls.values[0], kHlsNamedBandHues[0]);
   // A new HLS packs the named band centers.
   EXPECT_FLOAT_EQ(packed_hls.values[0], kHlsNamedBandHues[0]);
   EXPECT_FLOAT_EQ(packed_hls.values[7], kHlsNamedBandHues[7]);
@@ -514,12 +518,63 @@ TEST(GpuDagAdjustmentRuntime, CurvePackingHasOneRecordForEachCurveAndCountZeroFo
     EXPECT_EQ(records[3].values[16 + i], blue.y[i]) << i;
     EXPECT_EQ(records[3].values[32 + i], blue.slope[i]) << i;
   }
-  // An identity RGB curve keeps its two points, as before the channel curves.
+  // An identity RGB curve has count 0, as an identity channel curve: the kernel leaves the value.
   CurveModel identity;
-  EXPECT_EQ(MakeCurveGradeRuntimeParams(identity)[0].count, 2U);
+  EXPECT_EQ(MakeCurveGradeRuntimeParams(identity)[0].count, 0U);
 
   // The single-record packer names the four-record layout instead of packing one curve.
   EXPECT_THROW((void)MakeGradeRuntimeParams(curve, AdjustmentBehavior::Curve), std::runtime_error);
+}
+
+TEST(GpuDagAdjustmentRuntime, RecordsOfNeutralPointAdjustmentsHaveNoEffect) {
+  const auto no_effect = [](const IOperatorModel& model, AdjustmentBehavior behavior) {
+    const auto record = MakeGradeRuntimeParams(model, behavior);
+    return GradePointRecordsHaveNoEffect(behavior, std::span{&record, 1});
+  };
+  // The neutral value of each point adjustment, then a value with an effect.
+  ExposureModel exposure;
+  EXPECT_TRUE(no_effect(exposure, AdjustmentBehavior::Exposure));
+  exposure.SetValue(0.5f);
+  EXPECT_FALSE(no_effect(exposure, AdjustmentBehavior::Exposure));
+
+  SaturationModel saturation;
+  EXPECT_TRUE(no_effect(saturation, AdjustmentBehavior::Saturation));
+  saturation.SetValue(1.5f);
+  EXPECT_FALSE(no_effect(saturation, AdjustmentBehavior::Saturation));
+
+  VibranceModel vibrance;
+  EXPECT_TRUE(no_effect(vibrance, AdjustmentBehavior::Vibrance));
+  vibrance.SetValue(20.0f);
+  EXPECT_FALSE(no_effect(vibrance, AdjustmentBehavior::Vibrance));
+
+  EXPECT_TRUE(no_effect(Cat02WhiteBalanceModel{}, AdjustmentBehavior::Cat02WhiteBalance));
+  EXPECT_TRUE(no_effect(ContrastModel{}, AdjustmentBehavior::Contrast));
+  EXPECT_TRUE(no_effect(WhiteModel{}, AdjustmentBehavior::White));
+  EXPECT_TRUE(no_effect(BlackModel{}, AdjustmentBehavior::Black));
+  EXPECT_TRUE(no_effect(ColorWheelModel{}, AdjustmentBehavior::ColorWheel));
+  EXPECT_TRUE(no_effect(LmtModel{}, AdjustmentBehavior::Lmt));
+
+  HlsModel hls;
+  EXPECT_TRUE(no_effect(hls, AdjustmentBehavior::Hls));
+  auto table = hls.AdjustmentTable();
+  table[3]   = {0.0f, 0.0f, 0.2f};
+  HlsUpdate hls_update;
+  hls_update.hls_adj_table = table;
+  hls.ApplyUpdate(hls_update);
+  EXPECT_FALSE(no_effect(hls, AdjustmentBehavior::Hls));
+
+  // The Curve has four records: one curve with a point off the diagonal has an effect.
+  CurveModel curve;
+  EXPECT_TRUE(GradePointRecordsHaveNoEffect(AdjustmentBehavior::Curve,
+                                            MakeCurveGradeRuntimeParams(curve)));
+  CurveUpdate update;
+  update.blue = std::vector<CurvePoint>{{0.0f, 0.0f}, {0.5f, 0.4f}, {1.0f, 1.0f}};
+  curve.ApplyUpdate(update);
+  EXPECT_FALSE(GradePointRecordsHaveNoEffect(AdjustmentBehavior::Curve,
+                                             MakeCurveGradeRuntimeParams(curve)));
+
+  // A neighborhood adjustment is not a point operation.
+  EXPECT_FALSE(no_effect(ClarityModel{}, AdjustmentBehavior::Clarity));
 }
 
 TEST(GpuDagAdjustmentRuntime, CurveSlotBindsFourRecordsAndRepacksOnAChannelEdit) {
@@ -541,7 +596,7 @@ TEST(GpuDagAdjustmentRuntime, CurveSlotBindsFourRecordsAndRepacksOnAChannelEdit)
   GradeAdjustmentParams red{};
   std::memcpy(&red, arena.HostSpan().data() + arena.Binding(key).offset + kGradeRuntimeParamBytes,
               sizeof(red));
-  EXPECT_EQ(SlotParams(arena, key).count, 2U);
+  EXPECT_EQ(SlotParams(arena, key).count, 0U);
   EXPECT_EQ(red.count, 3U);
   EXPECT_FLOAT_EQ(red.values[17], 0.4f);
 }
