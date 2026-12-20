@@ -96,6 +96,28 @@ auto VolumeComparesNamesWithoutCase(const stdfs::path& directory) -> bool {
   return same_entry;
 }
 
+/// Removes the item at @p location that the trash command made, with the record that the trash
+/// keeps for it: `$I<id>` beside `$R<id>` on Windows, `info/<name>.trashinfo` of the XDG trash on
+/// Linux. The trash of macOS keeps no record file.
+void RemoveTrashItem(const stdfs::path& location) {
+  std::error_code ec;
+  stdfs::remove(location, ec);
+  EXPECT_FALSE(ec) << "The item stays in the trash: " << location.string();
+#if defined(_WIN32)
+  auto name = location.filename().native();
+  if (name.starts_with(L"$R")) {
+    name[1] = L'I';
+    stdfs::remove(location.parent_path() / name, ec);
+  }
+#elif !defined(__APPLE__)
+  if (location.parent_path().filename() == "files") {
+    stdfs::remove(location.parent_path().parent_path() / "info" /
+                      (location.filename().native() + ".trashinfo"),
+                  ec);
+  }
+#endif
+}
+
 auto StatusName(SourceFileMoveStatus status) -> const char* {
   switch (status) {
     case SourceFileMoveStatus::kMoved:
@@ -278,9 +300,7 @@ TEST(SourceFileCommandsTest, TrashRemovesTheFileFromItsPath) {
   }
   EXPECT_NE(trash_location, file);
   EXPECT_EQ(ReadText(trash_location), "source bytes") << trash_location.string();
-  std::error_code ec;
-  stdfs::remove(trash_location, ec);
-  EXPECT_FALSE(ec) << "The item stays in the trash: " << trash_location.string();
+  RemoveTrashItem(trash_location);
 }
 
 TEST(SourceFileCommandsTest, TrashOfADirectoryIsRefused) {
@@ -295,7 +315,7 @@ TEST(SourceFileCommandsTest, TrashOfADirectoryIsRefused) {
   EXPECT_EQ(ReadText(folder / "x.NEF"), "source bytes");
 }
 
-TEST(SourceFileCommandsTest, TrashOfAMissingFileFails) {
+TEST(SourceFileCommandsTest, EachCommandFailsForAMissingFile) {
   const CommandTestDirectory directory;
 
   EXPECT_FALSE(MoveSourceFileToTrash(directory / "missing.NEF"));

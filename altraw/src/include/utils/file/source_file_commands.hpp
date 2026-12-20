@@ -48,7 +48,13 @@ enum class SourceFileMoveStatus : std::uint8_t {
  * - macOS: `renamex_np` with `RENAME_EXCL`. Measured on macOS 27.0.1: it gives `EEXIST` for a
  *   taken name on APFS, HFS+, FAT32, and exFAT, also for a name that differs in case only on a
  *   volume that compares names without case. For a free name, exFAT gives `ENOTSUP`.
- * - Linux: `renameat2` with `RENAME_NOREPLACE`. A file system without the flag gives `EINVAL`.
+ * - Linux: `renameat2` with `RENAME_NOREPLACE`. Measured on Ubuntu 24.04: ext4, tmpfs, and the
+ *   kernel drivers of FAT32 and exFAT have the flag. A file system without it gives `EINVAL` for a
+ *   free name (measured with the FUSE driver of NTFS).
+ *
+ * Measured on Windows Server 2022: a file that another handle has open without
+ * `FILE_SHARE_DELETE` gives `ERROR_SHARING_VIOLATION`, and the result is `kFailed`. A file with a
+ * mapped view moves when each of its handles has `FILE_SHARE_DELETE`.
  *
  * When the volume refuses the exclusive rename itself (`ENOTSUP` on macOS, `EINVAL` on Linux), the
  * command reads the destination name with `lstat` and calls `rename()` only when no entry has the
@@ -75,7 +81,16 @@ enum class SourceFileMoveStatus : std::uint8_t {
  * taken name in the trash gets a time suffix, a file with the `uchg` flag gives error 513, and a
  * file that a process has mapped moves.
  *
- * The command needs no `QCoreApplication` and can run on a thread that Qt did not start.
+ * Measured on Windows Server 2022 with Qt 6.9.3: the command fails and the file stays on a volume
+ * with no recycle bin (a network share by its UNC path or as a mapped drive, a `subst` drive, a
+ * removable volume), for a file that a handle has open without `FILE_SHARE_DELETE`, and for a file
+ * with a mapped view, also when each handle has `FILE_SHARE_DELETE`. On Linux, the item goes to
+ * the home trash, or to `.Trash-<uid>` at the top directory of another volume.
+ *
+ * The command needs no `QCoreApplication` and can run on a thread that Qt did not start. On
+ * Windows, the caller does not initialize COM: the command succeeded on a `std::thread` with no COM
+ * call of the caller, and gave the same result on a thread that the caller made a single-threaded
+ * or a multithreaded apartment.
  *
  * @param path Absolute path of a regular file.
  * @param trash_location When not null and the command succeeds, receives the path of the item in
