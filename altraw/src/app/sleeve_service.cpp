@@ -539,6 +539,15 @@ auto SleeveServiceImpl::ApplyMountTreeChanges(const MountTreeChanges& changes) -
   return Write<void>([&changes](FileSystem& fs) { altraw::ApplyMountTreeChanges(fs, changes); });
 }
 
+auto SleeveServiceImpl::MoveMountFolder(sl_element_id_t root_folder_id, mount_id_t mount_id,
+                                        const std::wstring& directory,
+                                        const std::wstring& destination_directory) -> SyncResult {
+  return Write<void>(
+      [root_folder_id, mount_id, &directory, &destination_directory](FileSystem& fs) {
+        altraw::MoveMountFolder(fs, root_folder_id, mount_id, directory, destination_directory);
+      });
+}
+
 auto SleeveServiceImpl::CreateMountRootFolder(const file_name_t& name, mount_id_t mount_id)
     -> std::pair<std::shared_ptr<SleeveFolder>, SyncResult> {
   return Write<std::shared_ptr<SleeveFolder>>([&name, mount_id](FileSystem& fs) {

@@ -50,7 +50,8 @@ enum class MountError : std::uint8_t {
   kFileHasPhoto,
   /// The file could not be read (Locate).
   kFileUnreadable,
-  /// The folder is not a mounted folder of the mount of the request (MoveFiles).
+  /// The folder is not a mounted folder of the mount of the request (MoveFiles, MoveFolder,
+  /// ReadFileIdsBelowFolder), or it is the root folder as the source of MoveFolder.
   kFolderNotInMount,
 };
 
@@ -223,9 +224,20 @@ struct MountFileMoveRequest {
   sl_element_id_t                  destination_folder_id = 0;
 };
 
+/// A move of a mounted folder, with its directory, to another folder of its mount
+/// (MountService::MoveFolder).
+struct MountFolderMoveRequest {
+  mount_id_t      mount_id              = 0;
+  /// A mounted folder of @ref mount_id, not its root folder.
+  sl_element_id_t folder_id             = 0;
+  /// The mount root folder or a mounted folder of @ref mount_id.
+  sl_element_id_t destination_folder_id = 0;
+};
+
 /**
  * @brief The mounts of one project: create, scan, and remove (Mounted Folder Plan, MF4), and the
- *        delete and the move of the files of mounted photos (Mounted File Operations Plan).
+ *        delete and the move of the files of mounted photos and the move of a mounted folder
+ *        (Mounted File Operations Plan).
  *
  * @details A mount binds a new collection to a disk directory. The collection is always a child of
  * the library root: an ordinary collection never holds a mount (#1076), so the Collections
@@ -240,7 +252,9 @@ struct MountFileMoveRequest {
  * DeleteFiles and MoveFiles are the two operations that change a file of the directory. They give
  * a command of MountFileCommands to the operating system, read the disk again, and change the
  * library only from the comparison of that read with their records (the comparison and the apply
- * step of the scan). The disk stays the only source of the structure.
+ * step of the scan). MoveFolder is the one operation that moves a directory: one command, then a
+ * read of the old path and of the new path, then the write of the folder element and of the
+ * recorded paths. The disk stays the only source of the structure.
  *
  * Owners: the sleeve tree through SleeveServiceImpl (the scan entry, one `fs_lock_` scope for
  * each batch), `Image.image_path` through ImagePoolService, and the MountRoot and SourceFile rows
@@ -262,7 +276,8 @@ class MountService {
   ///        ReadVolumeIdentity.
   /// @param read_volume_label The name and the mount point of the volume of a directory; empty
   ///        takes ReadVolumeLabel.
-  /// @param file_commands The commands of DeleteFiles and MoveFiles; an empty member takes the
+  /// @param file_commands The commands of DeleteFiles, MoveFiles, and MoveFolder; an empty
+  ///        member takes the
   ///        command of `utils/file/source_file_commands.hpp`.
   /// @throws std::invalid_argument when a service is null.
   MountService(std::shared_ptr<Storage> storage, std::shared_ptr<SleeveServiceImpl> sleeve_service,
@@ -435,10 +450,57 @@ class MountService {
    */
   auto MoveFiles(const MountFileMoveRequest& request) -> MountFileOperationResult;
 
-  /// Replace the commands of DeleteFiles and MoveFiles; an empty member takes the platform
-  /// command. For a test of a caller that reaches the service through the project (the delete of
-  /// the Library, automation): it sets a stand-in trash, so the test puts nothing into the trash
-  /// of the user. Waits for a running operation.
+  /**
+   * @brief Move the mounted folder MountFolderMoveRequest::folder_id, with its directory, below
+   *        the folder MountFolderMoveRequest::destination_folder_id of the same mount (Mounted
+   *        File Operations Plan, FO6).
+   *
+   * Order: the two folders are folders of the mount; the destination is not the folder, a
+   * folder below it, or its parent (no read of the disk before these checks); the volume check
+   * of the root directory; the directory of the destination folder exists; the destination
+   * folder has no child folder with the name; the path of the folder is a directory and no
+   * link; MountFileCommands::move_directory_exclusive; the read of the two paths; then the apply
+   * step: the folder element, then `Image.image_path` of each mounted file below the old
+   * directory, present or missing.
+   *
+   * The folder, its child folders, and its photos keep their elements, so each photo keeps its
+   * image, its edit history, its marks, and its links to ordinary collections. The directory
+   * keeps the name of the folder. A move never merges two directories and never replaces an
+   * entry. The check of each file against its source record does not run: the rename changes
+   * no file, and the scan that the caller requests reads each file at its new path. The
+   * operation reads no fingerprint, writes no source record, requests no scan, and stores no
+   * record of its intent: when the application stops after the command, the next scan pairs
+   * each file by its fingerprint.
+   *
+   * @return The status and, for kMoved, the count of the photos whose recorded path changed.
+   *         Each status other than kMoved reports that the disk and the library are unchanged.
+   * @throws MountOperationError with kUnknownMount, kFolderNotInMount (also for the root folder
+   *         as the source), kDirectoryUnreachable (the root directory is unreachable or on
+   *         another volume, or the directory of the destination folder does not exist; no
+   *         command ran, nothing changed), or kStorageFailure. After kStorageFailure the
+   *         directory stays moved, and the next scan reads the disk.
+   *
+   * Blocks for the length of the command; call it from a worker thread.
+   */
+  auto               MoveFolder(const MountFolderMoveRequest& request) -> MountFolderMoveResult;
+
+  /**
+   * @brief The element id of each mounted file whose home folder is @p folder_id or a mounted
+   *        folder below it, in ascending order. The root folder gives each file that a folder
+   *        of the mount holds.
+   *
+   * Reads the tree only; it does not wait for a running operation. The caller of MoveFolder
+   * reads the task locks of these photos before the move (FP24).
+   *
+   * @throws MountOperationError with kUnknownMount or kFolderNotInMount.
+   */
+  [[nodiscard]] auto ReadFileIdsBelowFolder(mount_id_t mount_id, sl_element_id_t folder_id) const
+      -> std::vector<sl_element_id_t>;
+
+  /// Replace the commands of DeleteFiles, MoveFiles, and MoveFolder; an empty member takes the
+  /// platform command. For a test of a caller that reaches the service through the project (the
+  /// delete of the Library, automation): it sets a stand-in trash, so the test puts nothing into
+  /// the trash of the user. Waits for a running operation.
   void SetFileCommandsForTesting(MountFileCommands file_commands);
 
   /// Every mount in ascending id order, with its reachability, the mount point of its volume,
@@ -497,7 +559,7 @@ class MountService {
   MountFileCommands                                 file_commands_;
 
   /// Serializes CreateMount, ScanMount, RemoveMount, RelocateRoot, LocateMissingFile,
-  /// RemoveMissingPhotos, DeleteFiles, and MoveFiles.
+  /// RemoveMissingPhotos, DeleteFiles, MoveFiles, and MoveFolder.
   std::mutex                                        operation_mutex_;
   mutable std::mutex                                session_mutex_;
   std::unordered_map<mount_id_t, MountSessionState> session_states_;

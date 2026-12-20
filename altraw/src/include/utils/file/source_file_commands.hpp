@@ -8,16 +8,19 @@
 
 /**
  * @file
- * @brief The three commands that change a source file of the user: move, trash, and delete.
+ * @brief The commands that change a source file or a source directory of the user: the move, the
+ *        trash, and the delete of a file, and the move of a directory.
  *
- * @details These are the only first-party functions that move or delete a file of the user
- * (Mounted File Operations Plan). Each command changes one regular file and gives the result that
- * the platform reported. A caller that changes library data must read the disk after the command
- * and decide from that read: a platform can report success for a file that did not change.
+ * @details These are the only first-party functions that move or delete a file or a directory of
+ * the user (Mounted File Operations Plan). Each command changes one regular file, or one
+ * directory entry, and gives the result that the platform reported. A caller that changes library
+ * data must read the disk after the command and decide from that read: a platform can report
+ * success for an entry that did not change.
  *
  * Rules of each command:
- * - The path must name a regular file. A directory, a symbolic link, and an NTFS junction are
- *   refused, so no command follows a link of the last path element.
+ * - The path of a file command must name a regular file, and the path of the directory command
+ *   must name a directory. Each other entry type is refused, also a symbolic link and an NTFS
+ *   junction, so no command follows or moves a link of the last path element.
  * - No command copies file data, and no command replaces an entry.
  * - A command blocks until the platform call returns. Call it from a worker thread: the trash of
  *   200 files took 40 ms on APFS and 4 s on exFAT and FAT32 (macOS 27.0.1).
@@ -26,16 +29,17 @@
 
 namespace altraw {
 
-/// Result of MoveSourceFileExclusive().
+/// Result of MoveSourceFileExclusive() and of MoveSourceDirectoryExclusive().
 enum class SourceFileMoveStatus : std::uint8_t {
-  /// The file is at the destination path with its byte size and its modification time.
+  /// The file is at the destination path with its byte size and its modification time. A
+  /// directory is at the destination path with each entry that it held.
   kMoved,
   /// The destination directory has an entry with the name. Both entries are as they were.
   kNameTaken,
-  /// The destination is on another volume. The file is where it was.
+  /// The destination is on another volume. The source is where it was.
   kOtherVolume,
-  /// The platform refused the move for another reason, or the source is not a regular file. The
-  /// source and the destination are as they were.
+  /// The platform refused the move for another reason, or the source does not have the entry
+  /// type of the command. The source and the destination are as they were.
   kFailed
 };
 
@@ -69,6 +73,47 @@ enum class SourceFileMoveStatus : std::uint8_t {
  */
 [[nodiscard]] auto MoveSourceFileExclusive(const std::filesystem::path& source,
                                            const std::filesystem::path& destination)
+    -> SourceFileMoveStatus;
+
+/**
+ * @brief Moves the directory @p source, with each entry that it holds, to the path
+ *        @p destination of the same volume.
+ *
+ * @details The move is one call of the exclusive rename of MoveSourceFileExclusive(). It changes
+ * one directory entry: no file below the directory is read or written. The command never merges
+ * two directories and never replaces an entry.
+ *
+ * Measured with a directory that held one file and one child directory with one file:
+ * - Windows 11, NTFS, `MoveFileExW` with no flag: an empty directory, a directory with a file, or
+ *   a file at the destination gives `ERROR_ALREADY_EXISTS`. An open handle of a file below the
+ *   directory gives `ERROR_ACCESS_DENIED` with each share mode, so the result is `kFailed`; the
+ *   same error is the answer for a destination inside the source.
+ * - macOS 27.0.1, `renamex_np` with `RENAME_EXCL`, on APFS, HFS+, FAT32, and exFAT: each entry
+ *   type at the destination gives `EEXIST`, also a name that differs in case only. An open file
+ *   below the directory does not stop the move. exFAT gives `ENOTSUP` for a free name.
+ * - Ubuntu 24.04 (kernel 7.0), `renameat2` with `RENAME_NOREPLACE`, on ext4, tmpfs, FAT32, and
+ *   exFAT: each entry type at the destination gives `EEXIST`. An open file below the directory
+ *   does not stop the move. The FUSE driver of NTFS gives `EINVAL` for a free name.
+ * - macOS and Linux: a destination inside the source gives `EINVAL`, and the result is `kFailed`.
+ *
+ * The platform call moves a symbolic link, or an NTFS junction, and leaves the directory that
+ * the link names. The command refuses such a source before the call.
+ *
+ * On a volume that refuses the exclusive rename itself, the command reads the destination name
+ * with `lstat` and calls `rename()` only when no entry has the name, as the file command does.
+ * Measured on macOS and Linux: `rename()` of a directory replaces an empty directory at the
+ * destination with no error, gives `ENOTEMPTY` for a directory with an entry, and gives
+ * `ENOTDIR` for a file. So an empty directory that another process creates between the read and
+ * the rename is lost; a directory with an entry and a file are not.
+ *
+ * The parent directory of @p destination must exist. The command creates no directory.
+ *
+ * @param source Absolute path of a directory.
+ * @param destination Absolute path that the directory gets. The last element is its name.
+ * @return The status. Only `kMoved` reports a change.
+ */
+[[nodiscard]] auto MoveSourceDirectoryExclusive(const std::filesystem::path& source,
+                                                const std::filesystem::path& destination)
     -> SourceFileMoveStatus;
 
 /**

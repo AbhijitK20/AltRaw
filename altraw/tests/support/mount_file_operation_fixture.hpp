@@ -47,7 +47,7 @@ inline auto Failures(std::initializer_list<MountFileFailure> failures)
  * @brief The command port of the tests: it counts the calls and runs the command that the test
  *        set.
  *
- * The move and the permanent delete are the platform commands at the start. The trash is a
+ * The moves and the permanent delete are the platform commands at the start. The trash is a
  * stand-in that removes the file, so a test puts nothing into the trash of the user; the test of
  * the platform trash sets the platform command and removes its item.
  */
@@ -55,12 +55,16 @@ struct MountFileCommandProbe {
   int                                                                         move_calls   = 0;
   int                                                                         trash_calls  = 0;
   int                                                                         delete_calls = 0;
+  /// The calls of the directory command. TotalCalls counts the file commands only.
+  int directory_move_calls                                                                 = 0;
   std::function<SourceFileMoveStatus(const stdfs::path&, const stdfs::path&)> move =
       &MoveSourceFileExclusive;
   std::function<bool(const stdfs::path&)> trash = [](const stdfs::path& path) {
     return stdfs::remove(path);
   };
   std::function<bool(const stdfs::path&)> remove = &DeleteSourceFilePermanently;
+  std::function<SourceFileMoveStatus(const stdfs::path&, const stdfs::path&)> move_directory =
+      &MoveSourceDirectoryExclusive;
 
   [[nodiscard]] auto TotalCalls() const -> int { return move_calls + trash_calls + delete_calls; }
 
@@ -77,6 +81,11 @@ struct MountFileCommandProbe {
     port.delete_permanently = [this](const stdfs::path& path) {
       ++delete_calls;
       return remove(path);
+    };
+    port.move_directory_exclusive = [this](const stdfs::path& source,
+                                           const stdfs::path& destination) {
+      ++directory_move_calls;
+      return move_directory(source, destination);
     };
     return port;
   }
