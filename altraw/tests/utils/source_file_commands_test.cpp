@@ -57,8 +57,8 @@ class CommandTestDirectory {
     stdfs::remove_all(path_, ec);
   }
 
-  CommandTestDirectory(const CommandTestDirectory&)                    = delete;
-  auto operator=(const CommandTestDirectory&) -> CommandTestDirectory& = delete;
+  CommandTestDirectory(const CommandTestDirectory&)                                  = delete;
+  auto               operator=(const CommandTestDirectory&) -> CommandTestDirectory& = delete;
 
   [[nodiscard]] auto operator/(const stdfs::path& name) const -> stdfs::path {
     return path_ / name;
@@ -117,8 +117,7 @@ TEST(SourceFileCommandsTest, MoveKeepsSizeAndModificationTime) {
   WriteText(source, "source bytes");
   stdfs::create_directories(destination.parent_path());
   // A modification time that is not the time of the move. Two seconds is the resolution of FAT.
-  stdfs::last_write_time(source,
-                         stdfs::last_write_time(source) - std::chrono::hours(24 * 30 + 1));
+  stdfs::last_write_time(source, stdfs::last_write_time(source) - std::chrono::hours(24 * 30 + 1));
   const auto before = ReadSourceFileAttributes(source);
   ASSERT_TRUE(before.has_value());
 
@@ -324,9 +323,9 @@ TEST(SourceFileCommandsTest, MappedFileCanBeMovedOnWindows) {
   EXPECT_FALSE(HasEntry(source));
   EXPECT_TRUE(HasEntry(destination));
   // The view stays valid after the move: the mapping holds the file, not its name.
-  EXPECT_EQ(std::string(reinterpret_cast<const char*>(mapping.Bytes().data()),
-                        mapping.Bytes().size()),
-            "source bytes");
+  EXPECT_EQ(
+      std::string(reinterpret_cast<const char*>(mapping.Bytes().data()), mapping.Bytes().size()),
+      "source bytes");
 }
 #endif
 

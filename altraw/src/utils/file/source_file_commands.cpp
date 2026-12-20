@@ -84,14 +84,14 @@ auto RenameExclusive(const stdfs::path& source, const stdfs::path& destination)
 auto RenameExclusive(const stdfs::path& source, const stdfs::path& destination)
     -> SourceFileMoveStatus {
 #ifdef __APPLE__
-  const char* const call           = "renamex_np";
-  constexpr int     kNotSupported  = ENOTSUP;
-  const int         rename_result  = ::renamex_np(source.c_str(), destination.c_str(), RENAME_EXCL);
+  const char* const call          = "renamex_np";
+  constexpr int     kNotSupported = ENOTSUP;
+  const int         rename_result = ::renamex_np(source.c_str(), destination.c_str(), RENAME_EXCL);
 #else
-  const char* const call           = "renameat2";
-  constexpr int     kNotSupported  = EINVAL;
-  const int         rename_result  = ::renameat2(AT_FDCWD, source.c_str(), AT_FDCWD,
-                                                 destination.c_str(), RENAME_NOREPLACE);
+  const char* const call          = "renameat2";
+  constexpr int     kNotSupported = EINVAL;
+  const int         rename_result =
+      ::renameat2(AT_FDCWD, source.c_str(), AT_FDCWD, destination.c_str(), RENAME_NOREPLACE);
 #endif
   if (rename_result == 0) return SourceFileMoveStatus::kMoved;
   int         error       = errno;
@@ -127,8 +127,7 @@ auto RenameExclusive(const stdfs::path& source, const stdfs::path& destination)
 auto MoveSourceFileExclusive(const stdfs::path& source, const stdfs::path& destination)
     -> SourceFileMoveStatus {
   if (!IsRegularFileEntry(source)) {
-    ALCEDO_LOG_WARN(Library) << "Source file move: " << LogText(source)
-                             << " is not a regular file";
+    ALCEDO_LOG_WARN(Library) << "Source file move: " << LogText(source) << " is not a regular file";
     return SourceFileMoveStatus::kFailed;
   }
   return RenameExclusive(source, destination);
@@ -157,8 +156,7 @@ auto MoveSourceFileToTrash(const stdfs::path& path, stdfs::path* trash_location)
 
 auto DeleteSourceFilePermanently(const stdfs::path& path) -> bool {
   if (!IsRegularFileEntry(path)) {
-    ALCEDO_LOG_WARN(Library) << "Source file delete: " << LogText(path)
-                             << " is not a regular file";
+    ALCEDO_LOG_WARN(Library) << "Source file delete: " << LogText(path) << " is not a regular file";
     return false;
   }
   std::error_code ec;
