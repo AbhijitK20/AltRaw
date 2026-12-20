@@ -34,107 +34,14 @@
 #include "ui/alcedo_main/album_backend/application_module_host.hpp"
 #include "ui/alcedo_main/album_backend/folder_controller.hpp"
 #include "ui/alcedo_main/album_backend/library_module.hpp"
+#include "ui/mounted_library_fixture.hpp"
 
 namespace altraw::ui::test {
 namespace {
 
 namespace stdfs = std::filesystem;
 
-/// Encode a 24x16 JPEG whose pixels depend on @p seed, so two seeds give two fingerprints.
-void WriteJpeg(const stdfs::path& path, int seed) {
-  stdfs::create_directories(path.parent_path());
-  constexpr int             kWidth = 24, kHeight = 16, kChannels = 3;
-  std::vector<std::uint8_t> pixels(kWidth * kHeight * kChannels);
-  for (std::size_t index = 0; index < pixels.size(); ++index) {
-    pixels[index] = static_cast<std::uint8_t>(index * 7 + seed * 31);
-  }
-  auto output = OIIO::ImageOutput::create(path.string());
-  ASSERT_TRUE(output);
-  const OIIO::ImageSpec spec(kWidth, kHeight, kChannels, OIIO::TypeDesc::UINT8);
-  ASSERT_TRUE(output->open(path.string(), spec));
-  ASSERT_TRUE(output->write_image(OIIO::TypeDesc::UINT8, pixels.data()));
-  ASSERT_TRUE(output->close());
-}
-
-auto WaitFor(const std::function<bool()>& condition, int timeout_ms = 20000) -> bool {
-  QElapsedTimer timer;
-  timer.start();
-  while (timer.elapsed() < timeout_ms) {
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-    if (condition()) {
-      return true;
-    }
-    QThread::msleep(10);
-  }
-  return condition();
-}
-
-class FolderControllerMountTest : public ApplicationModuleHostTestFixture {
- protected:
-  void SetUp() override {
-    ApplicationModuleHostTestFixture::SetUp();
-    disk_ = temp_dir_ / "disk";
-    WriteJpeg(disk_ / "Trip" / "a.jpg", 1);
-    WriteJpeg(disk_ / "Trip" / "Day1" / "b.jpg", 2);
-    disk_ = stdfs::canonical(disk_);
-  }
-
-  auto Folders() -> FolderController& { return *backend_.folders(); }
-  auto Mounts() -> MountService& {
-    return *backend_.project()->handler().project()->GetMountService();
-  }
-
-  /// The row whose name is @p name; empty when no row has it.
-  auto RowNamed(const QString& name) -> std::optional<QVariantMap> {
-    for (const auto& value : Folders().Folders()) {
-      const auto row = value.toMap();
-      if (row.value("name").toString() == name) {
-        return row;
-      }
-    }
-    return std::nullopt;
-  }
-
-  /// All Photos: every photo of the project. The root row counts the Library row, which leaves
-  /// out the mount trees (#1076).
-  auto ProjectPhotoCount() -> qint64 { return Folders().AllPhotosCount(); }
-
-  auto Summary() -> MountSummary {
-    const auto summaries = Mounts().ListMounts();
-    EXPECT_EQ(summaries.size(), 1u);
-    return summaries.empty() ? MountSummary{} : summaries.front();
-  }
-
-  /// Mount `disk_/Trip` in the root row and wait for the first scan and the row counts.
-  void MountTrip() {
-    ASSERT_TRUE(CreateTestProject(backend_));
-    ASSERT_TRUE(backend_.mount_scans()->IsStarted());
-    Folders().MountFolder(QUrl::fromLocalFile(PathToQString(disk_ / "Trip")));
-    // A row counts the photos of its own folder; All Photos counts the project.
-    ASSERT_TRUE(WaitFor([this] {
-      return RowNamed("Trip").has_value() && RowNamed("Day1").has_value() &&
-             ProjectPhotoCount() == 2 && !backend_.mount_scans()->HasPendingScans();
-    }));
-  }
-
-  /// Request a Synchronize scan and wait for its end and the next row read.
-  void Synchronize() {
-    const auto row = RowNamed("Trip");
-    ASSERT_TRUE(row.has_value());
-    bool ended = false;
-    ASSERT_TRUE(Folders()
-                    .StartSynchronize(row->value("mountId").toUInt(),
-                                      [&ended](const MountScanResult&) { ended = true; })
-                    .isEmpty());
-    ASSERT_TRUE(WaitFor([&ended] { return ended; }));
-    // The scan end starts a count read, which carries the mount states.
-    QCoreApplication::processEvents();
-    ProcessEvents(300);
-  }
-
-  ApplicationModuleHost backend_;
-  stdfs::path           disk_;
-};
+class FolderControllerMountTest : public MountedLibraryFixture {};
 
 // Issue #1078: the Library row reads the photos directly in the library root and counts the root
 // and the ordinary collections, without the mount trees. All Photos reads and counts every photo.
@@ -235,6 +142,30 @@ TEST_F(FolderControllerMountTest, MountedRowReportsMountedAndNotStructureEditabl
     EXPECT_TRUE(Folders().IsMountedPhoto(static_cast<uint>(id)));
   }
   EXPECT_FALSE(Folders().IsMountedPhoto(0));
+}
+
+// Mounted File Operations Plan, FO3: the dialog "Delete Files from Disk" counts the mounted
+// photos of the delete targets, present and missing, and leaves out an ordinary photo, an id of
+// no photo, and a second entry of one photo.
+TEST_F(FolderControllerMountTest, CountMountedPhotosCountsPresentAndMissingTargets) {
+  ASSERT_NO_FATAL_FAILURE(MountTrip());
+  stdfs::remove(disk_ / "Trip" / "a.jpg");
+  ASSERT_NO_FATAL_FAILURE(Synchronize());
+  ASSERT_TRUE(
+      WaitFor([this] { return RowNamed("Trip")->value("mountMissingCount").toULongLong() == 1; }));
+  const auto summary = Summary();
+  ASSERT_EQ(summary.present_element_ids.size(), 1u);
+  ASSERT_EQ(summary.missing_element_ids.size(), 1u);
+  const auto target_of = [](sl_element_id_t element_id) {
+    return QVariantMap{{"elementId", static_cast<uint>(element_id)}};
+  };
+  const auto present = target_of(summary.present_element_ids.front());
+  const auto missing = target_of(summary.missing_element_ids.front());
+
+  EXPECT_EQ(Folders().CountMountedPhotos({}), 0);
+  EXPECT_EQ(Folders().CountMountedPhotos({present}), 1);
+  EXPECT_EQ(Folders().CountMountedPhotos({missing}), 1);
+  EXPECT_EQ(Folders().CountMountedPhotos({present, missing, present, target_of(999999)}), 2);
 }
 
 TEST_F(FolderControllerMountTest, OfflineMountRowReportsOfflineUntilLocateFolder) {

@@ -42,7 +42,9 @@ class LibraryMutationOperations final : public QObject {
   /// element id.
   Q_INVOKABLE QVariantList ResolveTargets(const QVariantMap& clickedItem) const;
   /// `project` when the current folder is the root (a delete removes the photos from the
-  /// project), `album` otherwise (a delete removes them from the album).
+  /// project), `disk` in a mounted folder (a delete with a mounted file rule deletes the files
+  /// and removes the photos from the project; Mounted File Operations Plan, section 2.1),
+  /// `album` otherwise (a delete removes the photos from the album).
   Q_INVOKABLE QString      DeleteScope() const;
   /**
    * @brief Starts the delete of @p targets through ImageController::StartDeleteImages and
@@ -63,6 +65,11 @@ class LibraryMutationOperations final : public QObject {
   /// (ImageController::StartDeleteImagesInFolder, #1190).
   auto StartDeleteTargetsInFolder(const QVariantList& targets, sl_element_id_t folder_id)
       -> QVariantMap;
+  /// StartDeleteTargets with the rule @p rule for the mounted photos of @p targets
+  /// (ImageController::StartDeleteImagesWithMountedFiles): kTrash and kPermanent delete their
+  /// files.
+  auto StartDeleteTargetsWithMountedFiles(const QVariantList& targets, MountedFileRule rule)
+      -> QVariantMap;
   /// Sets the star rating of @p targets. One target uses ImageController::SetImageRating and
   /// returns its result (success, rating, message). Several targets use the batch path
   /// ImageController::StartSetImageRatings and return its result (started, taskId, message)
@@ -72,7 +79,13 @@ class LibraryMutationOperations final : public QObject {
   /// but refused (`started: false` and `success: false`) with the reason in `message` while an
   /// automation agent holds control. The automation commands call StartDeleteTargets and
   /// RateTargets directly.
-  Q_INVOKABLE QVariantMap  StartDeleteTargetsAsUser(const QVariantList& targets);
+  ///
+  /// @param mountedFiles The rule for the mounted photos of @p targets, by its name
+  ///        (MountedFileRuleFromName): empty or `keep` keeps them and their files; `trash` and
+  ///        `permanent` delete their files. QML passes `trash` or `permanent` only from the
+  ///        confirmed dialog "Delete Files from Disk". Another text has the rule `keep`.
+  Q_INVOKABLE QVariantMap  StartDeleteTargetsAsUser(const QVariantList& targets,
+                                                    const QString&      mountedFiles = QString());
   Q_INVOKABLE QVariantMap  RateTargetsAsUser(const QVariantList& targets, int rating);
   /// Sets (@p on) or clears the color label @p code (0 to 6) on every image of @p targets
   /// through ImageController::StartSetImageColorLabel and returns its result (started, taskId,

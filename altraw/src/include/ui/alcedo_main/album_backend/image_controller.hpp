@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
 #include <filesystem>
@@ -18,6 +19,7 @@
 #include "image/color_label.hpp"
 #include "type/type.hpp"
 #include "ui/alcedo_main/album_backend/mount_scan_coordinator.hpp"
+#include "ui/alcedo_main/album_backend/mounted_photo_delete.hpp"
 
 namespace altraw {
 class ProjectService;
@@ -57,6 +59,11 @@ class ImageController final : public QObject {
     std::vector<sl_element_id_t> kept_mounted_element_ids_{};
     /// The photos left out of the delete because a running task locks them (#1135).
     std::vector<sl_element_id_t> locked_element_ids_{};
+    /// The mounted photos whose file a delete with the rule kTrash or kPermanent did not
+    /// remove, with the reason. Each one is also in failed_element_ids_.
+    std::vector<MountedFileStay> file_stays_{};
+    /// MountedFileStayMessages of file_stays_.
+    QStringList                  file_messages_{};
     QString                      message_{};
     /// Set when the sleeve service refused the delete; nothing was deleted.
     std::optional<SleeveError>   refusal_{};
@@ -86,7 +93,12 @@ class ImageController final : public QObject {
    * per-image locks for the rating, description and analysis of the targets. When the worker is
    * done, the UI thread removes the deleted images from the thumbnails and the selection, reloads
    * the view and emits DeleteImagesFinished with the result `{success, deletedCount,
-   * failedCount, deletedElementIds, failedElementIds, message}`.
+   * failedCount, deletedElementIds, failedElementIds, keptMountedElementIds, lockedElementIds,
+   * fileFailures, fileMessages, refusal, message}`.
+   *
+   * Mounted photos (Mounted File Operations Plan, FO3): this entry has the rule
+   * MountedFileRule::kKeep. A mounted photo and its file stay, and its id is in
+   * `keptMountedElementIds`. StartDeleteImagesWithMountedFiles takes another rule.
    *
    * Returns `{started, taskId, message}`. When the delete does not start, `message` gives the
    * reason and no DeleteImagesFinished follows. `locked: true` marks a delete that the
@@ -98,6 +110,27 @@ class ImageController final : public QObject {
   /// (#1190): kLibraryRootFolderId deletes the photos from the project, another folder removes
   /// them from that album. Nothing uses the current folder of the Collections panel.
   auto StartDeleteImagesInFolder(const QVariantList& targetEntries, sl_element_id_t folder_id)
+      -> QVariantMap;
+  /**
+   * @brief StartDeleteImages with the rule @p rule for the mounted photos of the request.
+   *
+   * @details With kTrash or kPermanent, a delete from the project also deletes the file of each
+   * mounted photo of @p targetEntries: after the ordinary photos, the worker calls
+   * MountService::DeleteFiles for each mount in ascending mount id order
+   * (DeleteMountedPhotoFiles). A photo whose file is gone leaves the project with its edit data
+   * and is in `deletedElementIds`. A photo whose file stays is in `failedElementIds` and in
+   * `fileFailures` (`{elementId, reason}`, MountedFileStayReasonName), and `fileMessages` has
+   * the message of each result. A missing mounted photo leaves the project with no file command.
+   * The files of the ordinary photos stay on the disk.
+   *
+   * In a mounted folder the delete is a delete from the project: the folder shows the disk, and
+   * no link of a mounted folder is removed. In an ordinary album the rule has no effect: the
+   * delete removes links only.
+   *
+   * After the end of the scan hold, the controller requests a scan of each mount of the request
+   * (MountScanTrigger::kDirectoryChange), before DeleteImagesFinished.
+   */
+  auto StartDeleteImagesWithMountedFiles(const QVariantList& targetEntries, MountedFileRule rule)
       -> QVariantMap;
   /// True while a delete started by StartDeleteImages runs.
   [[nodiscard]] auto      delete_running() const -> bool { return delete_running_; }
@@ -269,6 +302,8 @@ class ImageController final : public QObject {
   struct DeleteBatch {
     sl_element_id_t              folder_id_           = 0;
     bool                         delete_from_library_ = false;
+    /// Applies to a delete from the library only.
+    MountedFileRule              mounted_file_rule_   = MountedFileRule::kKeep;
     std::vector<DeleteTarget>    targets_{};
     /// The requested photos that a running task locks; they are not in targets_.
     std::vector<sl_element_id_t> locked_element_ids_{};
@@ -280,19 +315,24 @@ class ImageController final : public QObject {
     std::vector<sl_element_id_t> kept_mounted_element_ids_{};
     bool                         save_ok_ = true;
     std::optional<SleeveError>   refusal_{};
+    /// The mounted part of the job; empty for the rule kKeep. Its removed photos are also in
+    /// deleted_element_ids_.
+    MountedPhotoDeletion         mounted_{};
   };
 
   [[nodiscard]] auto CollectDeleteTargets(const QVariantList& targetEntries) const
       -> std::vector<DeleteTarget>;
   // Checks the project state and resolves @p targets on the UI thread. Without a batch,
   // @p refusal holds the message.
-  // @p folder_id is the scope of the delete; without it the current folder is the scope.
+  // @p folder_id is the scope of the delete; without it the current folder is the scope, and a
+  // mounted current folder gives a delete from the library.
   [[nodiscard]] auto PrepareDeleteBatch(const std::vector<DeleteTarget>& targets,
-                                        std::optional<sl_element_id_t> folder_id, QString* refusal)
+                                        std::optional<sl_element_id_t> folder_id,
+                                        MountedFileRule rule, QString* refusal)
       -> std::optional<DeleteBatch>;
-  // StartDeleteImages and StartDeleteImagesInFolder: @p folder_id as in PrepareDeleteBatch.
-  auto StartDeleteBatch(const QVariantList& targetEntries, std::optional<sl_element_id_t> folder_id)
-      -> QVariantMap;
+  // The start entries: @p folder_id and @p rule as in PrepareDeleteBatch.
+  auto StartDeleteBatch(const QVariantList& targetEntries, std::optional<sl_element_id_t> folder_id,
+                        MountedFileRule rule) -> QVariantMap;
   // The job that writes @p batch: database delete, cleanup, save and package. It takes the
   // services of the open project now and may run on any thread.
   [[nodiscard]] auto MakeDeleteJob(DeleteBatch batch) const -> std::function<DeleteBatchOutcome()>;

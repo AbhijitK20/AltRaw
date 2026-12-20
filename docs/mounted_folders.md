@@ -2,13 +2,16 @@
 
 A mounted folder is a collection that follows a directory on a disk. Its subdirectories are its
 collections, and its supported image files are its photos. AltRaw reads the directory
-and keeps the collection equal to it. The direction is always from the disk to the library:
-AltRaw only reads the directory, and the files stay as they are.
+and keeps the collection equal to it. The direction is always from the disk to the library: a
+scan only reads the directory. One command changes a file of the directory:
+**Delete from Disk...** deletes the file of a photo. After the command, AltRaw reads the disk
+again and makes the library equal to it.
 
 The project database is the only store of the edit history, the Versions, the ratings, the
 color labels, the Delete mark, and the collection links of each photo.
 
-The product plan is the [Mounted Folder Plan](roadmap/altraw/storage/mounted_folder_plan.md).
+The product plans are the [Mounted Folder Plan](roadmap/altraw/storage/mounted_folder_plan.md)
+and the [Mounted File Operations Plan](roadmap/altraw/storage/mounted_file_operations_plan.md).
 The parameters are in the table at the end.
 
 ## The Collections panel
@@ -103,7 +106,8 @@ A scan runs at these times:
 - when the project opens;
 - when AltRaw becomes active after the activation interval or more in the background;
 - the watcher delay after the last change in a mounted directory;
-- when you choose **Synchronize** in the menu of the mount root.
+- when you choose **Synchronize** in the menu of the mount root;
+- after **Delete from Disk...**, for each mount of the deleted photos.
 
 A scan that changes the library shows a task with its counts, for example `12 new, 3 moved,
 1 missing`. At its end, the scan saves the project file once, as an import does. A scan that
@@ -156,8 +160,46 @@ color labels, and Delete mark stay editable, and its edits stay.
   of the mount uses a different file.
   The photo moves to the collection of the file's directory and keeps its edit history.
 - **Remove Missing Photos** in the menu of the mount root removes the missing photos of the mount
-  from the project, with their edit history and Versions, after you confirm the count. This is
-  the only way that a mounted photo leaves the project.
+  from the project, with their edit history and Versions, after you confirm the count.
+- **Delete from Disk...** in the menu of a missing photo removes that photo from the project. Its
+  file is gone already, so no file is deleted.
+
+## Delete a photo from the disk
+
+**Delete from Disk...** in the image menu deletes the file of a mounted photo and removes the
+photo from the project. The menu shows it for a mounted photo in a mounted folder, in
+**All Photos**, and in the **Library** row. In an ordinary collection, **Remove from Album**
+removes only the link of the photo to that collection.
+
+1. Right-click the photo. To delete more than one photo, select them first and right-click one of
+   them.
+2. Choose **Delete from Disk...**. The dialog **Delete Files from Disk** gives the count of the
+   mounted photos.
+3. Click **Delete Files**. Each file moves to the trash of the operating system: the Recycle Bin
+   on Windows, the Trash on macOS and Linux.
+
+The photo leaves the project with its edit history and its Versions. A file that you restore
+from the trash is a new photo with no edits at the next scan.
+
+To delete the files permanently, select the check box **Delete permanently** in the dialog and
+click **Delete Permanently**. These files cannot be restored. The check box is clear each time
+the dialog opens.
+
+Rules of the delete:
+
+- The command deletes the file of the photo only. A file with the same base name, for example a
+  sidecar file of another application or the JPEG of a RAW and JPEG pair, stays.
+- When the selection also holds ordinary photos, they leave the project and their files stay on
+  the disk. The dialog gives their count.
+- A file moves to the trash only on a volume that has one. Some volumes have no trash, for
+  example a network share, a removable drive, or a Windows volume whose Recycle Bin is disabled.
+  The file and the photo stay there, and a message names the check box **Delete permanently**.
+- A file that another application uses, or a file in a read-only folder, stays with its photo.
+- AltRaw deletes only the file that the last scan read. A file with another byte size or
+  modification time stays; the scan reads it, and you can delete it then.
+- While the mount is offline, the command deletes no file, and the photos stay.
+- After the delete, a scan of the mount removes a mounted collection whose directory holds no
+  supported image file.
 
 ## Photos of the library root
 
@@ -175,8 +217,9 @@ photos included.
 - **Add to** lists the library root and the ordinary collections; a mounted folder is not in
   the list. **Add to** and a drag to an ordinary collection link a mounted photo into that
   collection.
-- **Delete** at the library root applies to ordinary photos. Use the Delete mark to mark mounted
-  photos for review.
+- **Delete** at the library root removes an ordinary photo from the project and keeps its file.
+  For a mounted photo, the item is **Delete from Disk...**, which deletes the file (see
+  "Delete a photo from the disk"). Use the Delete mark to mark photos for review.
 - **Show in File Manager** opens the directory of a mounted row.
 - **Unmount** in the menu of the mount root keeps every photo as an ordinary photo, with its
   edits, marks, and collection links, and removes the mounted collections.
@@ -188,7 +231,13 @@ The `alcedo-cli` commands `library.mounts`, `library.mount`, `library.sync`, `li
 `library.mount.remove_missing` (Remove Missing Photos), and `tasks.cancel` run the same
 operations as the Collections panel, the image menu, and the task list.
 `library.mounts.wait_idle` waits until no scan runs or waits, and `library.volumes.arrived`
-returns the card of an arrived volume. The
+returns the card of an arrived volume.
+
+`library.delete` keeps each mounted photo and its file by default and lists it in `skipped_ids`.
+With `mounted_files: "trash"` and the scope `project`, it moves the file of each mounted photo to
+the trash and removes the photo from the project. A photo whose file stays is in `failed_ids`,
+and `file_failures` gives its reason (`file_stays`, `file_changed`, `mount_offline`, or
+`storage_failure`). The command has no permanent delete. The
 [alcedo-skills command reference](https://github.com/zidage/alcedo-skills/blob/main/skills/alcedo/references/reference/library.md)
 describes them.
 
@@ -200,5 +249,6 @@ describes them.
 | Watcher delay | Time after the last change notification of a mount before its scan starts | 5 s | Plan, section 14 |
 | Fingerprint block | Bytes that the fingerprint reads at the start and at the end of a file | 128 KiB each | Plan, section 14 |
 | New file batch | New files that one stored batch of a scan imports | 500 | Plan, section 14 |
+| Mounted file rule of `library.delete` | What the command does with the file of a mounted photo: `keep` or `trash` | `keep` | Parameter `mounted_files` |
 | Import Folder action | Default action of Import Folder: `ask`, `import`, or `mount` | `ask` | Preference `library/importFolderAction` |
 | Volume identity | Identity of the volume that holds the directory: the volume GUID path (Windows), the volume UUID (macOS), or the file system UUID (Linux); `\\server\share` for a network share | Read when the mount is created or located | `ReadVolumeIdentity` |

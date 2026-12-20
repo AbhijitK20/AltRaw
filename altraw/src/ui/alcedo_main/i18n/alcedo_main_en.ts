@@ -1429,6 +1429,42 @@ AltRaw uses %2 instead.</translation>
         <source>AI Denoise could not be turned off: %1</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>Recycle Bin</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Trash</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The file could not be moved to the %1. Select &quot;Delete permanently&quot; to delete it.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 files could not be moved to the %2. Select &quot;Delete permanently&quot; to delete them.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The file could not be deleted. Another application uses it, or the folder is read-only.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 files could not be deleted. Another application uses them, or the folder is read-only.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The file changed on the disk. The folder is read again. Try the delete again.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 files changed on the disk. The folder is read again. Try the delete again.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The folder is offline. No file was deleted.</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>AgentSessionCard</name>
@@ -1527,6 +1563,58 @@ AltRaw uses %2 instead.</translation>
     </message>
     <message>
         <source>Supported images (%1)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Delete from Disk...</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Recycle Bin</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Trash</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Delete Files from Disk</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Delete permanently</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Delete Permanently</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Delete Files</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The file moves to the %1. The edit history and the Versions of the photo are removed.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The files move to the %1. The edit history and the Versions of the photos are removed.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The file is deleted from the disk permanently. It cannot be restored. The edit history and the Versions of the photo are removed.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The files are deleted from the disk permanently. They cannot be restored. The edit history and the Versions of the photos are removed.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>1 other photo leaves the project. Its file stays on the disk.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 other photos leave the project. Their files stay on the disk.</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -4726,6 +4814,14 @@ Original source files on disk will be kept.</source>
     <message>
         <location line="+1"/>
         <source>Remove %1 images from this album?</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Delete this photo and its file?</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Delete %1 photos and their files?</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

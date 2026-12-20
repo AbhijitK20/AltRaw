@@ -206,8 +206,22 @@ auto SleeveRefusalData(const QString& error, const QString& message) -> QJsonObj
   return QJsonObject{{"reason", message}, {"error", error}};
 }
 
+/// The `file_failures` of a library.delete answer: `{element_id, reason}` for each mounted photo
+/// whose file stays (`fileFailures` of the delete result).
+auto FileFailureItems(const QVariantMap& result) -> QJsonArray {
+  QJsonArray items;
+  for (const QVariant& value : result.value(QStringLiteral("fileFailures")).toList()) {
+    const QVariantMap failure = value.toMap();
+    items.push_back(
+        QJsonObject{{"element_id", QJsonValue::fromVariant(failure.value("elementId"))},
+                    {"reason", failure.value(QStringLiteral("reason")).toString()}});
+  }
+  return items;
+}
+
 /// Answers a library.delete command with the DeleteTargetsFinished @p result: the deleted and
-/// failed ids, or an error when nothing was deleted.
+/// failed ids, or an error when nothing was deleted. The error of a delete that kept the file of
+/// each mounted photo has `data.file_failures`.
 void AnswerDelete(AutomationCommandWait* wait, const QVariantMap& result) {
   if (wait == nullptr || wait->IsAnswered()) {
     return;
@@ -218,6 +232,12 @@ void AnswerDelete(AutomationCommandWait* wait, const QVariantMap& result) {
       QJsonArray::fromVariantList(result.value(QStringLiteral("deletedElementIds")).toList());
   if (deleted.isEmpty() && !refusal.isEmpty()) {
     wait->SendError(AutomationErrorCode::Rejected, message, SleeveRefusalData(refusal, message));
+    return;
+  }
+  const QJsonArray file_failures = FileFailureItems(result);
+  if (deleted.isEmpty() && !file_failures.isEmpty()) {
+    wait->SendError(AutomationErrorCode::Failed, message,
+                    QJsonObject{{"reason", message}, {"file_failures", file_failures}});
     return;
   }
   if (deleted.isEmpty()) {
@@ -236,6 +256,7 @@ void AnswerDelete(AutomationCommandWait* wait, const QVariantMap& result) {
   wait->SendResult(QJsonObject{{"deleted_ids", deleted},
                                {"failed_ids", failed},
                                {"skipped_ids", skipped},
+                               {"file_failures", file_failures},
                                {"message", message}});
 }
 
@@ -1524,7 +1545,17 @@ auto RegisterAutomationLibraryCommands(AutomationCommandRegistry& registry,
       "rules refuse for every photo answers -32002 with data.error "
       "'mounted_folder_structure_is_read_only', 'mounted_photo_is_present', or "
       "'mounted_photo_is_missing'; the Delete mark stays available. Other start failures answer "
-      "-32007 (failed).");
+      "-32007 (failed). "
+      "'mounted_files': 'keep' (the default) keeps each mounted photo and its file. 'trash' "
+      "needs the scope 'project': it moves the file of each mounted photo to the trash of the "
+      "operating system and removes the photo from the project with its edit history and its "
+      "Versions; a missing mounted photo leaves the project. The files of the ordinary photos "
+      "stay. A mounted photo whose file stays is in 'failed_ids', and 'file_failures' gives its "
+      "reason: 'file_stays' (the volume has no trash, or another application uses the file), "
+      "'file_changed' (the file is not the file that the last scan read), 'mount_offline', or "
+      "'storage_failure'. When no photo was deleted, the -32007 answer has data.file_failures. "
+      "The command has no permanent delete. While the current folder is a mounted folder, the "
+      "scope of a delete with 'trash' is 'project'.");
   remove.changes_state = true;
   remove.params_schema = AutomationClosedParamsSchema(
       QJsonObject{
@@ -1533,12 +1564,19 @@ auto RegisterAutomationLibraryCommands(AutomationCommandRegistry& registry,
           {"folder_id",
            AutomationElementIdSchema(
                1, QStringLiteral("Scope 'album' only: the album, from library.folders; the "
-                                 "current album by default."))}},
+                                 "current album by default."))},
+          {"mounted_files",
+           QJsonObject{{"type", "string"},
+                       {"enum", QJsonArray{"keep", "trash"}},
+                       {"description",
+                        "What the delete does with the file of a mounted photo; 'keep' by "
+                        "default. 'trash' needs the scope 'project'."}}}},
       QJsonArray{"element_ids", "scope"});
   remove.result_schema =
       AutomationObjectSchema(QJsonObject{{"deleted_ids", QJsonObject{{"type", "array"}}},
                                          {"failed_ids", QJsonObject{{"type", "array"}}},
-                                         {"skipped_ids", QJsonObject{{"type", "array"}}}},
+                                         {"skipped_ids", QJsonObject{{"type", "array"}}},
+                                         {"file_failures", QJsonObject{{"type", "array"}}}},
                              QJsonArray{"deleted_ids", "failed_ids", "skipped_ids"});
   remove.handler = [host](const QJsonObject& params, AutomationReply reply) {
     const auto project = AutomationEnteredProject(host, reply);
@@ -1551,6 +1589,20 @@ auto RegisterAutomationLibraryCommands(AutomationCommandRegistry& registry,
     }
     ui::LibraryMutationOperations* mutations = host->library_mutations();
     const QString                  scope     = params.value("scope").toString();
+    // The schema admits 'keep' and 'trash' only: an agent has no permanent delete (FP11).
+    const bool trash_mounted_files = params.value("mounted_files").toString() == u"trash";
+    if (trash_mounted_files && scope != QStringLiteral("project")) {
+      SendAutomationParamError(reply, QStringLiteral("/mounted_files"),
+                               QStringLiteral("'trash' needs the scope 'project'"));
+      return;
+    }
+    // A mounted current folder gives 'disk': a delete of files there is a delete from the
+    // project. Without 'trash' the scope there is 'album', the link removal that the mounted
+    // folder rules refuse.
+    QString current_scope = mutations->DeleteScope();
+    if (current_scope == QStringLiteral("disk")) {
+      current_scope = trash_mounted_files ? QStringLiteral("project") : QStringLiteral("album");
+    }
     std::optional<sl_element_id_t> album_id;
     if (params.contains("folder_id")) {
       if (scope != QStringLiteral("album")) {
@@ -1563,11 +1615,11 @@ auto RegisterAutomationLibraryCommands(AutomationCommandRegistry& registry,
         return;
       }
       album_id = AutomationElementIdOf(params.value("folder_id"));
-    } else if (scope != mutations->DeleteScope()) {
+    } else if (scope != current_scope) {
       SendAutomationOwnerError(
           reply, AutomationErrorCode::Rejected,
           QStringLiteral("The current folder gives the delete scope '%1', not '%2'.")
-              .arg(mutations->DeleteScope(), scope));
+              .arg(current_scope, scope));
       return;
     }
     // The delete runs on a worker. Only one delete runs at a time, so the next
@@ -1582,7 +1634,9 @@ auto RegisterAutomationLibraryCommands(AutomationCommandRegistry& registry,
     const QVariantMap started =
         album_id.has_value()
             ? mutations->StartDeleteTargetsInFolder(TargetEntries(*rows), *album_id)
-            : mutations->StartDeleteTargets(TargetEntries(*rows));
+            : mutations->StartDeleteTargetsWithMountedFiles(
+                  TargetEntries(*rows), trash_mounted_files ? ui::MountedFileRule::kTrash
+                                                            : ui::MountedFileRule::kKeep);
     if (!started.value(QStringLiteral("started")).toBool()) {
       QObject::disconnect(*finished);
       // A task that holds the photos (a mark, rating, or paste adjustments batch, another

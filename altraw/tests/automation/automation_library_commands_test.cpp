@@ -14,10 +14,15 @@
 #include <QStringList>
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "app/mount_file_operation.hpp"
+#include "app/mount_service.hpp"
 #include "app/project_service.hpp"
 #include "app/sleeve_service.hpp"
 #include "automation/automation_protocol.hpp"
@@ -1428,6 +1433,231 @@ TEST_F(AutomationLibraryCommandsTest, LinkImportAndDeleteWithFolderIdUseThatFold
                                                  {"folder_id", 999999}})),
             QStringLiteral("unknown_folder"));
   EXPECT_EQ(PhotoTotal(session, album_id), 1);
+}
+
+// Mounted File Operations Plan, FO3 (#1623): library.delete deletes the file of a mounted photo
+// only with `mounted_files: "trash"`.
+
+/// The project of the `mounted_files` cases: the mounted directory `disk/Trip` with `a.jpg` and
+/// `Day1/b.jpg`, and one ordinary photo from `disk/Other/c.jpg`.
+struct MountedDeleteLibrary {
+  QString    trip;
+  QString    ordinary_file;
+  /// The two mounted photos, in ascending id order.
+  QJsonArray mounted_ids;
+  QJsonValue ordinary_id;
+};
+
+void CreateMountedDeleteLibrary(InProcessAutomationSession& session, const QString& folder,
+                                const QString& name, MountedDeleteLibrary* library) {
+  ASSERT_FALSE(session
+                   .CallResult(QStringLiteral("project.create"),
+                               QJsonObject{{"folder", folder}, {"name", name}})
+                   .isEmpty());
+  const QString disk     = QDir(folder).filePath(QStringLiteral("disk"));
+  library->trip          = disk + QStringLiteral("/Trip");
+  library->ordinary_file = disk + QStringLiteral("/Other/c.jpg");
+  WriteJpeg(library->trip + QStringLiteral("/a.jpg"), 1);
+  WriteJpeg(library->trip + QStringLiteral("/Day1/b.jpg"), 2);
+  WriteJpeg(library->ordinary_file, 3);
+  ASSERT_GT(
+      session.CallResult(QStringLiteral("library.mount"), QJsonObject{{"path", library->trip}})
+          .value("mount_id")
+          .toInt(),
+      0);
+  const QString task_id =
+      session
+          .CallResult(QStringLiteral("library.import"),
+                      QJsonObject{{"paths", QJsonArray{library->ordinary_file}}})
+          .value("task_id")
+          .toString();
+  ASSERT_FALSE(task_id.isEmpty());
+  session.CallResult(QStringLiteral("tasks.wait"),
+                     QJsonObject{{"task_id", task_id}, {"timeout_ms", 600000}});
+  library->mounted_ids = FirstMountWithIds(session).value("present_element_ids").toArray();
+  ASSERT_EQ(library->mounted_ids.size(), 2);
+  // The library root lists each photo of the project: the ordinary photo is the id that the
+  // mount does not have.
+  const QJsonArray items =
+      session.CallResult(QStringLiteral("library.list")).value("items").toArray();
+  ASSERT_EQ(items.size(), 3);
+  for (const QJsonValue& item : items) {
+    const QJsonValue id = item.toObject().value("element_id");
+    if (!library->mounted_ids.contains(id)) {
+      library->ordinary_id = id;
+    }
+  }
+  ASSERT_TRUE(library->ordinary_id.isDouble());
+}
+
+/// Replace the trash and the permanent delete of the mount service of @p session: @p trash runs
+/// for each trash command, and each permanent delete adds 1 to @p permanent_calls.
+void SetMountFileCommands(InProcessAutomationSession&                    session,
+                          std::function<bool(const std::filesystem::path&)> trash,
+                          int*                                           permanent_calls) {
+  MountFileCommands commands;
+  commands.move_to_trash      = std::move(trash);
+  commands.delete_permanently = [permanent_calls](const std::filesystem::path&) {
+    ++*permanent_calls;
+    return false;
+  };
+  session.host().project()->handler().project()->GetMountService()->SetFileCommandsForTesting(
+      std::move(commands));
+}
+
+TEST_F(AutomationLibraryCommandsTest, DeleteWithoutMountedFilesSkipsTheMountedPhoto) {
+  InProcessAutomationSession session;
+  MountedDeleteLibrary       library;
+  ASSERT_NO_FATAL_FAILURE(
+      CreateMountedDeleteLibrary(session, Folder(), QStringLiteral("delete_keep"), &library));
+  int trash_calls     = 0;
+  int permanent_calls = 0;
+  SetMountFileCommands(
+      session,
+      [&trash_calls](const std::filesystem::path&) {
+        ++trash_calls;
+        return false;
+      },
+      &permanent_calls);
+  const QJsonValue mounted = library.mounted_ids.at(0);
+
+  // No `mounted_files`, and the default by its name: the script of today deletes no file.
+  const QJsonObject result = session.CallResult(
+      QStringLiteral("library.delete"),
+      QJsonObject{{"element_ids", QJsonArray{library.ordinary_id, mounted}}, {"scope", "project"}});
+  EXPECT_EQ(result.value("deleted_ids").toArray(), QJsonArray{library.ordinary_id});
+  EXPECT_EQ(result.value("skipped_ids").toArray(), QJsonArray{mounted});
+  EXPECT_TRUE(result.value("failed_ids").toArray().isEmpty());
+  EXPECT_TRUE(result.value("file_failures").toArray().isEmpty());
+  EXPECT_EQ(RejectedError(session.Call(QStringLiteral("library.delete"),
+                                       QJsonObject{{"element_ids", QJsonArray{mounted}},
+                                                   {"scope", "project"},
+                                                   {"mounted_files", "keep"}})),
+            QStringLiteral("mounted_photo_is_present"));
+
+  EXPECT_EQ(trash_calls, 0);
+  EXPECT_EQ(permanent_calls, 0);
+  EXPECT_TRUE(QFile::exists(library.trip + QStringLiteral("/a.jpg")));
+  EXPECT_TRUE(QFile::exists(library.trip + QStringLiteral("/Day1/b.jpg")));
+  // The file of the ordinary photo stays on the disk.
+  EXPECT_TRUE(QFile::exists(library.ordinary_file));
+  EXPECT_EQ(FirstMountWithIds(session).value("present_element_ids").toArray(), library.mounted_ids);
+}
+
+TEST_F(AutomationLibraryCommandsTest, DeleteWithMountedFilesTrashRemovesThePhoto) {
+  InProcessAutomationSession session;
+  MountedDeleteLibrary       library;
+  ASSERT_NO_FATAL_FAILURE(
+      CreateMountedDeleteLibrary(session, Folder(), QStringLiteral("delete_trash"), &library));
+  // A stand-in trash: the test puts nothing into the trash of the user.
+  QStringList trashed;
+  int         permanent_calls = 0;
+  SetMountFileCommands(
+      session,
+      [&trashed](const std::filesystem::path& path) {
+        trashed.push_back(QString::fromStdWString(path.filename().wstring()));
+        return std::filesystem::remove(path);
+      },
+      &permanent_calls);
+
+  QJsonArray ids = library.mounted_ids;
+  ids.push_back(library.ordinary_id);
+  const QJsonObject result = session.CallResult(
+      QStringLiteral("library.delete"),
+      QJsonObject{{"element_ids", ids}, {"scope", "project"}, {"mounted_files", "trash"}});
+
+  EXPECT_EQ(SortedIds(result.value("deleted_ids").toArray()), SortedIds(ids));
+  EXPECT_TRUE(result.value("failed_ids").toArray().isEmpty());
+  EXPECT_TRUE(result.value("skipped_ids").toArray().isEmpty());
+  EXPECT_TRUE(result.value("file_failures").toArray().isEmpty());
+  trashed.sort();
+  EXPECT_EQ(trashed, (QStringList{QStringLiteral("a.jpg"), QStringLiteral("b.jpg")}));
+  // The command has no permanent delete.
+  EXPECT_EQ(permanent_calls, 0);
+  EXPECT_FALSE(QFile::exists(library.trip + QStringLiteral("/a.jpg")));
+  EXPECT_FALSE(QFile::exists(library.trip + QStringLiteral("/Day1/b.jpg")));
+  EXPECT_TRUE(QFile::exists(library.ordinary_file));
+  const QJsonObject mount = FirstMountWithIds(session);
+  EXPECT_TRUE(mount.value("present_element_ids").toArray().isEmpty());
+  EXPECT_EQ(mount.value("missing_count").toInt(), 0);
+  EXPECT_EQ(session.CallResult(QStringLiteral("library.list")).value("total").toInt(), 0);
+}
+
+TEST_F(AutomationLibraryCommandsTest, DeleteWithMountedFilesTrashReportsTheFileThatStays) {
+  InProcessAutomationSession session;
+  MountedDeleteLibrary       library;
+  ASSERT_NO_FATAL_FAILURE(
+      CreateMountedDeleteLibrary(session, Folder(), QStringLiteral("delete_stays"), &library));
+  // The trash of a volume with no trash: the command fails, and the file stays.
+  int permanent_calls = 0;
+  SetMountFileCommands(
+      session, [](const std::filesystem::path&) { return false; }, &permanent_calls);
+  const QJsonValue mounted = library.mounted_ids.at(0);
+  const QJsonArray expected_failures{
+      QJsonObject{{"element_id", mounted}, {"reason", "file_stays"}}};
+
+  // With another photo that the delete removes, the answer is a result.
+  const QJsonObject result =
+      session.CallResult(QStringLiteral("library.delete"),
+                         QJsonObject{{"element_ids", QJsonArray{mounted, library.ordinary_id}},
+                                     {"scope", "project"},
+                                     {"mounted_files", "trash"}});
+  EXPECT_EQ(result.value("deleted_ids").toArray(), QJsonArray{library.ordinary_id});
+  EXPECT_EQ(result.value("failed_ids").toArray(), QJsonArray{mounted});
+  EXPECT_EQ(result.value("file_failures").toArray(), expected_failures);
+
+  // With no deleted photo, the answer is the error -32007 with the same list.
+  const auto failed = session.Call(
+      QStringLiteral("library.delete"),
+      QJsonObject{
+          {"element_ids", QJsonArray{mounted}}, {"scope", "project"}, {"mounted_files", "trash"}});
+  ASSERT_EQ(ErrorCode(failed), AutomationErrorCode::Failed);
+  EXPECT_EQ(failed->error->data.toObject().value("file_failures").toArray(), expected_failures);
+
+  EXPECT_EQ(permanent_calls, 0);
+  EXPECT_TRUE(QFile::exists(library.trip + QStringLiteral("/a.jpg")));
+  EXPECT_TRUE(QFile::exists(library.trip + QStringLiteral("/Day1/b.jpg")));
+  EXPECT_EQ(FirstMountWithIds(session).value("present_element_ids").toArray(), library.mounted_ids);
+}
+
+TEST_F(AutomationLibraryCommandsTest, DeleteRejectsAnUnknownMountedFilesValue) {
+  InProcessAutomationSession session;
+  MountedDeleteLibrary       library;
+  ASSERT_NO_FATAL_FAILURE(
+      CreateMountedDeleteLibrary(session, Folder(), QStringLiteral("delete_value"), &library));
+  int trash_calls     = 0;
+  int permanent_calls = 0;
+  SetMountFileCommands(
+      session,
+      [&trash_calls](const std::filesystem::path&) {
+        ++trash_calls;
+        return false;
+      },
+      &permanent_calls);
+  const QJsonValue mounted = library.mounted_ids.at(0);
+
+  // An agent has no permanent delete: the value is no member of the schema.
+  for (const char* value : {"permanent", "Trash", ""}) {
+    EXPECT_EQ(ErrorCode(session.Call(QStringLiteral("library.delete"),
+                                     QJsonObject{{"element_ids", QJsonArray{mounted}},
+                                                 {"scope", "project"},
+                                                 {"mounted_files", value}})),
+              AutomationErrorCode::InvalidParams)
+        << value;
+  }
+  // `trash` applies to a delete from the project only.
+  EXPECT_EQ(ErrorCode(session.Call(QStringLiteral("library.delete"),
+                                   QJsonObject{{"element_ids", QJsonArray{mounted}},
+                                               {"scope", "album"},
+                                               {"mounted_files", "trash"}})),
+            AutomationErrorCode::InvalidParams);
+
+  EXPECT_EQ(trash_calls, 0);
+  EXPECT_EQ(permanent_calls, 0);
+  EXPECT_TRUE(QFile::exists(library.trip + QStringLiteral("/a.jpg")));
+  EXPECT_TRUE(QFile::exists(library.trip + QStringLiteral("/Day1/b.jpg")));
+  EXPECT_EQ(FirstMountWithIds(session).value("present_element_ids").toArray(), library.mounted_ids);
+  EXPECT_EQ(session.CallResult(QStringLiteral("library.list")).value("total").toInt(), 3);
 }
 
 }  // namespace
