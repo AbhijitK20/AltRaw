@@ -11,7 +11,7 @@ are merged. This plan replaces its decisions D1 and P7 for two operations: the d
 of a photo file. Its other decisions stay.
 
 Tracking issue: [#1620](https://github.com/zidage/AltRaw/issues/1620). Phase issues:
-FO1 #1621, FO2 #1622, FO3 #1623, FO4 #1624.
+FO1 #1621, FO2 #1622, FO3 #1623, FO4 #1626, FO5 #1624.
 
 Source audit revision: `c12393a5b` on `main`.
 
@@ -47,6 +47,7 @@ The user approved these decisions on 2026-12-19.
 | FD4 | The operation applies to the file of the photo only. A file with the same base name (a sidecar of another application, the JPEG of a RAW and JPEG pair) stays. AltRaw has no rule for such files. |
 | FD5 | The delete moves the file to the trash of the operating system. The dialog has the check box **Delete permanently**. Only a checked box deletes a file permanently. Many users have no trash on a drive, so the permanent delete must be available. |
 | FD6 | The confirmation dialog states the loss in strong words. |
+| FD7 | The user moves a photo with a drag from the Library grid to a folder. The Library gets a photo drag. A menu command with a folder dialog in place of the drag is rejected. |
 
 ### 1.3 Decisions made in this plan
 
@@ -65,6 +66,10 @@ The user approved these decisions on 2026-12-19.
 | FP11 | The automation command `library.delete` deletes the file of a mounted photo only with the new parameter `mounted_files: "trash"`. It has no permanent delete. The new command `library.mount.move` moves photos. | An agent script that exists today must not start to delete files. An agent cannot read the warning of FD6. |
 | FP12 | `ReadOnlyFileMapping` opens the file with `FILE_SHARE_DELETE` on Windows. | Without the flag, a metadata read of AltRaw blocks its own delete or move of that file. |
 | FP13 | In a mounted folder and at the library root, the menu item of a mounted photo is **Delete from Disk...**. In an ordinary collection, **Remove from Album** stays and removes the link only. | The label shows the effect before the dialog opens. |
+| FP14 | A press on a photo tile starts the photo drag. The rubber band starts from the space between tiles, or from any point with a selection modifier. | One press cannot start both. File managers and photo applications use this rule. Today a press on a tile starts the rubber band; the modifier keeps a band that starts on a tile. |
+| FP15 | The photo drag is a drag inside the window (`Drag.Internal`) with the key `application/x-altraw-photos`. It carries no file URL. | A system drag with file URLs lets another application answer with a move and delete the files. The drop areas for local files (`text/uri-list`) do not take the photo drag. |
+| FP16 | A drop of photos on an ordinary collection links them, for ordinary and mounted photos. | A drag that works only for mounted folders would have no meaning on the other rows. The link is the existing **Add to** operation. |
+| FP17 | A drop that moves files asks no confirmation. | Section 2.2: no file is replaced, the move stays in the mount, and a drag back restores the state. |
 
 ### 1.4 Rejected options that must not return
 
@@ -75,6 +80,8 @@ The user approved these decisions on 2026-12-19.
 - A copy and a delete of the source as a move between volumes.
 - A delete or a move of companion files.
 - `std::filesystem::rename` and `QFile::rename` for the move. Both can replace the destination.
+- A menu command with a folder dialog as the way to move a photo (FD7).
+- A system drag of photos with file URLs (FP15).
 
 ---
 
@@ -161,38 +168,65 @@ Result messages, in the snackbar of the Library:
 A message gives the name of the trash of the platform. Several results give one message for each
 result, in the order of the table.
 
-### 2.2 Move a mounted photo
+### 2.2 Photo drag in the Library
 
-The image menu has the item **Move to Folder...** below **Add to**. It is enabled when the clicked
-photo is a mounted photo whose file is present. It is absent for an ordinary photo.
+The user drags photos from the Library grid and drops them on a folder. The Library has no photo
+drag today. This plan adds it for each photo, ordinary and mounted (FD7).
 
-The command opens the **Move to Folder** dialog:
+**Start of a drag**
 
-```text
-+----------------------------------------------+
-|  Move to Folder                              |
-|                                              |
-|  v  2026 Japan                               |
-|        Day 1                                 |
-|        Day 2                 (current)       |
-|        Selects                               |
-|                                              |
-|                    [ Cancel ]  [ Move 12 ]   |
-+----------------------------------------------+
-```
+| Press | Pointer moves more than 8 px | Result |
+| --- | --- | --- |
+| On a photo tile, no selection modifier | yes | A photo drag starts |
+| On a star, on the stack control of a tile | yes or no | As today: no drag |
+| On the space between tiles, or outside the tiles | yes | The rubber band, as today |
+| Anywhere, with a selection modifier (`library.extendSelection`, `library.toggleSelection`) | yes | The rubber band that adds to the selection, as today |
 
-- The tree shows the mount root and the mounted folders of the mount of the clicked photo. It
-  reuses `CollectionPickerTree`.
-- The folder that holds the clicked photo has the mark `current` and cannot be selected.
-- The confirm button is disabled until a folder is selected. Its label is `Move` or `Move %1`.
-- The command applies to the photos of the selection that are present photos of the same mount.
-  The other photos of the selection stay, and the result message gives their count.
+- The dragged photos are the selection when the selection holds the pressed photo. If not, the
+  pressed photo becomes the selection and is the one dragged photo. This is the target rule of
+  the image menu (`LibraryMutationOperations::ResolveTargets`).
+- A drag does not start while an agent has control, or while the interaction policy refuses a
+  change of the library.
+- The drag image follows the pointer: the thumbnail of the pressed photo, 96 px on its long side,
+  with the count of the dragged photos in a badge when the count is more than 1.
+- The Escape key and a release outside a drop target end the drag with no change.
+- The drag is inside the AltRaw window. A drag to another application is not part of this plan.
+
+**Drop targets**
+
+The targets are the rows of the Collections panel and the folder tiles above the photos of a
+folder view (`LibraryFolderSection`).
+
+| Target | Condition | Result of the drop | Cursor |
+| --- | --- | --- | --- |
+| Ordinary collection | always | The dragged photos get a link to the collection. This is **Add to**. | Link |
+| Mounted folder or mount root | The pressed photo is a present photo of the same mount, the folder is not the folder of the pressed photo, and the mount is online | The files of the dragged photos move to the directory of the folder (section 2.3) | Move |
+| Mounted folder or mount root | Another condition | none | Not allowed |
+| **All Photos**, **Library**, a section header, a volume row | always | none | Not allowed |
+
+- The target under the pointer that takes the drop shows the drop highlight of the file drop.
+- A collapsed row under the pointer for the spring delay (700 ms) expands.
+- The tree scrolls while the pointer is in the top or the bottom 24 px of the list, as for the
+  file drop.
+- The target rule reads the pressed photo only. Each other dragged photo takes its own result: a
+  photo that is not a present photo of the mount of the destination stays, and the result message
+  gives the count.
+- A drop that moves files has no confirmation dialog. A move replaces no file (FP5), stays inside
+  the mount, and a drag back restores the first state.
+
+### 2.3 Move a mounted photo
+
+A drop on a mounted folder (section 2.2) and the automation command `library.mount.move` move
+photos.
+
+- The command applies to the dragged photos that are present photos of the mount of the
+  destination.
 - The file keeps its name. The photo keeps its element, its edit history, its Versions, its
   marks, and its links to ordinary collections. Its mounted folder becomes the destination.
-- The tree shows the folders that the last scan stored. A directory with no supported image file
-  has no folder and is no destination. The creation of a directory is not part of this plan.
+- The destinations are the folders that the last scan stored. A directory with no supported image
+  file has no folder and is no destination. The creation of a directory is not part of this plan.
 
-Result messages:
+Result messages, in the snackbar of the Library:
 
 | Result | Message |
 | --- | --- |
@@ -203,7 +237,7 @@ Result messages:
 | Another failure | `%1 files could not be moved. Another application uses them, or the folder is read-only.` |
 | Photos of another mount, missing photos, ordinary photos | `%1 photos are not in this mounted folder and stay.` |
 
-### 2.3 Data rules
+### 2.4 Data rules
 
 - **Identity.** The element id and the image id of a moved photo stay. A deleted photo is
   removed as **Remove Missing Photos** removes a missing photo: the element, its links, its
@@ -220,7 +254,7 @@ Result messages:
 - **File names.** The move keeps the name of the file on the disk, in its stored spelling. The
   comparison uses names in Unicode NFC, as the listing does.
 
-### 2.4 Asynchronous behavior
+### 2.5 Asynchronous behavior
 
 - The delete of mounted photos runs in the delete worker of `ImageController`, in the
   `ImageDelete` background task of the whole delete. The worker starts when no scan worker writes
@@ -251,7 +285,7 @@ Result messages:
 | Image metadata (`image/metadata`) | The share mode of `ReadOnlyFileMapping` on Windows. |
 | Mount service (`app`) | `DeleteFiles` and `MoveFiles`: check, command, read, comparison, apply. |
 | Album backend (`ui/alcedo_main/album_backend`) | The mounted part of the delete job; the move command; the scan request after an operation. |
-| QML (`ui/alcedo_main/qml`) | The delete dialog with the check box, the menu labels, the Move to Folder dialog, the result messages. |
+| QML (`ui/alcedo_main/qml`) | The delete dialog with the check box, the menu labels, the photo drag of the grid, the photo drop targets, the result messages. |
 | Automation | `library.delete` parameter `mounted_files`; command `library.mount.move`. |
 | Documents | `docs/mounted_folders.md`; the alcedo-skills command reference. |
 
@@ -265,8 +299,8 @@ Result messages:
   file, as today.
 - A restore command for a file in the trash. The user restores it with the file manager, and the
   scan imports it as a new photo (FD3).
-- A photo drag from the grid to the Collections panel. The Library has no photo drag today
-  (section 4.1).
+- A photo drag to another application, and a photo drag from the editor filmstrip (FP15).
+- A new order of the photos of a collection by a drag inside the grid.
 
 ### 3.3 Related plans
 
@@ -297,8 +331,10 @@ Result messages:
 | Delete menu | `AppDialogs.qml`, `clickedPhotoStaysMounted()` | Disables the item for a mounted photo at the root and in a mounted folder. | Labels and rules of section 2.1. |
 | Delete dialog | `DeleteConfirmDialog.qml` | Fixed title `Confirm Deletion`, fixed label `Delete`, no check box. Used for photos, collections, and Remove Missing Photos. | Title, label, and check box properties. |
 | Result to QML | `ImageActionsController.qml`, `handleDeleteFinished` | Shows a snackbar only when `success` is false. | The messages of section 2.1. |
-| Photo drag | none | The Library grid has no photo drag. Photos reach a collection through **Add to** (`ImageContextMenu.qml`, `CollectionTree.ordinaryRows`). | None. The move uses a menu item. |
-| Folder picker | `CollectionPickerTree.qml` | The tree of the Import Folder dialog. | Reuse with the rows of one mount. |
+| Photo drag | none | The Library grid has no photo drag. Photos reach a collection through **Add to** (`ImageContextMenu.qml`, `CollectionTree.ordinaryRows`), which calls `ImageController::AddImagesToFolder`. | The drag of section 2.2. |
+| Grid input | `ThumbnailGridView.qml`, the `MouseArea` `overlay` (`thumbnailGridView_inputOverlay`) | One overlay takes each press for the classic and the justified layout. A left press that moves more than 8 px starts the rubber band at any point (`beginRubberBandDrag`). `cardIndexAt` gives the tile under a point. | The start rule of section 2.2. |
+| Row drops | `CollectionsPanel.qml`: `fileDropArea` (keys `text/uri-list`), `canTakeFileDrop`, `updateFileDropTarget`, `autoScroll`; the collection row drag (`canDropOn`, `finishDrag`) | A local file drop imports into the row. A row drag moves a collection. Both refuse a mounted row through `structureEditable`. | A drop area for the photo drag. |
+| Folder tiles | `LibraryFolderSection.qml` in `ThumbnailGridView.qml` | The child folders of the shown folder, above the photos; a click opens the folder. | The tiles take the photo drop. |
 | Mount commands | `FolderController::Start*`, `ui/alcedo_main/album_backend/folder_controller_mount.cpp` | Each command checks `MountCommandRefusal`, runs through `RunMountOperation`, and reports through `ReportMountCommand`. | `StartMoveMountedPhotos`. |
 | Automation | `library_commands.cpp` (`library.delete`), `mount_commands.cpp` | `library.delete` answers `skipped_ids` for mounted photos. | `mounted_files`; `library.mount.move`. |
 | Tests | `MountServiceTest`, `AlbumBrowseServiceMountTest`, `AlbumBackendImageDeleteTest`, `FolderControllerMountTest`, `AutomationLibraryCommandsTest`, `SourceFileUtilsTest` | `AlbumBackendImageDeleteTest` has no mounted case. No test checks `skipped_ids` for a mounted photo. | New tests in each phase. |
@@ -426,7 +462,8 @@ AltRaw stops after a command and before the apply step
 | --- | --- |
 | `include/utils/file/source_file_commands.hpp`, `utils/file/source_file_commands.cpp` | The three commands and their platform branches. |
 | `tests/utils/source_file_commands_test.cpp` | `SourceFileCommandsTest`. |
-| `ui/alcedo_main/qml/MoveToFolderDialog.qml` | The dialog of section 2.2. |
+| `ui/alcedo_main/qml/PhotoDragSource.qml` | The item that carries the photo drag: the `Drag` attached properties, the drag image, and the count badge. |
+| `ui/alcedo_main/qml/PhotoDropArea.qml` | The `DropArea` for the key of the photo drag, shared by the Collections panel and the folder tiles. |
 
 Each other change is in a current file of section 4.1.
 
@@ -485,16 +522,17 @@ The boolean of a command is for the log only. The service decides from the read 
 | FO1 | File commands on three platforms; share mode of the file mapping | `utils/file`, `image/metadata` | none | 500 to 800 | planned |
 | FO2 | `MountService::DeleteFiles` and `MoveFiles` | `app` | FO1 | 900 to 1400 | planned |
 | FO3 | Delete from Disk in the Library and in automation | album backend, QML, automation, documents | FO2 | 900 to 1500 | planned |
-| FO4 | Move to Folder in the Library and in automation | album backend, QML, automation, documents | FO2 | 800 to 1300 | planned |
+| FO4 | Photo drag in the Library; a drop on an ordinary collection links the photos | QML, album backend | none | 700 to 1200 | planned |
+| FO5 | A drop on a mounted folder moves the files; `library.mount.move` | album backend, QML, automation, documents | FO2, FO4 | 700 to 1200 | planned |
 
-FO3 and FO4 do not depend on each other. Each phase is one pull request. FO2 is one phase because
+FO4 needs no other phase of this plan. FO3 and FO5 do not depend on each other. Each phase is one pull request. The drag is two phases because the link by a drop is complete without the file operations, and one phase could pass 2000 lines. FO2 is one phase because
 the two operations share the check, the read, and the apply function.
 
 ---
 
 ## 8. Detailed phases
 
-Read `AGENTS.md` and each skill that applies again before a phase starts. FO3 and FO4 need
+Read `AGENTS.md` and each skill that applies again before a phase starts. FO3, FO4, and FO5 need
 `.agents/skills/alcedo-qml-ui/SKILL.md`.
 
 ### FO1. File commands and the share mode of the file mapping
@@ -882,33 +920,166 @@ ctest --test-dir build/debug -R 'AlbumBackendImageDeleteTest|AutomationLibraryCo
 
 Not filled.
 
-### FO4. Move to Folder in the Library and in automation
+### FO4. Photo drag in the Library and the link by a drop
 
 **Objective and deliverables**
 
-The Library moves the files of mounted photos through the dialog of section 2.2.
-`library.mount.move` moves photos. `docs/mounted_folders.md` describes the move.
+The user drags photos from the Library grid (section 2.2). A drop on an ordinary collection row
+or on an ordinary folder tile links the photos. A mounted target shows the "not allowed" cursor
+in this phase; FO5 gives it the move. A reviewer can drag photos in the application and can run
+the test of the target rule.
 
 **Inputs and prerequisites**
 
-FO2. `.agents/skills/alcedo-qml-ui/SKILL.md`. FO3 is not needed.
+`main` at or after `c12393a5b`. `.agents/skills/alcedo-qml-ui/SKILL.md`. No other phase.
+
+**Modules, files, and APIs**
+
+- `ui/alcedo_main/qml/ThumbnailGridView.qml`: the start rule in the `overlay` `MouseArea`; the
+  signals `photoDragStarted(item)`, `photoDragMoved(sceneX, sceneY)`, and `photoDragEnded(drop)`.
+- `ui/alcedo_main/qml/PhotoDragSource.qml` (proposed): one instance in the window overlay.
+  `Drag.dragType: Drag.Internal`, `Drag.keys: ["application/x-altraw-photos"]`, the hot spot at
+  the pointer, the drag image, and the badge.
+- `ui/alcedo_main/qml/PhotoDropArea.qml` (proposed): a `DropArea` with the key of the photo
+  drag. It asks its owner for the action of the target under the pointer, sets the cursor and
+  the highlight, and gives `photosDropped(folderId, action)`.
+- `ui/alcedo_main/qml/ImageActionsController.qml`: `dragTargets` (resolved once at the start of
+  the drag with `resolveTargets`), `dragPressedItem`, `runPhotoDrop(folderId, action)`.
+- `ui/alcedo_main/qml/CollectionsPanel.qml`: a `PhotoDropArea` over `folderList`, beside
+  `fileDropArea`; `photoDropFolderId` for the highlight; the spring expand timer; `autoScroll`
+  also runs for the photo drag.
+- `ui/alcedo_main/qml/LibraryFolderSection.qml`: each folder tile takes the photo drop.
+- `include/ui/alcedo_main/album_backend/folder_controller.hpp`, `folder_controller_mount.cpp`:
+  `Q_INVOKABLE PhotoDropAction(elementId, folderUiId) -> QString`, the target rule of
+  section 2.2. It answers `link`, `move`, or an empty string. In this phase it answers `link` or
+  an empty string.
+- `ui/alcedo_main/i18n/*.ts`: no new string in this phase when the link uses the messages of
+  **Add to**.
+
+**Data rules and invariants**
+
+- The overlay decides at the press: a tile under the pointer (`cardIndexAt`), no star, no stack
+  control, no selection modifier. Only then a move of more than the drag start distance starts
+  the photo drag. In each other case the code of the rubber band runs with no change.
+- A press on a tile that ends without a drag is the click of today: the release selects.
+- At the start of a drag on a photo that the selection does not hold, the photo becomes the
+  selection before the drag image shows.
+- The dragged photo list is read once, in C++ (`ResolveTargets`). No QML binding reads the list
+  (#1132). The badge shows its count.
+- The drag carries no id list in the drag data. The drop handler reads `dragTargets` of
+  `ImageActionsController`, which clears the list when the drag ends.
+- `PhotoDropAction` is the only place of the target rule. The QML drop areas call it; they hold
+  no copy of the rule. It reads the row of the folder and the mount id sets of
+  `ApplyMountSummaries`.
+- A drop with the action `link` calls `appModules.images.AddImagesToFolder(dragTargets,
+  folderId)`, the call of **Add to**, and shows its message.
+- The local file drop areas keep their key (`text/uri-list`). A photo drag does not enter them,
+  and a file drag does not enter a `PhotoDropArea`.
+- While a photo drag is active, the hover state of the grid (stars, edit mark) does not change,
+  and the wheel scrolls the grid.
+
+**Implementation steps**
+
+1. Add `PhotoDropAction` with the ordinary rule: `link` for an ordinary collection row that is
+   not the library root, else empty.
+2. Add `PhotoDragSource` to the window overlay of `Main.qml`. It is invisible while no drag is
+   active.
+3. Change `overlay.onPressed`, `onPositionChanged`, and `onReleased`: store whether the press
+   can start a photo drag; start the drag at the distance; move the drag source with the pointer
+   in scene coordinates; on release call `Drag.drop()`; on Escape call `Drag.cancel()`.
+4. Add `PhotoDropArea`. Put one over the tree of `CollectionsPanel` and use it in the folder
+   tiles of `LibraryFolderSection`.
+5. Add the highlight, the spring expand, and the scroll at the list edges for the photo drag.
+6. Wire `photosDropped` to `ImageActionsController.runPhotoDrop`.
+7. Refuse the start of a drag while `appModules.interactionPolicy` refuses a library change or an
+   agent has control.
+
+**Primary success call chain**
+
+```text
+overlay press on a tile -> move > 8 px
+  -> ImageActionsController: dragTargets = libraryMutations.ResolveTargets(pressed item)
+  -> PhotoDragSource: Drag.active = true, follows the pointer
+  -> PhotoDropArea (Collections panel): folders.PhotoDropAction(pressed id, row) -> "link"
+       -> row highlight, link cursor
+  -> release -> Drag.drop() -> photosDropped(folderId, "link")
+  -> ImageActionsController.runPhotoDrop -> images.AddImagesToFolder -> snackbar of Add to
+```
+
+**Primary failure and restore call chain**
+
+```text
+release over a row whose PhotoDropAction is empty, or outside each drop area, or Escape
+  -> Drag.drop() returns Qt.IgnoreAction / Drag.cancel()
+  -> dragTargets cleared; the selection stays; no backend call
+```
+
+**Tests and evidence**
+
+- `FolderControllerMountTest`:
+  - `PhotoDropActionLinksToAnOrdinaryCollection`.
+  - `PhotoDropActionRefusesTheLibraryRootAndAMountedFolder` (the mounted answer changes in FO5).
+- `CollectionsPanelQmlTest`: `AFileDragDoesNotEnterThePhotoDropArea`, with the keys of the two
+  areas, when the offscreen platform delivers the drag; recorded as skipped with the reason when
+  not.
+- The drag input itself is pure UI and gets no automated input test (`AGENTS.md`, Qt UI/QML
+  tests). The user checks in the application on Windows and macOS: the start from a tile, the
+  rubber band from a gap and with a modifier, the drag image and the badge, the highlight, the
+  spring expand, the edge scroll, Escape, the link result, and a click and a double click on a
+  tile with no drag. The check uses the classic and the justified layout.
+
+**Build and run commands**
+
+```text
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target FolderControllerMountTest CollectionsPanelQmlTest alcedo_main
+ctest --test-dir build/debug -R 'FolderControllerMountTest|CollectionsPanelQmlTest' --output-on-failure
+```
+
+**Exit criteria**
+
+- [ ] The tests above are discovered and pass, or are recorded as skipped with the reason.
+- [ ] The user confirmed the drag behavior in the application in both layouts.
+- [ ] The rubber band from a gap and with a selection modifier works as before the phase.
+- [ ] No file of a photo changed in this phase: the drop calls `AddImagesToFolder` only.
+
+**Expected diff**
+
+700 to 1200 lines.
+
+**Completion record**
+
+Not filled.
+
+### FO5. Move by a drop on a mounted folder, and `library.mount.move`
+
+**Objective and deliverables**
+
+A drop of photos on a mounted folder moves their files (sections 2.2 and 2.3).
+`library.mount.move` moves photos. `docs/mounted_folders.md` describes the photo drag and the
+move.
+
+**Inputs and prerequisites**
+
+FO2 and FO4. `.agents/skills/alcedo-qml-ui/SKILL.md`. FO3 is not needed.
 
 **Modules, files, and APIs**
 
 - `include/ui/alcedo_main/album_backend/folder_controller.hpp`,
   `folder_controller_mount.cpp`:
   `StartMoveMountedPhotos(element_ids, folder_ui_id, done) -> refusal text`, and the
-  `Q_INVOKABLE MoveMountedPhotos(targets, folderUiId)`. `MountFolderOfPhoto(elementId)` gives the
-  mount id and the folder of a photo for the dialog.
-- `ui/alcedo_main/qml/MoveToFolderDialog.qml` (proposed), `ImageContextMenu.qml`,
-  `AppDialogs.qml`, `ImageActionsController.qml`: the item, the dialog, the messages.
-- `ui/alcedo_main/qml/CollectionTree.js`: `mountRows(rows, mountId)`, the rows of one mount.
+  `Q_INVOKABLE MoveMountedPhotos(targets, folderUiId)`. `PhotoDropAction` gets the mounted rule
+  of section 2.2.
+- `ui/alcedo_main/qml/ImageActionsController.qml`: `runPhotoDrop` calls `MoveMountedPhotos` for
+  the action `move` and shows the messages of section 2.3.
 - `ui/alcedo_main/automation/commands/mount_commands.cpp`: `library.mount.move`.
-- Translations and `docs/mounted_folders.md`: a section "Move a photo to another folder"; the
-  rule list of mounted collections.
+- Translations and `docs/mounted_folders.md`: a section "Drag photos to a folder"; the rule list
+  of mounted collections; the sentence in the Mounted Folder Plan, section 2.3, about a drag to
+  an ordinary row is now true.
 
 **Data rules and invariants**
 
+- `PhotoDropAction` answers `move` when the photo is in the present id set of a mount, the row
+  has that mount id, the row is not the home folder of the photo, and the mount is not offline.
 - `StartMoveMountedPhotos` uses `MountCommandRefusal`, `RunMountOperation`, and
   `ReportMountCommand`, as the other mount commands do.
 - The UI entry refuses while an agent has control (`UserStateChangeRefusal`), as the delete does.
@@ -920,6 +1091,7 @@ FO2. `.agents/skills/alcedo-qml-ui/SKILL.md`. FO3 is not needed.
 - The done step on the UI thread: reload the mounts and the folder counts, refresh the library
   content, save the project state, request a scan of the mount. It runs also when the result has
   failures.
+- The selection after a move keeps the photos that are still in the shown folder.
 - `library.mount.move` parameters: `element_ids` (required), `folder_id` (required). Result:
   `moved_ids`, `failed` (a list of `element_id` and `reason`), `message`.
 
@@ -927,11 +1099,10 @@ FO2. `.agents/skills/alcedo-qml-ui/SKILL.md`. FO3 is not needed.
 
 1. Add `StartMoveMountedPhotos` with the worker lambda that calls `MoveFiles` and the done
    lambda of the rules above.
-2. Add `MoveMountedPhotos`, the message builder for section 2.2, and `MountFolderOfPhoto`.
-3. Add the menu item and its enabled rule (`folders.IsMountedPhoto` and not
-   `IsMissingMountedPhoto` for the clicked photo).
-4. Build `MoveToFolderDialog` from `CollectionPickerTree` with the rows of
-   `CollectionTree.mountRows`.
+2. Add `MoveMountedPhotos` and the message builder for section 2.3.
+3. Extend `PhotoDropAction` and its tests.
+4. Extend `runPhotoDrop` for the action `move`. The move cursor and the highlight come from
+   `PhotoDropArea` of FO4 with no change.
 5. Add the automation command with its schemas.
 6. Update the translations and the user document. Open the pull request for the command
    reference of alcedo-skills.
@@ -939,9 +1110,10 @@ FO2. `.agents/skills/alcedo-qml-ui/SKILL.md`. FO3 is not needed.
 **Primary success call chain**
 
 ```text
-ImageContextMenu "Move to Folder..." -> MoveToFolderDialog -> confirmed(folder)
-  -> FolderController::MoveMountedPhotos -> StartMoveMountedPhotos
-  -> MountScanCoordinator::RunMountOperation -> worker: MountService::MoveFiles
+photo drag -> PhotoDropArea: folders.PhotoDropAction -> "move" -> release
+  -> ImageActionsController.runPhotoDrop -> FolderController::MoveMountedPhotos
+  -> StartMoveMountedPhotos -> MountScanCoordinator::RunMountOperation
+  -> worker: MountService::MoveFiles
   -> UI thread: ReloadMounts, folder counts, content refresh, SaveProjectState, RequestScan
   -> snackbar "Moved 12 photos."
 ```
@@ -958,6 +1130,8 @@ MountService::MoveFiles -> failures {kNameTaken x 2}, element_ids {10 photos}
 **Tests and evidence**
 
 - `FolderControllerMountTest`:
+  - `PhotoDropActionMovesToAnotherFolderOfTheMountOfThePhoto`.
+  - `PhotoDropActionRefusesTheHomeFolderAnotherMountAnOfflineMountAndAnOrdinaryPhoto`.
   - `MoveMountedPhotosMovesTheFileAndKeepsThePhoto`: the file is in the destination directory;
     the element id is equal; the row counts of both folders changed.
   - `MoveToATakenNameReportsTheFileAndKeepsBothPhotos`.
@@ -968,8 +1142,7 @@ MountService::MoveFiles -> failures {kNameTaken x 2}, element_ids {10 photos}
   - `MountMoveRejectsAFolderThatIsNotMounted`.
 - `MountScanCoordinatorTest`: `AMoveOperationWaitsForARunningScan`, when no current case covers
   the order of an operation and a scan.
-- No QML input test. The user checks the menu item, the dialog, and the messages in the
-  application on Windows and macOS.
+- The user checks the move by a drop and the messages in the application on Windows and macOS.
 
 **Build and run commands**
 
@@ -981,12 +1154,13 @@ ctest --test-dir build/debug -R 'FolderControllerMountTest|AutomationLibraryComm
 **Exit criteria**
 
 - [ ] Each test above is discovered and passes.
-- [ ] The user confirmed the dialog and the messages in the application.
-- [ ] `docs/mounted_folders.md` describes the move and its limits (one mount, no replace).
+- [ ] The user confirmed the move by a drop and the messages in the application.
+- [ ] `docs/mounted_folders.md` describes the photo drag, the move, and its limits (one mount,
+      no replace).
 
 **Expected diff**
 
-800 to 1300 lines.
+700 to 1200 lines.
 
 **Completion record**
 
@@ -1006,10 +1180,13 @@ Not filled.
 | Delete a selection with ordinary and mounted photos | The ordinary files stay; the mounted files are deleted | FO3 |
 | Delete while the mount is offline | No command; the photos stay | FO2, FO3 |
 | `library.delete` with no `mounted_files` | The mounted photo is in `skipped_ids`; the file stays | FO3 |
-| Move a photo to another folder of the mount | The file is in the directory; the photo keeps its edits, marks, and links | FO2, FO4 |
-| Move to a folder that has the file name | The file stays; both photos are unchanged | FO1, FO2, FO4 |
+| Drag photos to an ordinary collection | The photos have a link to the collection; no file changed | FO4 |
+| Drag from the space between tiles, or with a selection modifier | The rubber band selects, as before the plan | FO4 |
+| Drag a photo to a mounted folder of another mount, or an ordinary photo to a mounted folder | The cursor shows "not allowed"; the drop changes nothing | FO4, FO5 |
+| Drag a photo to another folder of its mount | The file is in the directory; the photo keeps its edits, marks, and links | FO2, FO5 |
+| Drag to a folder that has the file name | The file stays; both photos are unchanged | FO1, FO2, FO5 |
 | Move one of two files with equal content | The requested photo moves | FO2 |
-| Move the last photo out of a folder | The scan after the move removes the mounted folder | FO4 |
+| Move the last photo out of a folder | The scan after the move removes the mounted folder | FO5 |
 | AltRaw stops between the command and the apply step | The next scan: a deleted file is a missing photo, a moved file is the same photo | FO2 |
 | A scan after an operation | No change | FO2 |
 | Reopen the project after an operation | Paths, states, and counts are equal to the disk | FO2 |
@@ -1022,7 +1199,7 @@ Not filled.
 - No fallback without authorization: the permanent delete runs only with the checked box (FD5,
   FP8). The steps of FP6 are a decision of this plan with its evidence.
 - No new consistency mechanism: the plan adds no version, token, or stale-result check
-  (section 2.4).
+  (section 2.5).
 - Data updates go through the owner: `MountService` for mounted files, `SleeveServiceImpl` for
   the tree, `MountStore` for the source records.
 - No duplicate data model: no stored intent, no copy of the mount state (FP3).
@@ -1102,3 +1279,7 @@ Remaining defects or unavailable platforms:
 | Read of the disk | The `ReadMountDirectoryFile` calls for the paths of an operation after its commands. |
 | Mounted file rule | The delete request value `keep`, `trash`, or `permanent` for the mounted photos of the request. |
 | `mounted_files` | The parameter of `library.delete`: `keep` (default) or `trash`. |
+| Photo drag | A drag of photos from the Library grid inside the AltRaw window, with the key `application/x-altraw-photos`. |
+| Pressed photo | The photo under the pointer at the press that starts a photo drag. |
+| Drag start distance | 8 px, the distance of the rubber band today. |
+| Spring delay | 700 ms over a collapsed row before it expands. |
