@@ -59,3 +59,17 @@ target_include_directories(SourceFileUtilsTest PUBLIC ${ALCEDO_INCLUDE_DIR})
 target_link_libraries(SourceFileUtilsTest PRIVATE SourceFileUtils GTest::gtest_main)
 gtest_discover_tests(SourceFileUtilsTest PROPERTIES LABELS "ci_core_flow;mounted_folder")
 alcedo_register_test_target(SourceFileUtilsTest core ci_core)
+
+# The move, trash, and delete commands for a source file of the user
+# (mounted_file_operations_plan.md), on real files and with the trash of the platform.
+add_executable(SourceFileCommandsTest
+    ${ALCEDO_TEST_ROOT}/utils/source_file_commands_test.cpp)
+target_include_directories(SourceFileCommandsTest PUBLIC ${ALCEDO_INCLUDE_DIR})
+if(WIN32)
+    # The file mapping of the metadata readers is a private header of the image module.
+    target_include_directories(SourceFileCommandsTest PRIVATE ${ALCEDO_SRC_DIR})
+endif()
+target_link_libraries(SourceFileCommandsTest
+    PRIVATE SourceFileCommands SourceFileUtils GTest::gtest_main)
+gtest_discover_tests(SourceFileCommandsTest PROPERTIES LABELS "ci_core_flow;mounted_folder")
+alcedo_register_test_target(SourceFileCommandsTest core ci_core)
