@@ -3,19 +3,22 @@
 Date: 2026-12-19
 
 Status: **in work**. FO1, FO2, FO3, and FO4 have their completion records (2026-12-19), and FO5
-has its record (2026-12-20). The manual checks of FO3, FO4, and FO5 by the user are open.
+has its record (2026-12-20). The manual checks of FO3, FO4, and FO5 by the user are open. FO6 and
+FO7, the move of a folder, are planned (revision of 2026-12-20).
 
 Parent: [Roadmap](../../README.md).
 
 Direct prerequisite: the [Mounted Folder Plan](mounted_folder_plan.md), phases MF1 to MF8, which
 are merged. This plan replaces its decisions D1 and P7 for two operations: the delete and the move
-of a photo file. Its other decisions stay.
+of a photo file. It replaces its decision D6 for one operation: the move of a folder inside its
+mount (FD8). Its other decisions stay.
 
 Tracking issue: [#1620](https://github.com/zidage/AltRaw/issues/1620). It is a backlog: its
-Backlog section has one entry for each phase, FO1 to FO5, with the steps of the phase. A phase
+Backlog section has one entry for each phase, FO1 to FO7, with the steps of the phase. A phase
 gets its own issue when its work starts.
 
-Source audit revision: `c12393a5b` on `main`.
+Source audit revision: `c12393a5b` on `main` for FO1 to FO5. For FO6 and FO7: `ae694c97f` on
+`feat/mounted-photo-move`, the branch of FO5.
 
 Unless a path starts with `altraw/` or `docs/`, it is relative to `altraw/src/`.
 Test paths are relative to `altraw/`.
@@ -50,6 +53,7 @@ The user approved these decisions on 2026-12-19.
 | FD5 | The delete moves the file to the trash of the operating system. The dialog has the check box **Delete permanently**. Only a checked box deletes a file permanently. Many users have no trash on a drive, so the permanent delete must be available. |
 | FD6 | The confirmation dialog states the loss in strong words. |
 | FD7 | The user moves a photo with a drag from the Library grid to a folder. The Library gets a photo drag. A menu command with a folder dialog in place of the drag is rejected. |
+| FD8 | The user moves a folder of a mounted folder to another folder of the same mount (request of 2026-12-20). The directory moves on the disk with each entry that it holds. This replaces D6 of the Mounted Folder Plan for the move of a folder. |
 
 ### 1.3 Decisions made in this plan
 
@@ -72,6 +76,14 @@ The user approved these decisions on 2026-12-19.
 | FP15 | The photo drag is a drag inside the window (`Drag.Internal`) with the key `application/x-altraw-photos`. It carries no file URL. | A system drag with file URLs lets another application answer with a move and delete the files. The drop areas for local files (`text/uri-list`) do not take the photo drag. |
 | FP16 | A drop of photos on an ordinary collection links them, for ordinary and mounted photos. | A drag that works only for mounted folders would have no meaning on the other rows. The link is the existing **Add to** operation. |
 | FP17 | A drop that moves files asks no confirmation. | Section 2.2: no file is replaced, the move stays in the mount, and a drag back restores the state. |
+| FP18 | The user moves a folder with a drag of its row in the Collections panel to another row of the same mount. No menu command and no folder dialog do the move. | FD7 decided this for the photo. The Collections panel has the row drag for ordinary collections already. |
+| FP19 | A folder move is one exclusive rename of the directory. AltRaw gives no command for an entry below the directory. | One call of the file system moves the directory with all its entries, or it moves nothing. No state with a part of the files in each directory can occur. The files that are no photos move with their directory; this is the move of the directory and no handling of companion files (FD4). |
+| FP20 | A folder move never merges two directories, and it gives the directory no new name. When the destination directory has an entry with the name, or the destination folder of the library has a child folder with the name, the folder stays. | FP5. A merge needs a command for each file and can end with a part of the files moved. A folder that holds only missing photos has no directory on the disk; a directory that takes its path would mix the photos of two folders. |
+| FP21 | The moved folder keeps its folder element, its child folders, and its photos. The missing photos of the folder move with it: their recorded path gets the new directory. | The selected folder and the expanded rows stay valid. The rules of the scan (remove the old folder, add a new folder) would give a new element id and would leave the missing photos in a folder with no directory. |
+| FP22 | The library changes when the command answered that it moved the directory and the read of the disk shows no entry at the old path and a directory at the new path. Then the apply step writes the new directory into the recorded path of each mounted file of the folder. It reads no file and no listing; the source records stay. The ordinary scan that follows compares each file at its new path. | The comparison of FP2 pairs a lost record with a new path by the fingerprint, which is a read of each file of the folder. The exclusive rename proves that the destination name was free before the command, so each entry below the new path came with the directory. The answer of the command alone still changes nothing (section 1.4): the read is required too. |
+| FP23 | The check of FP4 for each file does not run before a folder move. The checks are: the root directory is on the recorded volume, the path of the folder is a directory and no link, and the directory of the destination folder exists. | The rename changes no file. A file that another application changed or added moves with the directory, and the scan reads it at its new path. |
+| FP24 | A folder move is refused while a task locks a photo of the folder (the lock that the delete reads). | On Windows, an open handle of a file below the directory makes the rename fail (section 4.4). On macOS and Linux, the rename would succeed and change the path of a file that a task reads. One rule on each platform. |
+| FP25 | The automation command `library.mount.move_folder` moves a folder. `library.folder.move` still refuses a mounted folder. | FP11: an agent script that exists today must not start to change the directories of the user. |
 
 ### 1.4 Rejected options that must not return
 
@@ -84,6 +96,10 @@ The user approved these decisions on 2026-12-19.
 - `std::filesystem::rename` and `QFile::rename` for the move. Both can replace the destination.
 - A menu command with a folder dialog as the way to move a photo (FD7).
 - A system drag of photos with file URLs (FP15).
+- A folder move that merges into a directory of the same name, or that moves the files one at a
+  time (FP19, FP20).
+- A remove and a new creation of the folder element for a folder move of the application (FP21).
+- A fingerprint read of each file of a moved folder in the operation (FP22).
 
 ---
 
@@ -241,6 +257,76 @@ Result messages, in the snackbar of the Library:
 | Another failure | `%1 files could not be moved. Another application uses them, or the folder is read-only.` |
 | Photos of another mount, missing photos, ordinary photos | `%1 photos are not in this mounted folder and stay.` |
 
+### 2.3a Move a folder of a mounted folder
+
+A drag of a mounted row of the Collections panel and the automation command
+`library.mount.move_folder` move a folder (FD8, FP18).
+
+```text
+Disk
+  Trip 2026                 <- mount root: a destination, no source
+    Day 1                   <- press and drag this row ...
+    Day 2
+      Selects               <- ... release on this row: Trip 2026/Day 2/Selects/Day 1
+  Archive                   <- another mount: not a destination
+Library
+  Portfolio                 <- ordinary collection: not a destination
+```
+
+- **Source.** A mounted row that is not the root row of its mount. The mount is not offline. The
+  press and the drag start distance are those of the collection drag today.
+- **Destination.** The root row or a mounted row of the same mount. It is not the parent of the
+  source, not the source, and not a row below the source.
+- **Feedback.** The row drag of ordinary collections today gives it: the drag label with the name
+  of the folder and the highlight of the destination row. A row that is no destination gets no
+  highlight, and a release on it changes nothing. Escape cancels the drag.
+- **No confirmation** (FP17): no entry is replaced, the folder stays in its mount, and a drag back
+  restores the state.
+- **Result in the tree.** The row of the moved folder is below the destination row, with its child
+  rows and its photo counts. The destination row is expanded, and the moved row is shown. When
+  the shown folder is the moved folder or a folder below it, it stays the shown folder.
+- **Result for the photos.** Each photo of the folder keeps its element, its edit history, its
+  Versions, its marks, and its links to ordinary collections. A missing photo of the folder stays
+  missing, in the moved folder (FP21).
+- **Rows that exist.** A directory with no supported image file at any depth has no row (Mounted
+  Folder Plan, section 2.4). It is no source and no destination. It still moves as an entry of a
+  moved directory.
+- **Keyboard and accessibility.** The move has no key command, as the move of an ordinary
+  collection has none today. `library.mount.move_folder` is the way to move a folder with no
+  pointer.
+
+The rows give no explanatory text. A refused start of the drag (agent control, an import that
+runs, an offline mount) shows no drag label.
+
+Result messages, in the snackbar of the Library. `%1` is the name of the folder:
+
+| Result | Message |
+| --- | --- |
+| The folder moved | `Moved the folder "%1".` |
+| The name is taken in the destination (FP20) | `The folder "%1" stays: the destination has a folder with the same name.` |
+| The directory is not at its path, or the path is a link | `The folder "%1" changed on the disk. The mounted folder is read again. Try the move again.` |
+| The destination is on another volume | `The folder "%1" stays: the destination is on another volume.` |
+| A task locks a photo of the folder (FP24) | `The folder "%1" stays: a task uses a photo in it.` |
+| Another failure | `The folder "%1" could not be moved. An application uses a file in it, or the folder is read-only.` |
+
+Data rules of the folder move:
+
+- **Identity.** The element id of the folder, of each child folder, and of each photo stays
+  (FP21). The image ids stay.
+- **Name.** The directory keeps its name in its spelling on the disk. The folder element keeps
+  its name.
+- **Recorded paths.** The new `Image.image_path` of a file is the path of the destination
+  directory, the name of the moved directory, and the path elements of the file below the moved
+  directory in their stored spelling. The source record of a file does not change.
+- **Order of one operation.** Checks (FP23, FP20), command, read of the two paths, apply (FP22).
+  The apply step writes the tree first and `Image.image_path` second, the order of the scan.
+- **No new stored field.** The project file version stays.
+
+Asynchronous behavior: the folder move runs on the worker of
+`MountScanCoordinator::RunMountOperation`, after the running scan, as the photo move does
+(section 2.5). It has no cancel: it is one call of the file system. The UI backend requests an
+ordinary scan of the mount after it.
+
 ### 2.4 Data rules
 
 - **Identity.** The element id and the image id of a moved photo stay. A deleted photo is
@@ -285,18 +371,25 @@ Result messages, in the snackbar of the Library:
 
 | Module | Responsibility |
 | --- | --- |
-| Source file utilities (`utils/file`) | The three file commands: exclusive move in one volume, move to the trash, permanent delete. |
+| Source file utilities (`utils/file`) | The three file commands: exclusive move in one volume, move to the trash, permanent delete. The directory command: exclusive move of a directory in one volume (FO6). |
 | Image metadata (`image/metadata`) | The share mode of `ReadOnlyFileMapping` on Windows. |
-| Mount service (`app`) | `DeleteFiles` and `MoveFiles`: check, command, read, comparison, apply. |
-| Album backend (`ui/alcedo_main/album_backend`) | The mounted part of the delete job; the move command; the scan request after an operation. |
-| QML (`ui/alcedo_main/qml`) | The delete dialog with the check box, the menu labels, the photo drag of the grid, the photo drop targets, the result messages. |
-| Automation | `library.delete` parameter `mounted_files`; command `library.mount.move`. |
+| Mount service (`app`) | `DeleteFiles` and `MoveFiles`: check, command, read, comparison, apply. `MoveFolder`: checks, command, read, apply (FO6). |
+| Mount tree (`app/mount_tree`) | The move of one mounted folder element to another folder of its mount (FO6). |
+| Album backend (`ui/alcedo_main/album_backend`) | The mounted part of the delete job; the move command; the folder move command (FO7); the scan request after an operation. |
+| QML (`ui/alcedo_main/qml`) | The delete dialog with the check box, the menu labels, the photo drag of the grid, the photo drop targets, the result messages. The drag of a mounted row of the Collections panel (FO7). |
+| Automation | `library.delete` parameter `mounted_files`; command `library.mount.move`; command `library.mount.move_folder` (FO7). |
 | Documents | `docs/mounted_folders.md`; the alcedo-skills command reference. |
 
 ### 3.2 Explicit exclusions
 
-- Create, rename, move, or delete of a directory. The Mounted Folder Plan decision D6 stays.
-- A move to another mount, to another volume, or out of the mounted directory (FP1).
+- Create, rename, or delete of a directory. The Mounted Folder Plan decision D6 stays for these
+  operations. The move of a folder inside its mount is in the scope (FD8).
+- A move of the root directory of a mount. **Locate** and **Unmount** own the root directory.
+- A merge of two directories (FP20).
+- A drag of a folder tile of the Library grid. The row of the Collections panel is the drag
+  source of a folder.
+- A move to another mount, to another volume, or out of the mounted directory (FP1). The rule
+  applies to a photo and to a folder.
 - The copy of a dropped file into a mounted directory (Mounted Folder Plan, P10).
 - Companion files (FD4).
 - A delete of the file of an ordinary photo. The library delete of an ordinary photo keeps the
@@ -310,9 +403,9 @@ Result messages, in the snackbar of the Library:
 
 | Plan | Relation |
 | --- | --- |
-| [Mounted Folder Plan](mounted_folder_plan.md) | Extends. Replaces D1 and P7 for delete and move. Uses the comparison, the apply step, the hold, and the mount operation worker. |
+| [Mounted Folder Plan](mounted_folder_plan.md) | Extends. Replaces D1 and P7 for delete and move. Replaces D6 for the move of a folder inside its mount. Uses the comparison, the apply step, the hold, and the mount operation worker. |
 | [Storage Query Boundary Plan](storage_query_boundary_plan.md) | Depends on. This plan adds no SQL statement. |
-| [CLI and MCP Automation Plan](../automation/cli_mcp_automation_plan.md) | Extends with one parameter and one command. |
+| [CLI and MCP Automation Plan](../automation/cli_mcp_automation_plan.md) | Extends with one parameter and two commands. |
 
 ---
 
@@ -402,6 +495,55 @@ No call needed a `QCoreApplication`.
 
 `QFile::rename` is not used: on Unix its last step is a plain `rename()`.
 
+### 4.4 Source and measurements for the folder move (FO6, FO7)
+
+Source at `ae694c97f`:
+
+| Area | Current owner and path | Current behavior | Required change |
+| --- | --- | --- | --- |
+| File commands | `utils/file/source_file_commands.cpp` | Each command refuses a directory, a symbolic link, and an NTFS junction | A command for a directory: `MoveSourceDirectoryExclusive` |
+| Command port | `MountFileCommands`, `app/mount_file_operation.hpp` | Three functions for files | A fourth member for the directory command |
+| Folders of a mount | `BuildMountScanChangeList`, step 6 (`app/mount_scan_change_list.cpp`) | A directory with a listed file at any depth has a folder. A folder with no listed file, no missing photo, and no unverified record is removed. The folder of a moved directory is removed, and a new folder with a new element id is added | none. The operation moves the folder element before the scan runs |
+| Directory moved outside AltRaw | The same comparison | Each file is a lost record and a new path. The comparison reads the fingerprint of each file with the byte size of a lost record | none |
+| Tree writes of a mount | `ApplyMountTreeChanges`, `app/mount_tree.cpp` | Add folders, place files, remove folders. No operation moves a folder | `MoveMountFolder` in the same file |
+| Move of a collection | `FileSystem::MoveFolder` (`sleeve/sleeve_filesystem.cpp`); `SleeveServiceImpl::MoveFolder` | The file system function moves a folder element with its subtree and refuses a move into the own subtree. The service function refuses a mounted folder and a mounted parent (`kMountedFolderStructureIsReadOnly`) | The service check stays. `MoveMountFolder` calls the file system function |
+| Recorded paths | `WriteMountImageLocations`, `app/mount_change_apply.cpp` | Writes `Image.image_path` and the file name of a list of images in one pool sync | Called by the apply step of the folder move |
+| Row drag | `ui/alcedo_main/qml/CollectionsPanel.qml`: the press handler, `canDropOn`, `finishDrag` | The drag starts only for a row with `structureEditable`. `canDropOn` refuses a mounted source and a mounted destination. `finishDrag` calls `FolderController::MoveFolder` and gets a boolean | A mounted row that is no mount root starts the drag. `canDropOn` gets the rule of section 2.3a. `finishDrag` calls the new command for a mounted source |
+| Row fields | `FolderController::AddMountFields` | `mountId`, `mountRoot`, `mountOffline`, `structureEditable` | none |
+| Locks | `InteractionPolicyController::DeleteImageRefusal(elementId)` | One answer for one element id, on the UI thread | none. The command reads it for each photo of the folder |
+| Photos of one folder | `MountStore::ReadFileLocationsOfMount` | The location of each file of a mount. No function gives the files below one folder | `MountService::ReadFileIdsBelowFolder` |
+| Automation | `library.folder.move` (`folder_commands.cpp`) | Answers `mounted_folder_structure_is_read_only` for a mounted folder | none. `library.mount.move_folder` is a new command in `mount_commands.cpp` |
+
+Measured on Windows 11 (10.0.22635), NTFS fixed disks, with `MoveFileExW` and no flag, on
+2026-12-20. The directory `A` held one file and one child directory with one file.
+
+| Case | Result |
+| --- | --- |
+| Move to a free name in another directory of the volume | Moved |
+| The destination is an empty directory, a directory with a file, or a file | Error 183 (`ERROR_ALREADY_EXISTS`). Each entry stays |
+| The destination is inside the source | Error 5 (`ERROR_ACCESS_DENIED`) |
+| The parent of the destination is absent | Error 3 (`ERROR_PATH_NOT_FOUND`) |
+| The destination is on another volume | Error 17 (`ERROR_NOT_SAME_DEVICE`) |
+| A file below the directory has an open handle with read, write, and delete sharing | Error 5. The directory stays. The same result for a file in the child directory, and for a file with a mapped view |
+| A child directory has an open handle with read, write, and delete sharing | Error 5 |
+| The moved directory itself, the root directory, or the parent of the destination has an open directory handle with read, write, and delete sharing | Moved |
+| The moved directory has an open handle without delete sharing, or it is the current directory of a process | Error 32 (`ERROR_SHARING_VIOLATION`) |
+| The source is an NTFS junction | The call moves the junction. The directory that it names stays |
+
+Consequences:
+
+- An open file below the directory blocks the move on Windows with each share mode. FP12 does not
+  help here. The thumbnail read, the decode, and the fingerprint read of AltRaw are such handles
+  while they run.
+- Error 5 does not tell an open file from a directory that the user cannot write. One message
+  covers both.
+- The command must refuse a junction and a symbolic link before the call, as the file commands
+  do.
+
+Not measured: `renamex_np` with `RENAME_EXCL` on macOS and `renameat2` with `RENAME_NOREPLACE` on
+Linux for a directory, on APFS, exFAT, FAT32, and ext4; a network share on Windows. FO6 step 1
+measures them and records the results here.
+
 ---
 
 ## 5. Target architecture
@@ -435,6 +577,15 @@ FO2 added `MountFileFailure` (element id and reason) as the entry of `failures`,
 `MountFileDeletion`, the result of the delete run before the removal of the photos. `kFileChanged`
 is also the reason of a missing photo whose file is at its path again, and of a move whose file
 is not at its path.
+
+Types of the folder move (FO6):
+
+| Type | Purpose | Fields |
+| --- | --- | --- |
+| `MountFolderMoveStatus` | The result of one folder move. A file failure reason belongs to one photo; a folder move has one result for the folder. | `kMoved`, `kAlreadyInFolder`, `kIntoOwnSubtree`, `kNameTaken`, `kOtherVolume`, `kFolderChanged`, `kFolderStays` |
+| `MountFolderMoveResult` | The status, and the count of the photos whose recorded path changed. It lives until the caller reported it. | `status`, `photo_count` |
+
+`SourceFileMoveStatus` is the answer of the directory command too.
 
 ### 5.3 Data flow
 
@@ -484,6 +635,38 @@ a storage write of the apply step fails
 AltRaw stops after a command and before the apply step
   -> the same result as a storage failure: the next scan reads the disk
 ```
+
+### 5.5 Flow of a folder move (FO6, FO7)
+
+Owners: `MountService::MoveFolder` owns the checks, the command, the read, and the apply step.
+`MoveMountFolder` (mount tree) changes the tree in memory, and `SleeveServiceImpl` syncs it.
+`FolderController` owns the refusals of the UI thread, the lock read, and the done step.
+
+```text
+FolderController::StartMoveMountedFolder (UI thread)
+  -> refusals: agent control, import, offline mount, mount root, own subtree
+  -> RunMountOperation: MountService::ReadFileIdsBelowFolder          (worker, reads only)
+  -> UI thread: InteractionPolicyController::DeleteImageRefusal for each id (FP24)
+  -> RunMountOperation: MountService::MoveFolder                      (worker)
+       checks (FP23, FP20) -> MoveSourceDirectoryExclusive -> read of the two paths
+       -> SleeveServiceImpl::MoveMountFolder -> WriteMountImageLocations
+  -> UI thread: folder tree, counts, content refresh, SaveProjectState, RequestScan, message
+```
+
+Failure flow:
+
+| Failure | State after it | Report |
+| --- | --- | --- |
+| A check fails | Nothing changed | The status (`kNameTaken`, `kFolderChanged`, `kAlreadyInFolder`, `kIntoOwnSubtree`) |
+| The command fails | Nothing changed | `kNameTaken`, `kOtherVolume`, or `kFolderStays` from the answer |
+| The command answers that it moved, and the read does not show the move | The library is unchanged | `kFolderStays`. The scan that follows reads the disk |
+| The tree write fails after the command | The directory moved; the library has the old state | `MountOperationError` with `kStorageFailure`. The scan pairs each file by its fingerprint and applies its folder rules |
+| The write of `Image.image_path` fails after the tree write | The folder element moved; a part of the paths is old | `kStorageFailure`. The scan pairs the files with an old path and places them in the folder of their directory |
+| AltRaw stops between the command and the apply step | The directory moved; the library has the old state | none. The next scan pairs each file by its fingerprint. The folder gets a new element (FP3) |
+
+The time between the lock read and the operation has no lock. A task that takes a photo of the
+folder in that time meets the state of the photo move of FO5: on Windows the rename fails, on
+macOS and Linux the path of the photo changes. This plan adds no mechanism for it.
 
 ---
 
@@ -553,6 +736,64 @@ the root folder or a mounted folder of the mount. That call changes nothing. `Mo
 The boolean of a command is for the log only. The service decides from the read of the disk
 (FD2).
 
+### 6.3 Proposed files and APIs of the folder move (FO6, FO7)
+
+| File | Content |
+| --- | --- |
+| `tests/app/mount_service_folder_move_test.cpp` (proposed, FO6) | `MountServiceFolderMoveTest`, with the fixture `tests/support/mount_file_operation_fixture.hpp`, in the target `MountServiceTest`. |
+| `include/ui/alcedo_main/album_backend/mounted_folder_move.hpp`, `ui/alcedo_main/album_backend/mounted_folder_move.cpp` (proposed, FO7) | The names of the statuses for automation and the message of each result (section 2.3a). |
+
+Each other change is in a current file.
+
+```cpp
+// utils/file/source_file_commands.hpp
+// Moves the directory `source` to `destination` in one volume. Never replaces an entry and never
+// merges. Refuses a symbolic link and an NTFS junction. Changes one directory entry.
+auto MoveSourceDirectoryExclusive(const std::filesystem::path& source,
+                                  const std::filesystem::path& destination) -> SourceFileMoveStatus;
+
+// app/mount_file_operation.hpp: the port gets one member.
+std::function<SourceFileMoveStatus(const std::filesystem::path&,
+                                   const std::filesystem::path&)> MountFileCommands::move_directory_exclusive;
+
+// app/mount_tree.hpp
+// Moves the mounted folder of `directory` below the folder of `destination_directory` (empty for
+// the mount root) in memory. The folder keeps its element, its child folders, and its links.
+// Throws std::runtime_error when a directory has no folder of the mount, or when the destination
+// folder has a child folder with the name.
+void MoveMountFolder(FileSystem& fs, sl_element_id_t root_folder_id, mount_id_t mount_id,
+                     const std::wstring& directory, const std::wstring& destination_directory);
+
+// app/sleeve_service.hpp: MoveMountFolder with the same parameters; it syncs and returns SyncResult.
+
+// app/mount_service.hpp
+struct MountFolderMoveRequest {
+  mount_id_t      mount_id              = 0;
+  sl_element_id_t folder_id             = 0;  // A mounted folder of the mount, not its root.
+  sl_element_id_t destination_folder_id = 0;  // The root folder or a mounted folder of the mount.
+};
+auto MountService::MoveFolder(const MountFolderMoveRequest& request) -> MountFolderMoveResult;
+// The element id of each mounted file whose home folder is `folder_id` or a folder below it.
+// Reads only.
+auto MountService::ReadFileIdsBelowFolder(mount_id_t mount_id, sl_element_id_t folder_id)
+    -> std::vector<sl_element_id_t>;
+
+// ui/alcedo_main/album_backend/folder_controller.hpp
+using MountedFolderMoveDone = std::function<void(std::exception_ptr, const MountedFolderMove&)>;
+auto FolderController::StartMoveMountedFolder(mount_id_t mount_id, sl_element_id_t folder_id,
+                                              sl_element_id_t destination_folder_id,
+                                              MountedFolderMoveDone done) -> QString;  // Refusal text.
+Q_INVOKABLE QString FolderController::MoveMountedFolder(uint folderUiId, uint newParentFolderUiId);
+```
+
+`MoveFolder` changes state. It throws `MountOperationError` with `kUnknownMount`,
+`kDirectoryUnreachable`, `kFolderNotInMount` (also for the root folder as the source), or
+`kStorageFailure`. A refused call changes nothing. `ReadFileIdsBelowFolder` throws
+`kUnknownMount` and `kFolderNotInMount`.
+
+`MountedFolderMove` holds the `MountFolderMoveResult` and the flag `photo_locked` of FP24. No
+existing type holds both.
+
 ---
 
 ## 7. Phase summary
@@ -564,9 +805,14 @@ The boolean of a command is for the log only. The service decides from the read 
 | FO3 | Delete from Disk in the Library and in automation | album backend, QML, automation, documents | FO2 | 900 to 1500 | implemented, 2026-12-19; manual check open |
 | FO4 | Photo drag in the Library; a drop on an ordinary collection links the photos | QML, album backend | none | 700 to 1200 | implemented, 2026-12-19; manual check open |
 | FO5 | A drop on a mounted folder moves the files; `library.mount.move` | album backend, QML, automation, documents | FO2, FO4 | 700 to 1200 | implemented, 2026-12-20; manual check open |
+| FO6 | The directory command on three platforms; `MountService::MoveFolder` | `utils/file`, `app` | FO2 | 900 to 1400 | planned |
+| FO7 | A drag of a mounted row moves the folder; `library.mount.move_folder` | album backend, QML, automation, documents | FO5, FO6 | 700 to 1200 | planned |
 
 FO4 needs no other phase of this plan. FO3 and FO5 do not depend on each other. Each phase is one pull request, and FO2 is two: its diff passed the limit of its section, so the move is the second pull request. The drag is two phases because the link by a drop is complete without the file operations, and one phase could pass 2000 lines. FO2 is one phase because
-the two operations share the check, the read, and the apply function.
+the two operations share the check, the read, and the apply function. The folder move is two
+phases because the service part is complete and testable without the drag, and one phase could
+pass 2000 lines. FO7 needs FO5 for the fixture of the album backend tests and for the pattern of
+the mount command with a result message.
 
 ---
 
@@ -2106,6 +2352,301 @@ expected range was 700 to 1200 lines.
 
 ---
 
+### FO6. The directory command and the folder move in the mount service
+
+**Objective and deliverables**
+
+`MoveSourceDirectoryExclusive` moves a directory on Windows, macOS, and Linux and never replaces
+or merges. `MountService::MoveFolder` moves a mounted folder to another folder of its mount: the
+directory on the disk, the folder element, and the recorded path of each photo of the folder
+(section 2.3a). A reviewer can observe both through the named tests. No user interface changes.
+
+**Inputs and prerequisites**
+
+FO2 (the port, `MountFileOperationRun`, the fixtures). The measurements of section 4.4.
+`.agents/skills/alcedo-storage` when the work reads or changes a store.
+
+**Modules, files, and APIs**
+
+- `include/utils/file/source_file_commands.hpp`, `utils/file/source_file_commands.cpp`:
+  `MoveSourceDirectoryExclusive`, with the platform branches of the file move.
+- `include/app/mount_file_operation.hpp`, `app/mount_file_operation.cpp`: the port member
+  `move_directory_exclusive`, the types of section 5.2, and `MountFileOperationRun::MoveFolder`.
+- `include/app/mount_tree.hpp`, `app/mount_tree.cpp`: `MoveMountFolder`.
+- `include/app/sleeve_service.hpp`, `app/sleeve_service.cpp`: `MoveMountFolder` with the sync.
+- `include/app/mount_service.hpp`, `app/mount_service.cpp`: `MoveFolder` and
+  `ReadFileIdsBelowFolder`, with the operation lock, the mount read, and the volume check of
+  `MoveFiles`.
+- `tests/utils/source_file_commands_test.cpp`, `tests/app/mount_tree_test.cpp`,
+  `tests/app/mount_service_folder_move_test.cpp`
+  (proposed).
+
+**Data rules and invariants**
+
+- The command runs only for a path below the root directory of the mount, and the destination is
+  below the same root directory.
+- `kAlreadyInFolder`: the destination folder is the parent of the folder. `kIntoOwnSubtree`: the
+  destination is the folder or a folder below it. Both come before each read of the disk.
+- `kFolderChanged`: the path of the folder is absent, is no directory, or is a link.
+- `kNameTaken` with no command: the destination folder of the library has a child folder with the
+  name of the folder (FP20). The comparison of the names is the comparison of the folder names of
+  the tree.
+- The directory of the destination folder must exist: else `kDirectoryUnreachable`, as
+  `MoveFiles` answers.
+- The apply step runs only for the answer `kMoved` with a read that shows no entry at the old
+  path and a directory at the new path (FP22). Each other combination gives `kFolderStays`, or the
+  status of the answer (`kNameTaken`, `kOtherVolume`), and changes no library data.
+- The apply step moves the folder element first. Then it writes `Image.image_path` of each file of
+  `ReadFileLocationsOfMount` whose path is below the old directory, present or missing, with
+  `WriteMountImageLocations`. It writes no source record and reads no file.
+- A file of the mount whose recorded path is not below the root directory keeps its path. The
+  scan places it.
+- `MoveFolder` requests no scan and invalidates no thumbnail. The caller requests the scan, as
+  for `MoveFiles`.
+- No stored intent (FP3). No new table, column, or project file version.
+
+**Implementation steps**
+
+1. Measure the exclusive rename of a directory on macOS (APFS, exFAT, FAT32) and on Linux (ext4)
+   with the cases of section 4.4, and on one network share on Windows when one is available.
+   Record each result in section 4.4. Record an unavailable volume as unavailable. Stop when a
+   platform merges or replaces a directory through the exclusive call.
+2. Add `MoveSourceDirectoryExclusive`. It refuses a path that is no directory and a path that is
+   a link, and it writes the platform error of a failure to the log. On a volume that refuses the
+   exclusive rename (`ENOTSUP`, `EINVAL`), it follows FP6: read the destination name, then the
+   plain rename. Record in the header comment what the plain rename does for an existing empty
+   directory on that platform.
+3. Add the port member and its default.
+4. Add `MoveMountFolder` and the service function with the sync. The function reads the folders
+   with `ReadMountFolders` and calls `FileSystem::MoveFolder`.
+5. Add `MountFileOperationRun::MoveFolder` with the order of section 2.3a, and
+   `MountService::MoveFolder`.
+6. Add `MountService::ReadFileIdsBelowFolder`.
+7. Measure `MoveFolder` for a folder with 5000 photos in a debug build and record the time of the
+   apply step in the completion record. The value is evidence; this plan sets no limit for it.
+
+The step must not change the comparison of the scan, `ApplyMountChanges`, or the checks of
+`SleeveServiceImpl::MoveFolder`.
+
+**Primary success call chain**
+
+```text
+MountService::MoveFolder (operation lock)
+  -> mount record, volume check, folders of the mount
+  -> MountFileOperationRun::MoveFolder
+       checks: own subtree, parent, name in the destination folder, directory and no link
+       -> commands.move_directory_exclusive(old path, new path) -> kMoved
+       -> read: no entry at the old path, a directory at the new path
+       -> SleeveServiceImpl::MoveMountFolder -> sync
+       -> WriteMountImageLocations for each file below the old directory
+  -> MountFolderMoveResult {kMoved, photo_count}
+```
+
+**Primary failure and restore call chain**
+
+```text
+commands.move_directory_exclusive -> kFailed (an open file below the directory, Windows error 5)
+  -> read: a directory at the old path
+  -> no tree write, no path write
+  -> MountFolderMoveResult {kFolderStays, 0}; the folder, its photos, and the disk are unchanged
+```
+
+**Tests and evidence**
+
+- `SourceFileCommandsTest`:
+  - `DirectoryMoveTakesEachEntryToTheNewPath`.
+  - `DirectoryMoveRefusesATakenName`: an empty directory, a directory with a file, and a file as
+    the destination; each entry stays.
+  - `DirectoryMoveRefusesALink`: a symbolic link, and a junction on Windows; the named directory
+    stays.
+  - `DirectoryMoveReportsAnOpenFileBelowTheDirectory` (Windows): `kFailed`, the directory stays.
+  - `DirectoryMoveRefusesAFile`.
+- `MountTreeTest`: `MoveMountFolderKeepsTheElementItsChildFoldersAndItsLinks`;
+  `MoveMountFolderRefusesANameOfTheDestinationFolder`.
+- `MountServiceFolderMoveTest`:
+  - `MoveFolderMovesTheDirectoryAndKeepsTheFolderAndThePhotos`: the files are at the new path;
+    the element ids of the folder, of a child folder, and of the photos are equal;
+    `Image.image_path` has the new directory; the source records are equal.
+  - `MoveFolderTakesTheMissingPhotosOfTheFolder`: the photo stays missing, with the new path.
+  - `MoveFolderTakesTheFilesThatAreNoPhotos`.
+  - `MoveFolderToTheMountRoot`.
+  - `MoveFolderRefusesATakenDirectoryName`: no merge; each file stays.
+  - `MoveFolderRefusesANameOfAFolderWithOnlyMissingPhotos`: no command runs.
+  - `MoveFolderRefusesItsOwnSubtreeAndItsParent`.
+  - `MoveFolderRefusesTheMountRootAndAFolderOfAnotherMount`: `kFolderNotInMount`.
+  - `MoveFolderLeavesTheLibraryWhenTheCommandFails`: a port that fails.
+  - `MoveFolderLeavesTheLibraryWhenTheCommandAnswersMovedAndTheDirectoryStays`: a port that
+    answers `kMoved` and moves nothing.
+  - `MoveFolderReportsADirectoryThatIsGone`: `kFolderChanged`, no command.
+  - `AScanAfterAFolderMoveChangesNothing`: the change list is empty and reads no fingerprint.
+  - `AScanCompletesAFolderMoveWhoseApplyStepDidNotRun`: a port that moves the directory, and an
+    apply step that the test does not run through `MoveFolder`; the photos keep their element
+    ids after the scan.
+  - `MoveFolderWithAChangedFileKeepsThePhotoAndTheScanReportsTheChange`.
+  - `ReopenAfterAFolderMoveShowsTheNewPaths`.
+  - `ReadFileIdsBelowFolderGivesThePhotosOfTheFolderAndOfItsChildFolders`.
+
+**Build and run commands**
+
+```text
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target SourceFileCommandsTest MountTreeTest MountServiceTest
+ctest --test-dir build/debug -R 'SourceFileCommandsTest|MountServiceFolderMoveTest|MountTreeTest' --output-on-failure
+```
+
+The macOS and Linux runs of `SourceFileCommandsTest` use the wrappers of FO1.
+
+**Exit criteria**
+
+- [ ] Section 4.4 has the measured results of macOS and Linux, or the record "unavailable".
+- [ ] Each test above is discovered and passes on Windows.
+- [ ] `SourceFileCommandsTest` passes on macOS and Linux, or the platform is recorded as
+      unavailable.
+- [ ] The completion record has the time of the apply step for 5000 photos.
+
+**Expected diff**
+
+900 to 1400 lines.
+
+**Completion record**
+
+Not filled. Use the template of section 13.
+
+---
+
+### FO7. Move a folder by a drag of its row, and `library.mount.move_folder`
+
+**Objective and deliverables**
+
+A drag of a mounted row of the Collections panel to another row of its mount moves the folder
+(section 2.3a). `library.mount.move_folder` moves a folder. `docs/mounted_folders.md` describes
+the folder move and its limits.
+
+**Inputs and prerequisites**
+
+FO5 and FO6. `.agents/skills/alcedo-qml-ui/SKILL.md`.
+
+**Modules, files, and APIs**
+
+- `include/ui/alcedo_main/album_backend/folder_controller.hpp`, `folder_controller_mount.cpp`:
+  `StartMoveMountedFolder`, `MoveMountedFolder`, and the signal `MountedFolderMoveFinished` with
+  its lower-case twin, as the photo move has.
+- `mounted_folder_move.hpp`, `mounted_folder_move.cpp` (proposed): `MountFolderMoveStatusName`
+  and `MountedFolderMoveMessage`.
+- `ui/alcedo_main/qml/CollectionsPanel.qml`: the press handler, `canDropOn`, and `finishDrag`.
+- `ui/alcedo_main/qml/ImageActionsController.qml`: the `Connections` of the photo move shows the
+  message of the folder move too.
+- `ui/alcedo_main/automation/commands/mount_commands.cpp`: `library.mount.move_folder`.
+- `ui/alcedo_main/i18n/alcedo_main_zh_CN.ts`, `alcedo_main_en.ts`: the six messages, by hand.
+- `docs/mounted_folders.md`; the command reference of alcedo-skills.
+
+**Data rules and invariants**
+
+- The drag starts for a row with a mount id that is no mount root and whose mount is not offline,
+  and for each row that starts it today.
+- `canDropOn` for a mounted source: the destination has the mount id of the source; it is not the
+  parent of the source; it is not the source or a row below it. For an ordinary source the rule of
+  today stays, so an ordinary collection does not move into a mount and a mounted folder does not
+  move into a collection.
+- `StartMoveMountedFolder` uses `MountCommandRefusal` and `UserStateChangeRefusal`, as
+  `StartMoveMountedPhotos` does. It answers a refusal text for the mount root, an offline mount,
+  and a folder of another mount.
+- The lock read runs on the UI thread between the two operations of section 5.5. One locked
+  photo refuses the move, and no command runs.
+- The done step on the UI thread, when the folder moved: reload the folder tree and the counts,
+  refresh the library content, save the project state. It requests a scan of the mount for each
+  result, also for a failure. Then it emits the message.
+- The shown folder stays the shown folder: its element id did not change.
+- `finishDrag` expands the destination row and shows the moved row after the message of a move
+  arrived. The command is asynchronous, so the boolean result of today is not used for a mounted
+  source.
+- `library.mount.move_folder` parameters: `folder_id` (required), `parent_folder_id` (required).
+  Result: `moved` (boolean), `reason` (`already_in_folder`, `into_own_subtree`, `name_taken`,
+  `other_volume`, `folder_changed`, `folder_stays`, `photo_locked`; absent when `moved` is true),
+  `folder_id`, `photo_count`, `message`. Error -32002 with `folder_not_mounted`,
+  `unknown_folder`, or `folder_not_in_mount`.
+
+**Implementation steps**
+
+1. Add `StartMoveMountedFolder` with the two operations and the lock read between them.
+2. Add `MoveMountedFolder`, the status names, and the messages.
+3. Change the press handler, `canDropOn`, and `finishDrag` of the Collections panel.
+4. Show the message in the Library.
+5. Add the automation command with its schemas.
+6. Update the translations and the user document: a section "Move a folder", the rule list of
+   mounted collections, and the command in the Automation section. Open the pull request for the
+   command reference of alcedo-skills.
+
+The step must not change the drag of ordinary collections, the photo drag, or
+`library.folder.move`.
+
+**Primary success call chain**
+
+```text
+press and drag of a mounted row -> CollectionsPanel.canDropOn -> release on a row of the mount
+  -> finishDrag -> FolderController::MoveMountedFolder -> StartMoveMountedFolder
+  -> worker: MountService::ReadFileIdsBelowFolder
+  -> UI thread: no lock
+  -> worker: MountService::MoveFolder -> kMoved
+  -> UI thread: folder tree, counts, content refresh, SaveProjectState, RequestScan
+  -> snackbar "Moved the folder "Day 1"."; the destination row is expanded
+```
+
+**Primary failure and restore call chain**
+
+```text
+MountService::MoveFolder -> kNameTaken
+  -> UI thread: RequestScan
+  -> snackbar "The folder "Day 1" stays: the destination has a folder with the same name."
+  -> the tree, the photos, and the disk are unchanged
+```
+
+**Tests and evidence**
+
+- `FolderControllerMountTest`, with `tests/ui/mounted_library_fixture.hpp`:
+  - `MoveMountedFolderMovesTheDirectoryAndKeepsTheRowId`: the directory is at the new path; the
+    row of the folder has the destination as its parent and its element id; the photo counts of
+    the rows are equal.
+  - `MoveMountedFolderKeepsTheShownFolder`.
+  - `MoveMountedFolderToATakenNameReportsTheFolderAndChangesNothing`.
+  - `MoveMountedFolderIsRefusedForAMountRootAnotherMountAndAnOfflineMount`.
+  - `MoveMountedFolderIsRefusedWhileAnImportRuns`.
+  - `MoveMountedFolderIsRefusedWhileATaskLocksAPhotoOfTheFolder`: no command runs.
+  - `MoveMountedFolderRequestsAScanOfTheMount`.
+- `MountedFolderMoveMessagesTest`: `EachResultOfAFolderMoveHasItsMessage`.
+- `AutomationLibraryCommandsTest`:
+  - `MountMoveFolderReturnsTheFolderAndThePhotoCount`.
+  - `MountMoveFolderReturnsTheReasonOfAFolderThatStays`.
+  - `MountMoveFolderRejectsAFolderThatIsNotMounted`.
+  - `FolderMoveStillRefusesAMountedFolder`, when no current case states it.
+- The rules of `canDropOn` are QML with no backend call; they get no test (no test for a pure UI
+  change). The user checks them in the application.
+- The user checks on Windows and macOS: the drag of a folder, the messages, a move while the
+  Library shows the folder, and a move of a folder with a photo that is open in the editor.
+
+**Build and run commands**
+
+```text
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target FolderControllerMountTest AutomationLibraryCommandsTest
+ctest --test-dir build/debug -R 'FolderControllerMountTest|MountedFolderMoveMessagesTest|AutomationLibraryCommandsTest' --output-on-failure
+```
+
+**Exit criteria**
+
+- [ ] Each test above is discovered and passes.
+- [ ] The user confirmed the drag of a folder and the messages in the application.
+- [ ] `docs/mounted_folders.md` describes the folder move and its limits (one mount, no merge, no
+      move while a file of the folder is open).
+
+**Expected diff**
+
+700 to 1200 lines.
+
+**Completion record**
+
+Not filled. Use the template of section 13.
+
+---
+
 ## 9. Cross-phase acceptance matrix
 
 | Behavior | Expected result | Phase |
@@ -2129,6 +2670,19 @@ expected range was 700 to 1200 lines.
 | A scan after an operation | No change | FO2 |
 | Reopen the project after an operation | Paths, states, and counts are equal to the disk | FO2 |
 | A restored file from the trash | The scan imports it as a new photo with no edits | FO3, user document |
+| Drag a mounted folder to another folder of its mount | The directory is at the new path with each entry; the folder, its child folders, and its photos keep their ids, edits, marks, and links | FO6, FO7 |
+| Drag a mounted folder to the root row of its mount | The directory is in the root directory | FO6, FO7 |
+| Drag a mounted folder to a folder that has a directory with the name | The folder stays; no file moved; no directory is merged | FO6, FO7 |
+| Drag a mounted folder to a folder of the library that has a child folder with only missing photos and the name | The folder stays; no command ran | FO6 |
+| Drag a mounted folder to another mount, to an ordinary collection, or below itself; drag a mount root | No destination highlight; the release changes nothing | FO7 |
+| Move a folder with a missing photo | The photo stays missing in the moved folder | FO6 |
+| Move a folder while a file of it is open (Windows) | The folder stays; the message names the two causes | FO6, FO7 |
+| Move a folder while a task locks a photo of it | The folder stays; no command ran | FO7 |
+| Move the shown folder | The Library still shows the folder and its photos | FO7 |
+| A scan after a folder move | No change, and no fingerprint read | FO6 |
+| AltRaw stops between the directory command and the apply step | The next scan pairs each photo by its fingerprint; each photo keeps its element and its edits | FO6 |
+| Reopen the project after a folder move | The tree and the paths are equal to the disk | FO6 |
+| `library.folder.move` for a mounted folder | The refusal of today; the directory stays | FO7 |
 
 ---
 
@@ -2161,7 +2715,8 @@ expected range was 700 to 1200 lines.
 - Register each new test with `alcedo_register_test_target`.
 - A test writes its files to a temporary directory that it removes. A test that uses the real
   trash removes its item when the platform gives the location.
-- FO1 runs on Windows, macOS, and Linux. Record an unavailable platform as unavailable.
+- FO1 runs on Windows, macOS, and Linux. Record an unavailable platform as unavailable. The same
+  rule applies to the directory command of FO6.
 - Temporary logs and scripts go to `build/tmp/<task_name>/`.
 
 ---
@@ -2178,6 +2733,11 @@ expected range was 700 to 1200 lines.
 | The comparison with the records of the request pairs a wrong record | `MoveFilesOfTwoPhotosWithOneFingerprintMovesTheRequestedPhoto` fails | Stop. Correct the comparison input before the phase continues. |
 | A network volume delays the visibility of a change | A file that the read still finds after a successful command | The photo stays (`kFileStays`); the ordinary scan that follows reads the final state. |
 | A phase passes 2000 lines | The diff count during the work | Stop. Split the phase. Update this plan. |
+| A read of AltRaw (thumbnail, decode, fingerprint) holds a file of the folder open, and the folder move fails on Windows (section 4.4) | The user check of FO7: a move of a folder that the Library shows, with no task running | The folder stays, and the message is given. When the check shows the failure for an idle Library, stop: the release of the handles needs a design in this plan before FO7 ends. |
+| The exclusive rename of a directory merges or replaces on a platform or a file system | The measurement of FO6 step 1; `DirectoryMoveRefusesATakenName` | Stop. The folder move is refused on that file system until the user decides. |
+| The write of `Image.image_path` for a large folder takes long, and the operation lock holds the scans | The measurement of FO6 step 7 | Record the time. A storage function that writes the paths in one statement needs the Storage Query Boundary Plan; it is not part of FO6. |
+| A task takes a photo of the folder between the lock read and the operation | Cannot be detected by the operation | The accepted limit of section 5.5, as for the photo move. |
+| A folder element of the mount has a name that differs from its directory name (a state that no rule of the scan produces) | `MoveMountFolder` or the name check throws | Stop. Record the state. The scan owns the folder names. |
 
 Stop implementation also when the source audit of section 4 no longer matches the branch, when an
 operation needs a stored intent, or when a file command would run for a file outside the root
@@ -2221,3 +2781,7 @@ Remaining defects or unavailable platforms:
 | Pressed photo | The photo under the pointer at the press that starts a photo drag. |
 | Drag start distance | 8 px, the distance of the rubber band today. |
 | Spring delay | 700 ms over a collapsed row before it expands. |
+| Directory command | The exclusive move of a directory in one volume: one rename of the directory entry (FP19). |
+| Folder move | The move of a mounted folder, with its directory, to another folder of its mount (FD8). |
+| Read of the two paths | The reads after the directory command: is an entry at the old path, and is a directory at the new path (FP22). |
+| Mount root | The folder of the root directory of a mount. It is a destination of a folder move and no source. |
