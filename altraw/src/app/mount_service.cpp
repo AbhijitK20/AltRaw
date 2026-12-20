@@ -743,6 +743,49 @@ auto MountService::DeleteFiles(const MountFileDeleteRequest& request) -> MountFi
   return result;
 }
 
+auto MountService::MoveFiles(const MountFileMoveRequest& request) -> MountFileOperationResult {
+  std::lock_guard lock(operation_mutex_);
+  const auto      mount = FindMount(request.mount_id);
+  RequireReachableRoot(mount);
+
+  // The destination is a folder that the last scan stored; the mount root has the empty path.
+  std::optional<std::wstring> destination_directory;
+  if (request.destination_folder_id == mount.root_folder_id) {
+    destination_directory.emplace();
+  } else {
+    for (auto& folder : sleeve_service_->ReadMountFolders(mount.root_folder_id, mount.id)) {
+      if (folder.folder_id == request.destination_folder_id) {
+        destination_directory = std::move(folder.relative_path);
+        break;
+      }
+    }
+  }
+  if (!destination_directory.has_value()) {
+    throw MountOperationError(MountError::kFolderNotInMount,
+                              std::format("MountService: the folder {} is not a folder of the "
+                                          "mount {}",
+                                          request.destination_folder_id, mount.id));
+  }
+  std::error_code ec;
+  const auto      directory = MountPathBelowRoot(mount.root_path, *destination_directory);
+  if (stdfs::symlink_status(directory, ec).type() != stdfs::file_type::directory || ec) {
+    throw MountOperationError(MountError::kDirectoryUnreachable,
+                              std::format("MountService: '{}' is not a reachable directory",
+                                          conv::ToBytes(directory.wstring())));
+  }
+
+  try {
+    return MountFileOperationRun(*storage_, *sleeve_service_, *image_pool_service_, file_commands_,
+                                 mount)
+        .Move(request.element_ids, *destination_directory);
+  } catch (const std::exception& e) {
+    throw MountOperationError(
+        MountError::kStorageFailure,
+        std::format("MountService: the moved files of the mount {} were not recorded: {}", mount.id,
+                    e.what()));
+  }
+}
+
 auto MountService::ListMounts() const -> std::vector<MountSummary> {
   auto&                     mounts = storage_->GetMountStore();
   std::vector<MountSummary> summaries;

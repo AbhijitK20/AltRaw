@@ -152,7 +152,7 @@ TEST(MountCommandErrorRecordTest, CategoryFollowsTheMountError) {
   for (const MountError code :
        {MountError::kNestedMount, MountError::kUnknownMount, MountError::kPhotoIsNotMissing,
         MountError::kFileOutsideMount, MountError::kFileIsNotListed, MountError::kFileHasPhoto,
-        MountError::kFileUnreadable}) {
+        MountError::kFileUnreadable, MountError::kFolderNotInMount}) {
     const ErrorRecord record = record_of(code);
     EXPECT_EQ(record.category, ErrorCategory::MountOperationRefused);
     EXPECT_EQ(record.scope, ErrorScope::Function);

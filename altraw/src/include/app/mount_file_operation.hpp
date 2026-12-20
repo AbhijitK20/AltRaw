@@ -113,7 +113,7 @@ struct MountFileDeletion {
  * @brief One file operation on the photos of one mount: the read of the request, the check, the
  *        commands, the read of the disk, the comparison, and the apply step.
  *
- * MountService creates a run inside DeleteFiles, with its operation lock held and
+ * MountService creates a run inside DeleteFiles or MoveFiles, with its operation lock held and
  * after the volume check of the root directory. The run holds references only; it lives for one
  * call.
  *
@@ -140,6 +140,17 @@ class MountFileOperationRun {
    */
   [[nodiscard]] auto Delete(std::span<const sl_element_id_t> element_ids,
                             MountFileDisposal                disposal) -> MountFileDeletion;
+
+  /**
+   * @brief Move the file of each present photo of @p element_ids to the directory
+   *        @p destination_directory, read the disk, and apply each move that the comparison
+   *        found: the home link, the element name, `Image.image_path`, and the source record.
+   *
+   * @param destination_directory The relative path of a mounted folder of the mount; empty for
+   *        the mount root. The directory exists (the caller checked it).
+   */
+  [[nodiscard]] auto Move(std::span<const sl_element_id_t> element_ids,
+                          const std::wstring& destination_directory) -> MountFileOperationResult;
 
  private:
   MountStore&              mounts_;

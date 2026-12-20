@@ -1435,6 +1435,10 @@
         <translation>无法读取该文件。</translation>
     </message>
     <message>
+        <source>The folder is not in this mounted folder.</source>
+        <translation>该文件夹不在此挂载的文件夹中。</translation>
+    </message>
+    <message>
         <source>The collection is not a mounted folder.</source>
         <translation>该收藏夹不是挂载的文件夹。</translation>
     </message>
