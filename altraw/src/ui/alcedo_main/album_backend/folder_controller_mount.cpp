@@ -505,6 +505,96 @@ auto FolderController::StartMoveMountedPhotos(mount_id_t                   mount
   return {};
 }
 
+auto FolderController::StartMoveMountedFolder(mount_id_t mount_id, sl_element_id_t folder_id,
+                                              sl_element_id_t       destination_folder_id,
+                                              MountedFolderMoveDone done) -> QString {
+  if (auto refusal = MountCommandRefusal(); !refusal.isEmpty()) {
+    return refusal;
+  }
+  if (const auto* summary = FindMountSummary(mount_id); summary != nullptr) {
+    if (summary->reachability == MountReachability::kOffline) {
+      return Tr("The folder cannot be reached.");
+    }
+    if (summary->record.root_folder_id == folder_id) {
+      return Tr("The folder is not in this mounted folder.");
+    }
+  }
+  auto mounts = project_->handler().project()->GetMountService();
+  auto ids    = std::make_shared<std::vector<sl_element_id_t>>();
+  mount_scans_->RunMountOperation(
+      [mounts, mount_id, folder_id, ids] {
+        *ids = mounts->ReadFileIdsBelowFolder(mount_id, folder_id);
+      },
+      [this, mounts, mount_id, folder_id, destination_folder_id, ids,
+       done = std::move(done)](std::exception_ptr error) mutable {
+        if (error) {
+          if (done) {
+            done(error, MountedFolderMove{});
+          }
+          return;
+        }
+        // The read of the locks runs here, on the UI thread, after the scans and the
+        // operations that ran before the request.
+        const bool locked =
+            interaction_policy_ != nullptr &&
+            std::any_of(ids->begin(), ids->end(), [this](sl_element_id_t element_id) {
+              return interaction_policy_->DeleteImageRefusal(element_id).has_value();
+            });
+        if (locked) {
+          if (done) {
+            done(nullptr, MountedFolderMove{.result = {}, .photo_locked = true});
+          }
+          return;
+        }
+        RunMountedFolderMove(std::move(mounts), mount_id, folder_id, destination_folder_id,
+                             std::move(done));
+      });
+  return {};
+}
+
+void FolderController::RunMountedFolderMove(std::shared_ptr<MountService> mounts,
+                                            mount_id_t mount_id, sl_element_id_t folder_id,
+                                            sl_element_id_t       destination_folder_id,
+                                            MountedFolderMoveDone done) {
+  // The library paths of the two rows now, for the folder that the tree read selects.
+  const auto old_path         = FolderPathOfElement(folder_id);
+  const auto destination_path = FolderPathOfElement(destination_folder_id);
+  auto       move             = std::make_shared<MountedFolderMove>();
+  auto       shared_done      = std::make_shared<MountedFolderMoveDone>(std::move(done));
+  const bool queued           = mount_scans_->RunMountOperation(
+      [mounts = std::move(mounts), mount_id, folder_id, destination_folder_id, move] {
+        move->result = mounts->MoveFolder({.mount_id              = mount_id,
+                                           .folder_id             = folder_id,
+                                           .destination_folder_id = destination_folder_id});
+      },
+      [this, mount_id, move, old_path, destination_path,
+       shared_done](std::exception_ptr error) {
+        if (move->Moved()) {
+          // The folder, its child folders, and its photos keep their elements. The library
+          // path of each of these folders changed.
+          if (old_path.has_value() && destination_path.has_value()) {
+            ReloadTreeOfMovedFolder(*old_path, *destination_path / old_path->filename());
+          } else {
+            library_->ReloadFolderTree();
+          }
+          library_->RequestLibraryContentRefresh();
+          (void)SaveProjectState();
+        }
+        // The scan reads the directory at its new path. After a storage failure it pairs each
+        // file of the moved directory with its photo.
+        mount_scans_->RequestScan(mount_id, MountScanTrigger::kDirectoryChange);
+        if (*shared_done) {
+          (*shared_done)(error, *move);
+        }
+      });
+  if (!queued && *shared_done) {
+    // The coordinator stopped after the lock read: the project closes.
+    (*shared_done)(std::make_exception_ptr(MountOperationError(
+                       MountError::kUnknownMount, "The mount operations have stopped.")),
+                   *move);
+  }
+}
+
 // ── Q_INVOKABLE commands of the panel and the image menu ────────────────────
 
 void FolderController::ReportMountCommand(std::exception_ptr         error,
@@ -641,6 +731,43 @@ auto FolderController::MoveMountedPhotos(const QVariantList& targets, uint folde
         }
         emit MountedPhotoMoveFinished(message);
         emit mountedPhotoMoveFinished(message);
+      });
+  return refusal.isEmpty() ? refusal : refuse(refusal);
+}
+
+auto FolderController::MoveMountedFolder(uint folderUiId, uint newParentFolderUiId) -> QString {
+  const auto refuse = [this](const QString& text) {
+    FailMountCommand(ErrorCategory::MountOperationRefused, PL_TEXT("%1", text));
+    return text;
+  };
+  if (const QString refusal = UserStateChangeRefusal(interaction_policy_); !refusal.isEmpty()) {
+    return refuse(refusal);
+  }
+  const auto mount_id       = MountOfRow(folderUiId);
+  const auto folder_id      = FolderElementIdForUiId(folderUiId);
+  const auto destination_id = FolderElementIdForUiId(newParentFolderUiId);
+  const auto folder_path    = TryGetPathForUiId(folderUiId);
+  if (!mount_id.has_value() || !folder_id.has_value() || !destination_id.has_value() ||
+      !folder_path.has_value()) {
+    return Tr("The collection is not a mounted folder.");
+  }
+  // A folder below a mount root has the name of its directory.
+  const QString name    = album_util::PathToQString(folder_path->filename());
+  const auto    refusal = StartMoveMountedFolder(
+      *mount_id, *folder_id, *destination_id,
+      [this, name, folder_id = *folder_id,
+       destination_id = *destination_id](std::exception_ptr error, const MountedFolderMove& move) {
+        const bool    moved   = !error && move.Moved();
+        const QString message =
+            error ? MountCommandErrorText(error) : MountedFolderMoveMessage(move, name);
+        // A folder that stays leaves the status line: the snackbar has the reason.
+        if (error || moved) {
+          ReportMountCommand(error, PL_TEXT("%1", message));
+        }
+        emit MountedFolderMoveFinished(message, moved, static_cast<uint>(folder_id),
+                                       static_cast<uint>(destination_id));
+        emit mountedFolderMoveFinished(message, moved, static_cast<uint>(folder_id),
+                                       static_cast<uint>(destination_id));
       });
   return refusal.isEmpty() ? refusal : refuse(refusal);
 }

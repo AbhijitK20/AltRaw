@@ -1748,5 +1748,162 @@ TEST_F(AutomationLibraryCommandsTest, MountMoveRejectsAFolderThatIsNotMounted) {
   EXPECT_EQ(FirstMountWithIds(session).value("present_element_ids").toArray(), library.mounted_ids);
 }
 
+// Mounted File Operations Plan, section 2.3a: library.mount.move_folder moves a mounted folder,
+// with its directory, to another folder of its mount.
+
+/// The ids of the mounted folders of the folder move cases.
+struct MountedFolderIds {
+  double trip = 0;
+  double day1 = 0;
+  double day2 = 0;
+};
+
+/// Add `Day2/c.jpg` to the mounted directory of @p library, scan it, and read the folder ids.
+void AddSecondMountedFolder(InProcessAutomationSession& session,
+                            const MountedDeleteLibrary& library, MountedFolderIds* ids) {
+  WriteJpeg(library.trip + QStringLiteral("/Day2/c.jpg"), 4);
+  session.CallResult(QStringLiteral("library.sync"));
+  session.CallResult(QStringLiteral("library.mounts.wait_idle"));
+  ids->trip = FirstMountWithIds(session).value("folder_id").toDouble();
+  ids->day1 = FolderIdNamed(session, QStringLiteral("Day1"));
+  ids->day2 = FolderIdNamed(session, QStringLiteral("Day2"));
+  ASSERT_GT(ids->trip, 0);
+  ASSERT_GT(ids->day1, 0);
+  ASSERT_GT(ids->day2, 0);
+}
+
+/// The `parent_id` of the library.folders item @p folder_id; -1 when no item has the id.
+auto ParentIdOfFolder(InProcessAutomationSession& session, double folder_id) -> double {
+  for (const QJsonValue& folder :
+       session.CallResult(QStringLiteral("library.folders")).value("folders").toArray()) {
+    if (folder.toObject().value("folder_id").toDouble() == folder_id) {
+      return folder.toObject().value("parent_id").toDouble();
+    }
+  }
+  return -1;
+}
+
+TEST_F(AutomationLibraryCommandsTest, MountMoveFolderReturnsTheFolderAndThePhotoCount) {
+  InProcessAutomationSession session;
+  MountedDeleteLibrary       library;
+  ASSERT_NO_FATAL_FAILURE(
+      CreateMountedDeleteLibrary(session, Folder(), QStringLiteral("mount_move_folder"), &library));
+  MountedFolderIds ids;
+  ASSERT_NO_FATAL_FAILURE(AddSecondMountedFolder(session, library, &ids));
+  const QJsonArray present = FirstMountWithIds(session).value("present_element_ids").toArray();
+  ASSERT_EQ(present.size(), 3);
+
+  const QJsonObject result =
+      session.CallResult(QStringLiteral("library.mount.move_folder"),
+                         QJsonObject{{"folder_id", ids.day1}, {"parent_folder_id", ids.day2}});
+
+  EXPECT_TRUE(result.value("moved").toBool());
+  EXPECT_FALSE(result.contains("reason"));
+  EXPECT_EQ(result.value("folder_id").toDouble(), ids.day1);
+  EXPECT_EQ(result.value("photo_count").toInt(), 1);
+  EXPECT_EQ(result.value("message").toString(), QStringLiteral("Moved the folder \"Day1\"."));
+  EXPECT_FALSE(QFile::exists(library.trip + QStringLiteral("/Day1")));
+  EXPECT_TRUE(QFile::exists(library.trip + QStringLiteral("/Day2/Day1/b.jpg")));
+  EXPECT_TRUE(QFile::exists(library.trip + QStringLiteral("/Day2/c.jpg")));
+
+  // The folder and its photo keep their ids, and the scan after the move changes nothing.
+  session.CallResult(QStringLiteral("library.mounts.wait_idle"));
+  EXPECT_EQ(ParentIdOfFolder(session, ids.day1), ids.day2);
+  EXPECT_EQ(ParentIdOfFolder(session, ids.day2), ids.trip);
+  const QJsonObject mount = FirstMountWithIds(session);
+  EXPECT_EQ(mount.value("present_element_ids").toArray(), present);
+  EXPECT_EQ(mount.value("missing_count").toInt(), 0);
+  EXPECT_EQ(PhotoTotal(session, ids.day1), 1);
+  EXPECT_EQ(PhotoTotal(session, ids.day2), 1);
+
+  // The move back to the root collection of the mount.
+  const QJsonObject back =
+      session.CallResult(QStringLiteral("library.mount.move_folder"),
+                         QJsonObject{{"folder_id", ids.day1}, {"parent_folder_id", ids.trip}});
+  EXPECT_TRUE(back.value("moved").toBool());
+  EXPECT_TRUE(QFile::exists(library.trip + QStringLiteral("/Day1/b.jpg")));
+  session.CallResult(QStringLiteral("library.mounts.wait_idle"));
+  EXPECT_EQ(ParentIdOfFolder(session, ids.day1), ids.trip);
+}
+
+TEST_F(AutomationLibraryCommandsTest, MountMoveFolderReturnsTheReasonOfAFolderThatStays) {
+  InProcessAutomationSession session;
+  MountedDeleteLibrary       library;
+  ASSERT_NO_FATAL_FAILURE(
+      CreateMountedDeleteLibrary(session, Folder(), QStringLiteral("mount_folder_stays"), &library));
+  MountedFolderIds ids;
+  ASSERT_NO_FATAL_FAILURE(AddSecondMountedFolder(session, library, &ids));
+  // A directory with the name in the destination. It holds no photo, so it has no folder.
+  ASSERT_TRUE(QDir().mkpath(library.trip + QStringLiteral("/Day2/Day1")));
+  const QJsonArray present = FirstMountWithIds(session).value("present_element_ids").toArray();
+  const auto       stays   = [&session, &ids](double parent_id) {
+    return session.CallResult(QStringLiteral("library.mount.move_folder"),
+                              QJsonObject{{"folder_id", ids.day1}, {"parent_folder_id", parent_id}});
+  };
+
+  const QJsonObject taken = stays(ids.day2);
+  EXPECT_FALSE(taken.value("moved").toBool());
+  EXPECT_EQ(taken.value("reason").toString(), QStringLiteral("name_taken"));
+  EXPECT_EQ(taken.value("folder_id").toDouble(), ids.day1);
+  EXPECT_EQ(taken.value("photo_count").toInt(), 0);
+  EXPECT_EQ(
+      taken.value("message").toString(),
+      QStringLiteral("The folder \"Day1\" stays: the destination has a folder with the same name."));
+
+  // The folder is in the root collection already, and it is no destination of itself.
+  const QJsonObject already = stays(ids.trip);
+  EXPECT_FALSE(already.value("moved").toBool());
+  EXPECT_EQ(already.value("reason").toString(), QStringLiteral("already_in_folder"));
+  EXPECT_TRUE(already.value("message").toString().isEmpty());
+  const QJsonObject own = stays(ids.day1);
+  EXPECT_FALSE(own.value("moved").toBool());
+  EXPECT_EQ(own.value("reason").toString(), QStringLiteral("into_own_subtree"));
+
+  EXPECT_TRUE(QFile::exists(library.trip + QStringLiteral("/Day1/b.jpg")));
+  EXPECT_FALSE(QFile::exists(library.trip + QStringLiteral("/Day2/Day1/b.jpg")));
+  session.CallResult(QStringLiteral("library.mounts.wait_idle"));
+  EXPECT_EQ(ParentIdOfFolder(session, ids.day1), ids.trip);
+  EXPECT_EQ(FirstMountWithIds(session).value("present_element_ids").toArray(), present);
+}
+
+// The command takes a folder below a mount root and a parent of the same mount. Each other pair
+// is rejected, and library.folder.move still moves no mounted folder.
+TEST_F(AutomationLibraryCommandsTest, MountMoveFolderRejectsAFolderThatIsNotMounted) {
+  InProcessAutomationSession session;
+  MountedDeleteLibrary       library;
+  ASSERT_NO_FATAL_FAILURE(
+      CreateMountedDeleteLibrary(session, Folder(), QStringLiteral("mount_folder_reject"), &library));
+  MountedFolderIds ids;
+  ASSERT_NO_FATAL_FAILURE(AddSecondMountedFolder(session, library, &ids));
+  const double album_id = session
+                              .CallResult(QStringLiteral("library.folder.create"),
+                                          QJsonObject{{"parent_id", 0}, {"name", "Album"}})
+                              .value("folder_id")
+                              .toDouble();
+  ASSERT_GT(album_id, 0);
+  const auto error_of = [&session](double folder_id, double parent_id) {
+    return session.Call(QStringLiteral("library.mount.move_folder"),
+                        QJsonObject{{"folder_id", folder_id}, {"parent_folder_id", parent_id}});
+  };
+
+  EXPECT_EQ(RejectedError(error_of(album_id, ids.day2)), QStringLiteral("folder_not_mounted"));
+  EXPECT_EQ(RejectedError(error_of(999999, ids.day2)), QStringLiteral("unknown_folder"));
+  EXPECT_EQ(RejectedError(error_of(ids.day1, 999999)), QStringLiteral("unknown_folder"));
+  // The root collection of a mount is no source, and an ordinary collection is no destination.
+  EXPECT_EQ(RejectedError(error_of(ids.trip, ids.day2)), QStringLiteral("folder_not_in_mount"));
+  EXPECT_EQ(RejectedError(error_of(ids.day1, album_id)), QStringLiteral("folder_not_in_mount"));
+  // The library root is no folder id of the command.
+  EXPECT_EQ(ErrorCode(error_of(0, ids.day2)), AutomationErrorCode::InvalidParams);
+  EXPECT_EQ(ErrorCode(error_of(ids.day1, 0)), AutomationErrorCode::InvalidParams);
+
+  EXPECT_EQ(RejectedError(session.Call(QStringLiteral("library.folder.move"),
+                                       QJsonObject{{"folder_id", ids.day1}, {"parent_id", ids.day2}})),
+            QStringLiteral("mounted_folder_structure_is_read_only"));
+
+  EXPECT_TRUE(QFile::exists(library.trip + QStringLiteral("/Day1/b.jpg")));
+  EXPECT_FALSE(QFile::exists(library.trip + QStringLiteral("/Day2/Day1")));
+  EXPECT_EQ(ParentIdOfFolder(session, ids.day1), ids.trip);
+}
+
 }  // namespace
 }  // namespace altraw::automation

@@ -5,7 +5,8 @@
 // mount commands of FolderController, in an ApplicationModuleHost with a real project, a real
 // scan coordinator, and real directories.
 // Mounted File Operations Plan, FO4 and FO5: the target rule of a photo drop, and the move of
-// the files of mounted photos to a folder of their mount.
+// the files of mounted photos to a folder of their mount. Section 2.3a: the move of a mounted
+// folder, with its directory, to another folder of its mount.
 
 #include <OpenImageIO/imageio.h>
 #include <gtest/gtest.h>
@@ -20,25 +21,31 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <optional>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
+#include "app/mount_file_operation.hpp"
 #include "app/mount_service.hpp"
 #include "app/project_package_backend.hpp"
 #include "app/project_service.hpp"
 #include "sleeve/storage.hpp"
 #include "storage/store/mount/mount_store.hpp"
+#include "utils/file/source_file_commands.hpp"
 #include "utils/file/volume_identity.hpp"
 #include "ui/album_backend_test_fixture.hpp"
 #include "ui/alcedo_main/album_backend/application_module_host.hpp"
+#include "ui/alcedo_main/album_backend/background_task_controller.hpp"
 #include "ui/alcedo_main/album_backend/folder_controller.hpp"
 #include "ui/alcedo_main/album_backend/import_export.hpp"
 #include "ui/alcedo_main/album_backend/library_module.hpp"
 #include "ui/alcedo_main/album_backend/library_selection.hpp"
 #include "ui/alcedo_main/album_backend/mount_scan_coordinator.hpp"
+#include "ui/alcedo_main/album_backend/mounted_folder_move.hpp"
 #include "ui/alcedo_main/album_backend/mounted_photo_move.hpp"
 #include "ui/mounted_library_fixture.hpp"
 
@@ -77,6 +84,57 @@ class FolderControllerMountTest : public MountedLibraryFixture {
     // The end of the move and of its scan start a count read, which carries the mount states.
     ProcessEvents(300);
     return message;
+  }
+
+  /// Add `Trip/Day2/c.jpg` to the mounted directory and wait for its folder row.
+  void AddDay2() {
+    WriteJpeg(disk_ / "Trip" / "Day2" / "c.jpg", 3);
+    ASSERT_NO_FATAL_FAILURE(Synchronize());
+    ASSERT_TRUE(
+        WaitFor([this] { return RowNamed("Day2").has_value() && ProjectPhotoCount() == 3; }));
+  }
+
+  /// The move of a row drag (FolderController::MoveMountedFolder) to its
+  /// MountedFolderMoveFinished message and the end of the scan that it requested. The folder
+  /// moved when @p moved is true after the call.
+  auto MoveFolderAsUser(uint folder_ui_id, uint parent_ui_id, bool* moved = nullptr) -> QString {
+    QSignalSpy    finished(&Folders(), &FolderController::MountedFolderMoveFinished);
+    const QString refusal = Folders().MoveMountedFolder(folder_ui_id, parent_ui_id);
+    if (!refusal.isEmpty()) {
+      ADD_FAILURE() << "The move did not start: " << refusal.toStdString();
+      return {};
+    }
+    if (!WaitFor([&finished] { return finished.count() > 0; }, 60000)) {
+      ADD_FAILURE() << "The move did not end.";
+      return {};
+    }
+    const QVariantList arguments = finished.takeFirst();
+    if (moved != nullptr) {
+      *moved = arguments.at(1).toBool();
+    }
+    EXPECT_TRUE(WaitFor([this] { return !backend_.mount_scans()->HasPendingScans(); }));
+    // The end of the move starts a tree read and a count read.
+    EXPECT_TRUE(WaitFor([this] { return !Folders().tree_read_pending(); }));
+    ProcessEvents(300);
+    return arguments.at(0).toString();
+  }
+
+  /// The rows of the mounted folders: for each row, its element id, the element id of its
+  /// parent row, and its photo count.
+  auto MountedRowStates() -> QStringList {
+    QStringList states;
+    for (const auto& value : Folders().Folders()) {
+      const auto row = value.toMap();
+      if (row.value("mountId").toUInt() != 0) {
+        states.push_back(QStringLiteral("%1 id=%2 parent=%3 count=%4")
+                             .arg(row.value("name").toString())
+                             .arg(row.value("elementId").toUInt())
+                             .arg(row.value("parentElementId").toUInt())
+                             .arg(row.value("imageCount").toLongLong()));
+      }
+    }
+    states.sort();
+    return states;
   }
 };
 
@@ -439,6 +497,298 @@ TEST_F(FolderControllerMountTest, MoveTakesThePhotoOutOfTheSelectionOfItsMounted
   EXPECT_EQ(MoveAsUser({TargetOf(b_id_)}, RowId("Trip")), QStringLiteral("Moved 1 photo."));
   EXPECT_FALSE(selection->IsSelected(static_cast<uint>(b_id_)));
   EXPECT_TRUE(selection->IsSelected(static_cast<uint>(a_id_)));
+}
+
+// Mounted File Operations Plan, section 2.3a: one message for each result of a folder move, with
+// the name of the folder. A locked photo has its message also when the result holds another
+// status. The two statuses that the Collections panel cannot request have no message.
+TEST(MountedFolderMoveMessagesTest, EachResultOfAFolderMoveHasItsMessage) {
+  const QString name = QStringLiteral("Day 1");
+  const auto    of   = [&name](MountFolderMoveStatus status) {
+    return MountedFolderMoveMessage(MountedFolderMove{.result = {.status = status}}, name);
+  };
+  const auto reason = [](MountFolderMoveStatus status) {
+    return QString::fromLatin1(
+        MountedFolderMoveReasonName(MountedFolderMove{.result = {.status = status}}));
+  };
+
+  EXPECT_EQ(of(MountFolderMoveStatus::kMoved), QStringLiteral("Moved the folder \"Day 1\"."));
+  EXPECT_EQ(of(MountFolderMoveStatus::kNameTaken),
+            QStringLiteral(
+                "The folder \"Day 1\" stays: the destination has a folder with the same name."));
+  EXPECT_EQ(of(MountFolderMoveStatus::kFolderChanged),
+            QStringLiteral("The folder \"Day 1\" changed on the disk. The mounted folder is read "
+                           "again. Try the move again."));
+  EXPECT_EQ(of(MountFolderMoveStatus::kOtherVolume),
+            QStringLiteral("The folder \"Day 1\" stays: the destination is on another volume."));
+  EXPECT_EQ(of(MountFolderMoveStatus::kFolderStays),
+            QStringLiteral("The folder \"Day 1\" could not be moved. An application uses a file "
+                           "in it, or the folder is read-only."));
+  EXPECT_TRUE(of(MountFolderMoveStatus::kAlreadyInFolder).isEmpty());
+  EXPECT_TRUE(of(MountFolderMoveStatus::kIntoOwnSubtree).isEmpty());
+
+  const MountedFolderMove locked{.result = {}, .photo_locked = true};
+  EXPECT_EQ(MountedFolderMoveMessage(locked, name),
+            QStringLiteral("The folder \"Day 1\" stays: a task uses a photo in it."));
+  EXPECT_FALSE(locked.Moved());
+  EXPECT_EQ(QString::fromLatin1(MountedFolderMoveReasonName(locked)),
+            QStringLiteral("photo_locked"));
+
+  EXPECT_TRUE(reason(MountFolderMoveStatus::kMoved).isEmpty());
+  EXPECT_EQ(reason(MountFolderMoveStatus::kAlreadyInFolder), QStringLiteral("already_in_folder"));
+  EXPECT_EQ(reason(MountFolderMoveStatus::kIntoOwnSubtree), QStringLiteral("into_own_subtree"));
+  EXPECT_EQ(reason(MountFolderMoveStatus::kNameTaken), QStringLiteral("name_taken"));
+  EXPECT_EQ(reason(MountFolderMoveStatus::kOtherVolume), QStringLiteral("other_volume"));
+  EXPECT_EQ(reason(MountFolderMoveStatus::kFolderChanged), QStringLiteral("folder_changed"));
+  EXPECT_EQ(reason(MountFolderMoveStatus::kFolderStays), QStringLiteral("folder_stays"));
+}
+
+// Section 2.3a: the directory is below the directory of the destination folder, with each
+// entry. The row of the folder keeps its element and is below the destination row, which now
+// counts the photos of the folder also. Each photo keeps its element, and a scan changes nothing.
+TEST_F(FolderControllerMountTest, MoveMountedFolderMovesTheDirectoryAndKeepsTheRowId) {
+  ASSERT_NO_FATAL_FAILURE(MountTripAndFindPhotos());
+  ASSERT_NO_FATAL_FAILURE(AddDay2());
+  std::ofstream(disk_ / "Trip" / "Day1" / "notes.txt") << "an entry that is no photo";
+  const uint day1_element = RowNamed("Day1")->value("elementId").toUInt();
+  const uint day2_element = RowNamed("Day2")->value("elementId").toUInt();
+  const uint trip_element = RowNamed("Trip")->value("elementId").toUInt();
+  const auto present      = Summary().present_element_ids;
+  ASSERT_EQ(present.size(), 3u);
+  QStringList expected_rows = MountedRowStates();
+  ASSERT_EQ(expected_rows.size(), 3);
+
+  bool moved = false;
+  EXPECT_EQ(MoveFolderAsUser(RowId("Day1"), RowId("Day2"), &moved),
+            QStringLiteral("Moved the folder \"Day1\"."));
+  EXPECT_TRUE(moved);
+
+  EXPECT_FALSE(stdfs::exists(disk_ / "Trip" / "Day1"));
+  EXPECT_TRUE(stdfs::exists(disk_ / "Trip" / "Day2" / "Day1" / "b.jpg"));
+  EXPECT_TRUE(stdfs::exists(disk_ / "Trip" / "Day2" / "Day1" / "notes.txt"));
+  EXPECT_TRUE(stdfs::exists(disk_ / "Trip" / "Day2" / "c.jpg"));
+  // The rows of before the move, with the new parent of the row of Day1.
+  const QString day1_row = QStringLiteral("Day1 id=%1 parent=%2 count=1").arg(day1_element);
+  ASSERT_TRUE(expected_rows.removeOne(day1_row.arg(trip_element)))
+      << expected_rows.join(QStringLiteral("; ")).toStdString();
+  expected_rows.push_back(day1_row.arg(day2_element));
+  // A row counts the photos of its folder and of the folders below it.
+  const QString day2_row = QStringLiteral("Day2 id=%1 parent=%2 count=%3").arg(day2_element);
+  ASSERT_TRUE(expected_rows.removeOne(day2_row.arg(trip_element).arg(1)));
+  expected_rows.push_back(day2_row.arg(trip_element).arg(2));
+  expected_rows.sort();
+  ASSERT_TRUE(WaitFor([&] { return MountedRowStates() == expected_rows; }))
+      << MountedRowStates().join(QStringLiteral("; ")).toStdString();
+  EXPECT_EQ(ProjectPhotoCount(), 3);
+  EXPECT_EQ(Summary().present_element_ids, present);
+  EXPECT_EQ(Summary().missing_count, 0u);
+
+  // The Library shows the photo of the folder at its new place.
+  Folders().SelectFolder(RowId("Day1"));
+  ASSERT_TRUE(WaitFor([this] {
+    const auto shown = backend_.library()->Thumbnails();
+    return shown.size() == 1 && shown.front().toMap().value("elementId").toUInt() == b_id_;
+  }));
+
+  ASSERT_NO_FATAL_FAILURE(Synchronize());
+  EXPECT_EQ(MountedRowStates(), expected_rows);
+  EXPECT_EQ(Summary().present_element_ids, present);
+  EXPECT_EQ(Summary().missing_count, 0u);
+}
+
+// The element of the moved folder did not change, so the Library still shows that folder and
+// its photo after the tree read, at the new library path.
+TEST_F(FolderControllerMountTest, MoveMountedFolderKeepsTheShownFolder) {
+  ASSERT_NO_FATAL_FAILURE(MountTripAndFindPhotos());
+  ASSERT_NO_FATAL_FAILURE(AddDay2());
+  Folders().SelectFolder(RowId("Day1"));
+  ASSERT_TRUE(WaitFor([this] { return backend_.library()->Thumbnails().size() == 1; }));
+  const auto day1_element = Folders().CurrentFolderElementId();
+  ASSERT_TRUE(day1_element.has_value());
+
+  EXPECT_EQ(MoveFolderAsUser(RowId("Day1"), RowId("Day2")),
+            QStringLiteral("Moved the folder \"Day1\"."));
+
+  EXPECT_EQ(Folders().CurrentFolderElementId(), day1_element);
+  EXPECT_EQ(Folders().CurrentFolderId(), RowId("Day1"));
+  EXPECT_EQ(Folders().current_folder_path().filename(), stdfs::path("Day1"));
+  EXPECT_EQ(Folders().current_folder_path().parent_path().filename(), stdfs::path("Day2"));
+  EXPECT_TRUE(Folders().CurrentFolderMounted());
+  ASSERT_TRUE(WaitFor([this] {
+    const auto shown = backend_.library()->Thumbnails();
+    return !backend_.library()->QueryReplacing() && shown.size() == 1 &&
+           shown.front().toMap().value("elementId").toUInt() == b_id_;
+  }));
+}
+
+// A move never merges two directories (FP20): a directory with the name in the destination
+// keeps the folder, its directory, and each row. That directory holds no supported file, so it
+// has no folder row and only the disk has the name.
+TEST_F(FolderControllerMountTest, MoveMountedFolderToATakenNameReportsTheFolderAndChangesNothing) {
+  ASSERT_NO_FATAL_FAILURE(MountTripAndFindPhotos());
+  ASSERT_NO_FATAL_FAILURE(AddDay2());
+  stdfs::create_directories(disk_ / "Trip" / "Day2" / "Day1");
+  std::ofstream(disk_ / "Trip" / "Day2" / "Day1" / "notes.txt") << "kept";
+  const QStringList rows    = MountedRowStates();
+  const auto        present = Summary().present_element_ids;
+
+  bool moved = true;
+  EXPECT_EQ(
+      MoveFolderAsUser(RowId("Day1"), RowId("Day2"), &moved),
+      QStringLiteral("The folder \"Day1\" stays: the destination has a folder with the same name."));
+  EXPECT_FALSE(moved);
+
+  EXPECT_TRUE(stdfs::exists(b_path_));
+  EXPECT_TRUE(stdfs::exists(disk_ / "Trip" / "Day2" / "Day1" / "notes.txt"));
+  EXPECT_FALSE(stdfs::exists(disk_ / "Trip" / "Day2" / "Day1" / "b.jpg"));
+  EXPECT_EQ(MountedRowStates(), rows);
+  EXPECT_EQ(Summary().present_element_ids, present);
+  EXPECT_EQ(Summary().missing_count, 0u);
+}
+
+// The root row of a mount is no source, and an offline mount takes no move: both refusals come
+// before the worker. A row of another mount and an ordinary collection are no destination: the
+// mount service refuses them, and no directory moves.
+TEST_F(FolderControllerMountTest,
+       MoveMountedFolderIsRefusedForAMountRootAnotherMountAndAnOfflineMount) {
+  ASSERT_NO_FATAL_FAILURE(MountTripAndFindPhotos());
+  ASSERT_NO_FATAL_FAILURE(AddDay2());
+  WriteJpeg(disk_ / "Second" / "s.jpg", 7);
+  Folders().MountFolder(QUrl::fromLocalFile(PathToQString(disk_ / "Second")));
+  ASSERT_TRUE(WaitFor([this] {
+    return RowNamed("Second").has_value() && ProjectPhotoCount() == 4 &&
+           !backend_.mount_scans()->HasPendingScans() && Folders().MountSummaries().size() == 2;
+  }));
+  ASSERT_NE(Folders().CreateFolderIn(0, QStringLiteral("Album")), 0u);
+  ASSERT_TRUE(WaitFor([this] { return RowNamed("Album").has_value(); }));
+  const QStringList rows = MountedRowStates();
+  QSignalSpy        finished(&Folders(), &FolderController::MountedFolderMoveFinished);
+
+  EXPECT_EQ(Folders().MoveMountedFolder(RowId("Trip"), RowId("Day2")),
+            QStringLiteral("The folder is not in this mounted folder."));
+  // An ordinary collection is no mounted row.
+  EXPECT_EQ(Folders().MoveMountedFolder(RowId("Album"), RowId("Day2")),
+            QStringLiteral("The collection is not a mounted folder."));
+  ProcessEvents(300);
+  EXPECT_EQ(finished.count(), 0);
+
+  for (const char* destination : {"Second", "Album"}) {
+    bool moved = true;
+    EXPECT_EQ(MoveFolderAsUser(RowId("Day1"), RowId(destination), &moved),
+              QStringLiteral("The folder is not in this mounted folder."))
+        << destination;
+    EXPECT_FALSE(moved) << destination;
+  }
+  EXPECT_TRUE(stdfs::exists(b_path_));
+  EXPECT_FALSE(stdfs::exists(disk_ / "Second" / "Day1"));
+  EXPECT_EQ(MountedRowStates(), rows);
+
+  stdfs::rename(disk_ / "Trip", disk_ / "Trip 2026");
+  ASSERT_NO_FATAL_FAILURE(Synchronize());
+  ASSERT_TRUE(WaitFor([this] { return RowNamed("Trip")->value("mountOffline").toBool(); }));
+  finished.clear();
+  EXPECT_EQ(Folders().MoveMountedFolder(RowId("Day1"), RowId("Day2")),
+            QStringLiteral("The folder cannot be reached."));
+  ProcessEvents(300);
+  EXPECT_EQ(finished.count(), 0);
+  EXPECT_TRUE(stdfs::exists(disk_ / "Trip 2026" / "Day1" / "b.jpg"));
+}
+
+TEST_F(FolderControllerMountTest, MoveMountedFolderIsRefusedWhileAnImportRuns) {
+  ASSERT_NO_FATAL_FAILURE(MountTripAndFindPhotos());
+  ASSERT_NO_FATAL_FAILURE(AddDay2());
+  const uint day1 = RowId("Day1");
+  const uint day2 = RowId("Day2");
+  WriteJpeg(temp_dir_ / "Other" / "o.jpg", 8);
+  QSignalSpy finished(&Folders(), &FolderController::MountedFolderMoveFinished);
+
+  backend_.import_export()->StartImport({PathToQString(temp_dir_ / "Other" / "o.jpg")});
+  ASSERT_TRUE(backend_.import_export()->ImportRunning());
+  EXPECT_EQ(Folders().MoveMountedFolder(day1, day2),
+            QStringLiteral("Cannot change a mounted folder while import is running."));
+
+  ASSERT_TRUE(WaitFor([this] {
+    return !backend_.import_export()->ImportRunning() && !backend_.mount_scans()->HasPendingScans();
+  }));
+  ProcessEvents(300);
+  EXPECT_EQ(finished.count(), 0);
+  EXPECT_TRUE(stdfs::exists(b_path_));
+  EXPECT_FALSE(stdfs::exists(disk_ / "Trip" / "Day2" / "Day1"));
+}
+
+// FP24: a task that locks one photo below the folder keeps the folder. The directory command
+// does not run. After the task the same move runs.
+TEST_F(FolderControllerMountTest, MoveMountedFolderIsRefusedWhileATaskLocksAPhotoOfTheFolder) {
+  ASSERT_NO_FATAL_FAILURE(MountTripAndFindPhotos());
+  ASSERT_NO_FATAL_FAILURE(AddDay2());
+  int               directory_commands = 0;
+  MountFileCommands commands;
+  commands.move_directory_exclusive = [&directory_commands](const stdfs::path& source,
+                                                            const stdfs::path& destination) {
+    ++directory_commands;
+    return MoveSourceDirectoryExclusive(source, destination);
+  };
+  Mounts().SetFileCommandsForTesting(std::move(commands));
+  auto* tasks = qobject_cast<BackgroundTaskController*>(backend_.background_tasks());
+  ASSERT_NE(tasks, nullptr);
+  BackgroundTaskSnapshot task;
+  task.kind_            = BackgroundTaskKind::AdjustmentPaste;
+  task.state_           = BackgroundTaskState::Running;
+  task.title_           = QStringLiteral("paste");
+  task.cancelable_      = false;
+  task.shutdown_policy_ = BackgroundTaskShutdownPolicy::CancelAndWait;
+  task.locks_.push_back(InteractionLock{InteractionCapability::DeleteImages,
+                                        static_cast<quint64>(b_id_),
+                                        QStringLiteral("locked by the test")});
+  const QString     task_id = tasks->RegisterTask(task);
+  const QStringList rows    = MountedRowStates();
+
+  bool moved = true;
+  EXPECT_EQ(MoveFolderAsUser(RowId("Day1"), RowId("Day2"), &moved),
+            QStringLiteral("The folder \"Day1\" stays: a task uses a photo in it."));
+  EXPECT_FALSE(moved);
+  EXPECT_EQ(directory_commands, 0);
+  EXPECT_TRUE(stdfs::exists(b_path_));
+  EXPECT_EQ(MountedRowStates(), rows);
+
+  // A lock of a photo of another folder does not keep the folder.
+  tasks->FinishTask(task_id, BackgroundTaskState::Succeeded);
+  task.locks_.front().element_id_ = static_cast<quint64>(a_id_);
+  const QString other_task        = tasks->RegisterTask(task);
+  EXPECT_EQ(MoveFolderAsUser(RowId("Day1"), RowId("Day2"), &moved),
+            QStringLiteral("Moved the folder \"Day1\"."));
+  tasks->FinishTask(other_task, BackgroundTaskState::Succeeded);
+  EXPECT_TRUE(moved);
+  EXPECT_EQ(directory_commands, 1);
+  EXPECT_TRUE(stdfs::exists(disk_ / "Trip" / "Day2" / "Day1" / "b.jpg"));
+}
+
+// Section 2.3a: a scan of the mount follows each result, also a failure. Here the command
+// reports a move and puts the directory at another path than the requested one, so the folder
+// stays in the library; only the scan that follows finds the photo at the path on the disk.
+TEST_F(FolderControllerMountTest, MoveMountedFolderRequestsAScanOfTheMount) {
+  ASSERT_NO_FATAL_FAILURE(MountTripAndFindPhotos());
+  ASSERT_NO_FATAL_FAILURE(AddDay2());
+  const auto        present = Summary().present_element_ids;
+  MountFileCommands commands;
+  commands.move_directory_exclusive = [this](const stdfs::path& source, const stdfs::path&) {
+    stdfs::create_directories(disk_ / "Trip" / "Elsewhere");
+    stdfs::rename(source, disk_ / "Trip" / "Elsewhere" / "Day1");
+    return SourceFileMoveStatus::kMoved;
+  };
+  Mounts().SetFileCommandsForTesting(std::move(commands));
+
+  bool moved = true;
+  EXPECT_EQ(MoveFolderAsUser(RowId("Day1"), RowId("Day2"), &moved),
+            QStringLiteral("The folder \"Day1\" could not be moved. An application uses a file in "
+                           "it, or the folder is read-only."));
+  EXPECT_FALSE(moved);
+
+  // The watcher of the mount starts its own scan 5 s after a change; this wait ends before it.
+  ASSERT_TRUE(WaitFor([this] { return RowNamed("Elsewhere").has_value(); }, 3000));
+  EXPECT_EQ(Summary().present_element_ids, present);
+  EXPECT_EQ(Summary().missing_count, 0u);
+  EXPECT_EQ(ProjectPhotoCount(), 3);
 }
 
 TEST_F(FolderControllerMountTest, OfflineMountRowReportsOfflineUntilLocateFolder) {

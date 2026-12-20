@@ -1521,6 +1521,30 @@ AltRaw uses %2 instead.</translation>
         <source>%1 photos stay while a task changes them.</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>Moved the folder &quot;%1&quot;.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The folder &quot;%1&quot; stays: the destination has a folder with the same name.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The folder &quot;%1&quot; changed on the disk. The mounted folder is read again. Try the move again.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The folder &quot;%1&quot; stays: the destination is on another volume.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The folder &quot;%1&quot; stays: a task uses a photo in it.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The folder &quot;%1&quot; could not be moved. An application uses a file in it, or the folder is read-only.</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>AgentSessionCard</name>

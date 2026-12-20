@@ -3,9 +3,10 @@
 A mounted folder is a collection that follows a directory on a disk. Its subdirectories are its
 collections, and its supported image files are its photos. AltRaw reads the directory
 and keeps the collection equal to it. The direction is always from the disk to the library: a
-scan only reads the directory. One command changes a file of the directory:
-**Delete from Disk...** deletes the file of a photo. After the command, AltRaw reads the disk
-again and makes the library equal to it.
+scan only reads the directory. Three commands change the directory: **Delete from Disk...**
+deletes the file of a photo, a drag of photos to a folder of their mount moves their files, and
+a drag of a folder row moves the directory of the folder inside its mount. After each command,
+AltRaw reads the disk again and makes the library equal to it.
 
 The project database is the only store of the edit history, the Versions, the ratings, the
 color labels, the Delete mark, and the collection links of each photo.
@@ -244,6 +245,55 @@ Rules of the move:
   reads the folder for the file name and then moves the file. A file that another application
   makes with the same name between these two steps is replaced.
 
+## Move a folder
+
+You can move a folder of a mounted folder to another folder of the same mount. AltRaw moves the
+directory on the disk, with each entry that it holds.
+
+1. Press the row of the folder in the Collections panel and move the pointer. A label with the
+   name of the folder follows the pointer.
+2. Move the pointer to the root row of the mount or to another row of the mount. A row that can
+   take the folder is highlighted.
+3. Release the button. The Escape key stops the drag with no change.
+
+A move has no confirmation dialog. To move the folder back, drag it to its first folder.
+
+The directory keeps its name. The folder, its child folders, and its photos stay the same items
+in the library: each photo keeps its edit history, its Versions, its marks, and its links to
+ordinary collections. A missing photo of the folder stays missing, in the moved folder. When the
+Library shows the moved folder, it shows that folder after the move too.
+
+Rules of the folder move:
+
+- A folder stays in its mount. The rows of another mount and the ordinary collections are not
+  highlighted, and a release on them changes nothing.
+- The root row of a mount stays in the Disk section. To bind a mount to a directory that moved,
+  use **Locate Folder...**.
+- A move joins no directories and replaces no entry. When the destination has a directory or a
+  file with the same name, the folder stays.
+- Close the files of the folder in other applications first. On Windows, a file of the folder
+  that an application has open keeps the folder in its place.
+- A folder stays while a task uses a photo in it, for example an export or a paste of
+  adjustments. Move the folder after the task.
+- The rows are the folders that the last scan found. A directory with no supported image file
+  has no row. It still moves as an entry of a moved directory.
+- While the mount is offline, its rows start no drag.
+- After the move, a scan of the mount reads the directory at its new path.
+- On an exFAT volume on macOS, and on a Linux file system without an exclusive rename, AltRaw
+  reads the destination for the name and then moves the directory. An empty directory that
+  another application makes with the same name between these two steps is replaced.
+
+The Library shows one message for the result:
+
+| Result | Message |
+| --- | --- |
+| The folder moved | `Moved the folder "Day 1".` |
+| The destination has the name | `The folder "Day 1" stays: the destination has a folder with the same name.` |
+| The directory is not at its path | `The folder "Day 1" changed on the disk. The mounted folder is read again. Try the move again.` |
+| The destination is on another volume | `The folder "Day 1" stays: the destination is on another volume.` |
+| A task uses a photo of the folder | `The folder "Day 1" stays: a task uses a photo in it.` |
+| Another failure | `The folder "Day 1" could not be moved. An application uses a file in it, or the folder is read-only.` |
+
 ## Photos of the library root
 
 The **Library** row lists the photos that no collection holds. Its count counts those photos and
@@ -253,8 +303,10 @@ photos included.
 
 ## Rules for mounted collections
 
-- **New Collection**, **Rename**, **Delete collection**, and a drag of a row apply to ordinary
-  rows; a mounted row follows its directory.
+- **New Collection**, **Rename**, and **Delete collection** apply to ordinary rows; a mounted
+  row follows its directory.
+- A drag of an ordinary row moves the collection in the library only. A drag of a mounted row
+  moves its directory inside its mount (see "Move a folder").
 - A file drop on a mounted row or on the grid of a mounted folder shows the "not allowed"
   cursor; the files stay outside the library. Copy them into the directory instead.
 - **Add to** lists the library root and the ordinary collections; a mounted folder is not in
@@ -288,7 +340,14 @@ and `file_failures` gives its reason (`file_stays`, `file_changed`, `mount_offli
 mounted folder `folder_id`, with the rules of "Drag photos to a folder". It returns `moved_ids`
 and `failed`: each photo that stays, with its reason (`name_taken`, `file_changed`,
 `file_stays`, `other_volume`, `not_in_mount`, `photo_is_missing`, `already_in_folder`, or
-`locked`). The
+`locked`).
+
+`library.mount.move_folder` moves the mounted folder `folder_id`, with its directory, below the
+folder `parent_folder_id` of the same mount, with the rules of "Move a folder". It returns
+`moved`, `folder_id`, `photo_count`, and `message`. When the folder stays, `reason` gives the
+cause: `name_taken`, `folder_changed`, `folder_stays`, `other_volume`, `photo_locked`,
+`already_in_folder`, or `into_own_subtree`. `library.folder.move` moves ordinary collections
+only. The
 [alcedo-skills command reference](https://github.com/zidage/alcedo-skills/blob/main/skills/alcedo/references/reference/library.md)
 describes them.
 

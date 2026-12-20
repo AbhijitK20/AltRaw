@@ -235,6 +235,7 @@ add_library(AlbumBackendLib STATIC
         "${ALCEDO_UI_SHELL_ROOT}/album_backend/folder_controller_mount.cpp"
     "${ALCEDO_UI_SHELL_ROOT}/album_backend/mounted_photo_delete.cpp"
     "${ALCEDO_UI_SHELL_ROOT}/album_backend/mounted_photo_move.cpp"
+    "${ALCEDO_UI_SHELL_ROOT}/album_backend/mounted_folder_move.cpp"
     "${ALCEDO_UI_SHELL_ROOT}/album_backend/image_controller.cpp"
     "${ALCEDO_UI_SHELL_ROOT}/album_backend/stats_engine.cpp"
     "${ALCEDO_UI_SHELL_ROOT}/album_backend/search_controller.cpp"

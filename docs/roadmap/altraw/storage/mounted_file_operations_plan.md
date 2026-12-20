@@ -4,8 +4,9 @@ Date: 2026-12-19
 
 Status: **in work**. FO1, FO2, FO3, and FO4 have their completion records (2026-12-19), and FO5
 has its record (2026-12-20). The manual checks of FO3, FO4, and FO5 by the user are open. FO6, the
-service part of the folder move, has its completion record (2026-12-20); its tests ran on macOS
-only. FO7, the drag of a folder, is planned (revision of 2026-12-20).
+service part of the folder move, and FO7, the drag of a folder, have their completion records
+(2026-12-20); their tests ran on macOS and on Windows. The manual check of FO7 by the user is
+open.
 
 Parent: [Roadmap](../../README.md).
 
@@ -845,8 +846,8 @@ existing type holds both.
 | FO3 | Delete from Disk in the Library and in automation | album backend, QML, automation, documents | FO2 | 900 to 1500 | implemented, 2026-12-19; manual check open |
 | FO4 | Photo drag in the Library; a drop on an ordinary collection links the photos | QML, album backend | none | 700 to 1200 | implemented, 2026-12-19; manual check open |
 | FO5 | A drop on a mounted folder moves the files; `library.mount.move` | album backend, QML, automation, documents | FO2, FO4 | 700 to 1200 | implemented, 2026-12-20; manual check open |
-| FO6 | The directory command on three platforms; `MountService::MoveFolder` | `utils/file`, `app` | FO2 | 900 to 1400 | implemented, 2026-12-20; Windows and Linux runs open |
-| FO7 | A drag of a mounted row moves the folder; `library.mount.move_folder` | album backend, QML, automation, documents | FO5, FO6 | 700 to 1200 | planned |
+| FO6 | The directory command on three platforms; `MountService::MoveFolder` | `utils/file`, `app` | FO2 | 900 to 1400 | implemented, 2026-12-20; Linux run open |
+| FO7 | A drag of a mounted row moves the folder; `library.mount.move_folder` | album backend, QML, automation, documents | FO5, FO6 | 700 to 1200 | implemented, 2026-12-20; manual check open |
 
 FO4 needs no other phase of this plan. FO3 and FO5 do not depend on each other. Each phase is one pull request, and FO2 is two: its diff passed the limit of its section, so the move is the second pull request. The drag is two phases because the link by a drop is complete without the file operations, and one phase could pass 2000 lines. FO2 is one phase because
 the two operations share the check, the read, and the apply function. The folder move is two
@@ -2538,7 +2539,7 @@ The macOS and Linux runs of `SourceFileCommandsTest` use the wrappers of FO1.
 **Exit criteria**
 
 - [x] Section 4.4 has the measured results of macOS and Linux, or the record "unavailable".
-- [ ] Each test above is discovered and passes on Windows.
+- [x] Each test above is discovered and passes on Windows.
 - [x] `SourceFileCommandsTest` passes on macOS and Linux, or the platform is recorded as
       unavailable.
 - [x] The completion record has the time of the apply step for 5000 photos.
@@ -2715,6 +2716,18 @@ the estimate of 900 to 1400 lines and under the stop limit of 2000 lines (sectio
 - The time for 5000 photos is one run of a debug build.
 - The full suite did not run.
 
+**Windows run (2026-12-20, after the record above)**
+
+The four targets built in `build/debug` (`win_debug`, MSVC) from the branch of FO7, which has
+the commits of this phase. Results: `SourceFileCommandsTest` 16 pass and 3 are skipped,
+`SourceFileUtilsTest` 21 pass and 1 is skipped, `MountTreeTest` 16 of 16, `MountServiceTest` 75
+of 75. `DirectoryMoveReportsAnOpenFileBelowTheDirectory` passes: `MoveFileExW` answers error 5
+while a file below the directory is open. `DirectoryMoveRefusesALink` and
+`MoveFolderReportsADirectoryThatIsGone` pass with their junction branch. The skipped cases are
+no cases of this phase: three need a symbolic link, which the account cannot create, and one
+needs the Recycle Bin, which is disabled on the volume. The exit box of the Windows run is
+ticked. The first residual gap above is closed. The other gaps stay.
+
 ---
 
 ### FO7. Move a folder by a drag of its row, and `library.mount.move_folder`
@@ -2836,9 +2849,9 @@ ctest --test-dir build/debug -R 'FolderControllerMountTest|MountedFolderMoveMess
 
 **Exit criteria**
 
-- [ ] Each test above is discovered and passes.
+- [x] Each test above is discovered and passes.
 - [ ] The user confirmed the drag of a folder and the messages in the application.
-- [ ] `docs/mounted_folders.md` describes the folder move and its limits (one mount, no merge, no
+- [x] `docs/mounted_folders.md` describes the folder move and its limits (one mount, no merge, no
       move while a file of the folder is open).
 
 **Expected diff**
@@ -2847,7 +2860,145 @@ ctest --test-dir build/debug -R 'FolderControllerMountTest|MountedFolderMoveMess
 
 **Completion record**
 
-Not filled. Use the template of section 13.
+**Status:** implemented on 2026-12-20 (issue #1637), built and tested on macOS only. The
+Windows build, the Windows run, and the check by the user in the application are open.
+
+**What changed**
+
+- `include/ui/alcedo_main/album_backend/mounted_folder_move.hpp`,
+  `ui/alcedo_main/album_backend/mounted_folder_move.cpp` (new): `MountedFolderMove` (the result of
+  the service plus `photo_locked`), `MountedFolderMoveReasonName`, `MountedFolderMoveMessage`.
+- `folder_controller.hpp`, `folder_controller_mount.cpp`: `StartMoveMountedFolder`,
+  `RunMountedFolderMove`, `MoveMountedFolder`, the signal `MountedFolderMoveFinished` with its
+  lower-case twin.
+- `folder_controller.cpp`: `ReloadTreeOfMovedFolder` and `FolderPathOfElement`. The rename and
+  the move of an ordinary folder call `ReloadTreeOfMovedFolder` too; their behavior is equal.
+- `ui/alcedo_main/qml/CollectionsPanel.qml`: `canDragRow`, the mounted branch of `canDropOn` and
+  of `finishDrag`, `revealMovedFolder`.
+- `ui/alcedo_main/qml/ImageActionsController.qml`: the message of the folder move.
+- `ui/alcedo_main/automation/commands/mount_commands.cpp`: `library.mount.move_folder`.
+- `ui/alcedo_main/i18n/alcedo_main_zh_CN.ts`, `alcedo_main_en.ts`: six messages, by hand.
+- `docs/mounted_folders.md`: the section "Move a folder", the rule list, the Automation section.
+- The command reference: a pull request of alcedo-skills on the branch of the reference of
+  `library.mount.move`.
+
+**Decisions made in the implementation**
+
+- The reason names are a function of the UI result: `MountedFolderMoveReasonName(move)`, not
+  `MountFolderMoveStatusName(status)`. `photo_locked` is a reason and no status of the service.
+- `UserStateChangeRefusal` is read in `MoveMountedFolder`, the command of the user, as
+  `MoveMountedPhotos` does. `StartMoveMountedFolder` reads `MountCommandRefusal`, so the
+  automation command is refused for the same states as the other mount commands.
+- `StartMoveMountedFolder` answers a refusal text from the mount summary and the folder tree with
+  no worker operation: an offline mount ("The folder cannot be reached."), the root folder as the
+  source, and a folder of no mount ("The folder is not in this mounted folder."). A destination of
+  another mount passes to the service, which answers `kFolderNotInMount`.
+- The scan of the mount is requested when `MoveFolder` ran, for each result. A refusal before it
+  (a task lock, a refusal text) ran no command and requests no scan.
+- The message is empty for `kAlreadyInFolder` and `kIntoOwnSubtree`: the panel gives no drop
+  target for the two cases. The automation result has the reason and an empty message.
+- `MountedFolderMoveFinished(message, moved, folderElementId, destinationElementId)` carries the
+  two element ids. The panel expands the destination row and scrolls to the moved row when the
+  next list of rows has the row below the destination.
+- `library.mount.move_folder` reads the folder tree before the command: `folder_not_mounted` for
+  a folder of no mount; `folder_not_in_mount` for a mount root as `folder_id` and for a
+  `parent_folder_id` of another mount or of no mount. Equal ids pass to the service
+  (`into_own_subtree`).
+- The case `FolderMoveStillRefusesAMountedFolder` is no separate case:
+  `MountMoveFolderRejectsAFolderThatIsNotMounted` also asserts that `library.folder.move` answers
+  `mounted_folder_structure_is_read_only` and that the directory stays.
+- A mounted row counts the photos of its folder and of the folders below it. After the move, the
+  count of the destination row is larger by the count of the moved row. The planned text "the
+  photo counts of the rows are equal" applies to the moved row and to the root row.
+
+**Primary success call chain**
+
+```text
+press and drag of a mounted row (CollectionsPanel.canDragRow) -> canDropOn: a row of the mount
+  -> release -> finishDrag -> FolderController::MoveMountedFolder
+  -> UserStateChangeRefusal: none -> StartMoveMountedFolder -> MountCommandRefusal: none
+  -> MountScanCoordinator::RunMountOperation
+       worker: MountService::ReadFileIdsBelowFolder
+       UI thread: InteractionPolicyController::DeleteImageRefusal of each photo: none
+  -> RunMountedFolderMove -> MountScanCoordinator::RunMountOperation
+       worker: MountService::MoveFolder -> kMoved
+       UI thread: ReloadTreeOfMovedFolder (the shown path is mapped to the new path)
+         -> RequestLibraryContentRefresh -> SaveProjectState -> RequestScan(kDirectoryChange)
+  -> MountedFolderMoveFinished("Moved the folder "Day1".", true, folder element, destination)
+  -> ImageActionsController: snackbar; CollectionsPanel.revealMovedFolder
+```
+
+**Primary failure call chain**
+
+```text
+MountService::MoveFolder -> kNameTaken
+  -> UI thread: RequestScan(kDirectoryChange); no tree read, no save
+  -> MountedFolderMoveFinished("The folder "Day1" stays: the destination has a folder with the
+     same name.", false, ...)
+
+DeleteImageRefusal of one photo below the folder -> photo_locked
+  -> no MoveFolder, no scan request
+  -> "The folder "Day1" stays while a task changes its photos."
+```
+
+**What was proven (executed tests, macOS)**
+
+| Case | Verifies | Result |
+| --- | --- | --- |
+| `MountedFolderMoveMessagesTest.EachResultOfAFolderMoveHasItsMessage` | The message and the reason name of each result; the empty message of two results | PASS |
+| `FolderControllerMountTest.MoveMountedFolderMovesTheDirectoryAndKeepsTheRowId` | The directory with a file that is no photo is at the new path; the element ids of the rows; the parent of the moved row; the counts; the element ids of the photos; the Library shows the photo; a scan changes nothing | PASS |
+| `FolderControllerMountTest.MoveMountedFolderKeepsTheShownFolder` | The shown folder and its photo after the tree read | PASS |
+| `FolderControllerMountTest.MoveMountedFolderToATakenNameReportsTheFolderAndChangesNothing` | The message; the rows and the disk are equal | PASS |
+| `FolderControllerMountTest.MoveMountedFolderIsRefusedForAMountRootAnotherMountAndAnOfflineMount` | Three refusals; the disk is equal | PASS |
+| `FolderControllerMountTest.MoveMountedFolderIsRefusedWhileAnImportRuns` | The refusal of `UserStateChangeRefusal` | PASS |
+| `FolderControllerMountTest.MoveMountedFolderIsRefusedWhileATaskLocksAPhotoOfTheFolder` | The message; no directory command ran | PASS |
+| `FolderControllerMountTest.MoveMountedFolderRequestsAScanOfTheMount` | A command that puts the directory elsewhere: the scan after the move finds the photos | PASS |
+| `AutomationLibraryCommandsTest.MountMoveFolderReturnsTheFolderAndThePhotoCount` | `moved`, `folder_id`, `photo_count`, `message`; the directory | PASS |
+| `AutomationLibraryCommandsTest.MountMoveFolderReturnsTheReasonOfAFolderThatStays` | `reason` for a taken name, the parent of the folder, and the own subtree; the empty message of the last two | PASS |
+| `AutomationLibraryCommandsTest.MountMoveFolderRejectsAFolderThatIsNotMounted` | `folder_not_mounted`, `folder_not_in_mount`, `unknown_folder`; the refusal of `library.folder.move` | PASS |
+
+Commands (macOS 27.0.1, Apple Silicon, `build/macos-debug`, on the Mac of the user through SSH):
+
+```text
+cmake --build build/macos-debug -j 6 --target FolderControllerMountTest AutomationLibraryCommandsTest
+QT_QPA_PLATFORM=offscreen FolderControllerMountTest --gtest_filter='FolderControllerMountTest.*:MountedFolderMoveMessagesTest.*:MountedPhotoMoveMessagesTest.*:MountCommandErrorRecordTest.*'
+QT_QPA_PLATFORM=offscreen AutomationLibraryCommandsTest --gtest_filter='AutomationLibraryCommandsTest.*'
+```
+
+Results: the build has exit code 0. `FolderControllerMountTest` binary: 29 of 30 pass.
+`AutomationLibraryCommandsTest`: 33 of 34 pass. The two cases that fail are no cases of this
+phase: `FolderControllerMountTest.ScanThatOnlyRenamesTheVolumeSavesTheProjectFile` and
+`AutomationLibraryCommandsTest.MountAndSyncWithoutWaitReturnTheTaskOfTheScan`. Each needs a
+project save that passes. The debug build of the Mac links Homebrew DuckDB 1.4.0, and each
+project save fails there ("The version string 'v1.5.0' is not a known DuckDB version", #1609).
+The two cases did not run on a build with DuckDB 1.5.0 in this phase.
+
+**Checklist / exit condition:** one of three boxes. The tests passed on macOS only, and the user
+check is open.
+
+**Diff size:** 1117 added and 19 removed lines in 15 files without this record, of which 508
+added lines are tests. The count is in the estimate of 700 to 1200 lines.
+
+**Residual gaps**
+
+- The phase did not build and did not run on Windows or Linux.
+- No executed test covers the QML of the Collections panel: the start of the drag, `canDropOn`,
+  and the reveal of the moved row. The user checks them in the application.
+- The user check is open: the drag of a folder, the messages, a move while the Library shows the
+  folder, and a move of a folder with a photo that is open in the editor (the stop condition of
+  section 12 for Windows).
+- `kOtherVolume`, `kFolderChanged`, and `kFolderStays` have a message test and the service tests
+  of FO6; no album backend case makes the service answer them.
+- The two cases that need a project save did not pass on the Mac (DuckDB 1.4.0).
+- `AutomationReferenceDocsTest` and the full suite did not run.
+
+**Windows run (2026-12-20, after the record above)**
+
+`FolderControllerMountTest` and `AutomationLibraryCommandsTest` built in `build/debug`
+(`win_debug`, MSVC). With the filters of the macOS run: `FolderControllerMountTest` binary 30 of
+30, `AutomationLibraryCommandsTest` 34 of 34. Each of the eleven cases of the phase passes. The
+two cases that fail on the Mac for the DuckDB version pass on Windows. Two of three exit boxes
+are ticked: the user check is open. Linux did not build the phase.
 
 ---
 

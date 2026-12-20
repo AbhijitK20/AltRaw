@@ -691,9 +691,29 @@ ColumnLayout {
 
     // ── Drag to move ────────────────────────────────────────────────────────
 
+    // A collection moves in the Library tree. A folder of a mounted folder moves with its disk
+    // directory; the root row of a mount and the rows of an offline mount stay.
+    function canDragRow(row) {
+        if (!isFolderRow(row) || Number(row.folderId) === 0) {
+            return false
+        }
+        if (structureEditable(row)) {
+            return true
+        }
+        return Number(row.mountId || 0) > 0 && row.mountRoot !== true && row.mountOffline !== true
+    }
+
     function canDropOn(sourceRow, targetRow) {
-        if (!sourceRow || !targetRow || !structureEditable(sourceRow)
-                || !structureEditable(targetRow)) {
+        if (!sourceRow || !isFolderRow(targetRow)) {
+            return false
+        }
+        const sourceMountId = Number(sourceRow.mountId || 0)
+        if (sourceMountId > 0) {
+            // A mounted folder stays in its mount: the root row or a row of the same mount.
+            if (Number(targetRow.mountId || 0) !== sourceMountId) {
+                return false
+            }
+        } else if (!structureEditable(sourceRow) || !structureEditable(targetRow)) {
             return false
         }
         if (Number(targetRow.folderId) === Number(sourceRow.parentFolderId)) {
@@ -728,6 +748,11 @@ ColumnLayout {
         }
         const target = rowForFolder(targetFolderId)
         const sourceElementId = Number(source.elementId)
+        if (Number(source.mountId || 0) > 0) {
+            // The directory moves on a worker: onMountedFolderMoveFinished shows the moved row.
+            foldersModule.MoveMountedFolder(Number(source.folderId), targetFolderId)
+            return
+        }
         if (foldersModule.MoveFolder(Number(source.folderId), targetFolderId)) {
             if (target && Number(target.folderId) !== 0) {
                 setExpanded(target.elementId, true)
@@ -743,6 +768,40 @@ ColumnLayout {
         dragActive = false
         dragSourceRow = null
         dropTargetFolderId = -1
+    }
+
+    // The mounted folder that a drag moved, and its new parent, until the rows of the tree read
+    // after the move arrive. -1 when no moved folder waits for its rows.
+    property int movedFolderElementId: -1
+    property int movedFolderParentElementId: -1
+
+    // Shows the row of the moved folder when the rows have it below its new parent.
+    function revealMovedFolder() {
+        if (movedFolderElementId <= 0) {
+            return
+        }
+        const index = indexOfElement(movedFolderElementId)
+        const parent = index >= 0 ? rowForFolder(folderRows[index].parentFolderId) : null
+        if (!parent || Number(parent.elementId) !== movedFolderParentElementId) {
+            // The rows of the tree before the move.
+            return
+        }
+        movedFolderElementId = -1
+        movedFolderParentElementId = -1
+        revealFolder(folderRows[index].folderId)
+    }
+
+    Connections {
+        target: panel.foldersModule
+        function onMountedFolderMoveFinished(message, moved, folderElementId, destinationElementId) {
+            if (!moved) {
+                return
+            }
+            panel.setExpanded(destinationElementId, true)
+            panel.movedFolderElementId = Number(folderElementId)
+            panel.movedFolderParentElementId = Number(destinationElementId)
+            panel.revealMovedFolder()
+        }
     }
 
     // ── File drop to import ─────────────────────────────────────────────────
@@ -869,11 +928,14 @@ ColumnLayout {
             revealOnNextRows = true
             revealedElementId = -1
             pendingRevealElementId = -1
+            movedFolderElementId = -1
+            movedFolderParentElementId = -1
         } else if (revealOnNextRows) {
             revealOnNextRows = false
             revealFolder(currentFolderId)
         }
         revealPendingElement()
+        revealMovedFolder()
     }
     // A reload can give the selected folder a new ui id; the tree scrolls only when the selected
     // folder itself changes.
@@ -1723,9 +1785,8 @@ ColumnLayout {
                             const dx = mouse.x - pressPoint.x
                             const dy = mouse.y - pressPoint.y
                             const row = panel.folderRows[pressIndex]
-                            if (dx * dx + dy * dy > 36 && panel.isFolderRow(row)
-                                    && Number(row.folderId) !== 0 && panel.backendInteractive
-                                    && panel.structureEditable(row)) {
+                            if (dx * dx + dy * dy > 36 && panel.backendInteractive
+                                    && panel.canDragRow(row)) {
                                 panel.dragSourceRow = row
                                 panel.dragActive = true
                                 suppressClick = true

@@ -695,6 +695,17 @@ auto RemapFolderPath(const std::filesystem::path& path, const std::filesystem::p
 
 }  // namespace
 
+void FolderController::ReloadTreeOfMovedFolder(const std::filesystem::path& old_path,
+                                               const std::filesystem::path& new_path) {
+  library_->ReloadFolderTree(RemapFolderPath(current_folder_path_, old_path, new_path));
+}
+
+auto FolderController::FolderPathOfElement(sl_element_id_t element_id) const
+    -> std::optional<std::filesystem::path> {
+  const auto ui_id = FolderUiIdForElementId(element_id);
+  return ui_id.has_value() ? TryGetPathForUiId(*ui_id) : std::nullopt;
+}
+
 void FolderController::CreateFolder(const QString& folderName) {
   static_cast<void>(CreateFolderIn(current_folder_ui_id_, folderName));
 }
@@ -771,8 +782,7 @@ auto FolderController::RenameFolderAt(const std::filesystem::path& folder_path,
   }
 
   const bool save_ok = SaveProjectState();
-  library_->ReloadFolderTree(
-      RemapFolderPath(current_folder_path_, folder_path, result.folder_.folder_path_));
+  ReloadTreeOfMovedFolder(folder_path, result.folder_.folder_path_);
   const auto message = PL_TEXT("Renamed folder to %1", name.value());
   ReportFolderEditDone(message, save_ok);
   return FolderEditOutcome{.refusal_ = FolderEditRefusal::kNone,
@@ -808,8 +818,7 @@ auto FolderController::MoveFolderAt(const std::filesystem::path& folder_path,
   }
 
   const bool save_ok = SaveProjectState();
-  library_->ReloadFolderTree(
-      RemapFolderPath(current_folder_path_, folder_path, result.folder_.folder_path_));
+  ReloadTreeOfMovedFolder(folder_path, result.folder_.folder_path_);
   const auto message = PL_TEXT("Folder moved.");
   ReportFolderEditDone(message, save_ok);
   return FolderEditOutcome{.refusal_ = FolderEditRefusal::kNone,
