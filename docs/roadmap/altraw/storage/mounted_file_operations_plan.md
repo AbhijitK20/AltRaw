@@ -2,8 +2,8 @@
 
 Date: 2026-12-19
 
-Status: **in work**. FO1 and FO2 have their completion records (2026-12-19). FO3 to FO5 are
-planned.
+Status: **in work**. FO1, FO2, and FO3 have their completion records (2026-12-19); the manual
+check of FO3 by the user is open. FO4 and FO5 are planned.
 
 Parent: [Roadmap](../../README.md).
 
@@ -559,7 +559,7 @@ The boolean of a command is for the log only. The service decides from the read 
 | --- | --- | --- | --- | ---: | --- |
 | FO1 | File commands on three platforms; share mode of the file mapping | `utils/file`, `image/metadata` | none | 500 to 800 | implemented, 2026-12-19 |
 | FO2 | `MountService::DeleteFiles` and `MoveFiles` | `app` | FO1 | 900 to 1400 | implemented, 2026-12-19 |
-| FO3 | Delete from Disk in the Library and in automation | album backend, QML, automation, documents | FO2 | 900 to 1500 | planned |
+| FO3 | Delete from Disk in the Library and in automation | album backend, QML, automation, documents | FO2 | 900 to 1500 | implemented, 2026-12-19; manual check open |
 | FO4 | Photo drag in the Library; a drop on an ordinary collection links the photos | QML, album backend | none | 700 to 1200 | planned |
 | FO5 | A drop on a mounted folder moves the files; `library.mount.move` | album backend, QML, automation, documents | FO2, FO4 | 700 to 1200 | planned |
 
@@ -1376,10 +1376,10 @@ ctest --test-dir build/debug -R 'AlbumBackendImageDeleteTest|AutomationLibraryCo
 
 **Exit criteria**
 
-- [ ] Each test above is discovered and passes.
-- [ ] A caller with no rule deletes no file (the `keep` tests).
+- [x] Each test above is discovered and passes.
+- [x] A caller with no rule deletes no file (the `keep` tests).
 - [ ] The user confirmed the dialog and the messages in the application.
-- [ ] `docs/mounted_folders.md` describes the delete, the check box, and the trash rule.
+- [x] `docs/mounted_folders.md` describes the delete, the check box, and the trash rule.
 
 **Expected diff**
 
@@ -1387,7 +1387,173 @@ ctest --test-dir build/debug -R 'AlbumBackendImageDeleteTest|AutomationLibraryCo
 
 **Completion record**
 
-Not filled.
+##### Phase FO3 completion record (2026-12-19)
+
+**Status:** partial. The code, the tests, and the documents are complete. The check of the dialog,
+the labels, and the messages in the application by the user is open.
+
+```text
+Phase / date / status: FO3 / 2026-12-19 / partial (the manual check by the user is open)
+Source revision and branch: feat/library-delete-from-disk, on feat/mount-file-move
+Actual changed modules: album backend (ImageController, LibraryMutationOperations,
+  FolderController, the new unit mounted_photo_delete), QML (DeleteConfirmDialog, AppDialogs,
+  ImageActionsController), automation (library.delete), i18n, app (one test function of
+  MountService), tests/ui, tests/automation, docs/mounted_folders.md
+Explicitly unimplemented items: none
+Manual verification: not done. The user checks the dialog, the labels, and the messages on
+  Windows and macOS.
+Evidence path: the test output of this record; build/tmp is not kept
+```
+
+**Implemented behavior**
+
+- The delete request of `ImageController` has a mounted file rule (`MountedFileRule`: `kKeep`,
+  `kTrash`, `kPermanent`). `StartDeleteImages` and each other caller of today use `kKeep`.
+  `StartDeleteImagesWithMountedFiles` takes the rule.
+- The delete job runs the ordinary delete, then `DeleteMountedPhotoFiles` on the mounted photos
+  that the ordinary delete kept: one `MountService::DeleteFiles` for each mount, in ascending
+  mount id order. Removed mounted photos join `deletedElementIds`. A photo whose file stays is in
+  `failedElementIds` and in `fileFailures` (`elementId`, `reason`). The result has `fileMessages`,
+  the messages of section 2.1.
+- With a rule that is not `kKeep`, a delete in a mounted folder is a library delete.
+- After the release of the scan hold, the controller requests a scan (`kDirectoryChange`) of each
+  mount that got a command.
+- `LibraryMutationOperations::DeleteScope` gives `disk` in a mounted folder.
+  `StartDeleteTargetsAsUser(targets, mountedFiles)` takes the rule name from QML.
+  `FolderController::CountMountedPhotos` counts the mounted targets for the dialog.
+- `DeleteConfirmDialog` has the title, the confirm label, the check box **Delete permanently**
+  (clear at each open, **Cancel** has the focus), and the texts. The menu label is
+  **Delete from Disk...** when the clicked photo is mounted, and the item is enabled.
+- `library.delete` has `mounted_files` (`keep`, `trash`) and the result field `file_failures`.
+
+**Changes to the plan, with the reason**
+
+- New unit `album_backend/mounted_photo_delete` (header and source). It holds the rule, the
+  per-mount delete, the reason names, and the messages. `image_controller.cpp` has 2522 lines, so
+  the new logic is not in it.
+- The mount of a photo comes from the id lists of `MountService::ListMounts`, not from an element
+  `mount_id`: the service has no read function for the mount of one element.
+- `DeleteConfirmDialog` has two more properties than the plan lists: `detailText` and `noteText`.
+  The dialog of section 2.1 has three texts.
+- The messages have a singular form and a plural form.
+- Two reason names are new in `fileFailures`: `mount_offline` and `storage_failure`. They are the
+  results of a `MountOperationError`, which names no single photo.
+- A caller with the rule `kKeep` in a mounted folder gets the refusal of today
+  (`mounted_folder_structure_is_read_only`). The change to a library delete applies to `kTrash`
+  and `kPermanent` only, so each caller with no rule is unchanged.
+- An unknown rule name from QML gives `kKeep`. No new text for an invalid request.
+- `library.delete`: `trash` needs the scope `project`. In a mounted current folder the scope of
+  the folder is `project` with `trash`, and `album` without it. With `trash` and no deleted photo,
+  the answer is -32007 with `data.file_failures`.
+- `MountService::SetFileCommandsForTesting` is new. The development computer has no Recycle Bin
+  (FO2), so the tests of the trash rule replace the trash command.
+- `FolderController::ReportMountRecord` is public: the delete reports a storage failure of the
+  mount service through it (#1304).
+- The fixture of `FolderControllerMountTest` moved to `tests/ui/mounted_library_fixture.hpp`. The
+  new cases are in `tests/ui/album_backend_mounted_delete_test.cpp`, a source of the target
+  `AlbumBackendImageDeleteTest`.
+- Cases added to the list of the plan: `DeleteWithTheTrashRuleGivesTheFileToTheTrashCommandOnly`,
+  `AFileThatChangedOnTheDiskGetsNoCommandAndItsPhotoStays`,
+  `DeleteOfAMissingMountedPhotoRemovesThePhotoWithNoCommand`,
+  `DeleteWhileTheMountIsOfflineGivesNoCommandAndKeepsThePhotos`,
+  `MountedFileStayMessagesTest.GivesOneMessageForEachResultInTheOrderOfThePlan`,
+  `MountedFileRuleTest.OnlyTheThreeRuleNamesGiveARule`, and
+  `DeleteWithMountedFilesTrashReportsTheFileThatStays`.
+
+**Primary success call chain**
+
+```text
+ImageContextMenu "Delete from Disk..." -> ImageActionsController.requestDeleteConfirmation
+  -> FolderController::CountMountedPhotos(targets)
+  -> DeleteConfirmDialog.openWith (box clear, Cancel focused) -> confirmed
+  -> LibraryMutationOperations::StartDeleteTargetsAsUser(targets, "trash" or "permanent")
+  -> ImageController::StartDeleteImagesWithMountedFiles -> StartDeleteBatch
+       -> PrepareDeleteBatch (a mounted folder becomes a library delete); ImageDelete task;
+          MountScanHold
+  -> worker (MakeDeleteJob): ordinary delete -> kept mounted ids
+       -> DeleteMountedPhotoFiles: ListMounts; MountService::DeleteFiles for each mount
+       -> RemoveExportTasks for each removed photo
+  -> UI thread: FinishDeleteBatch (fileFailures, fileMessages) -> hold release
+       -> MountScanCoordinator::RequestScan(mount, kDirectoryChange) -> DeleteImagesFinished
+  -> ElementsDeleted -> the tiles leave the grid
+
+alcedo-cli library.delete {scope: project, mounted_files: trash}
+  -> LibraryMutationOperations::StartDeleteTargetsWithMountedFiles(targets, kTrash)
+  -> the chain above -> AnswerDelete: deleted_ids, failed_ids, skipped_ids, file_failures
+```
+
+**Primary failure and restore call chain**
+
+```text
+MountService::DeleteFiles -> failures {kFileStays}
+  -> MountedPhotoDeletion.stays -> FinishDeleteBatch: failedElementIds, fileFailures
+  -> fileMessages: "... could not be moved to the Recycle Bin. ..."
+  -> ImageActionsController.handleDeleteFinished shows the message, also on a partial success
+  -> the photo stays in the grid, present, with its data
+
+the mount is offline -> MountOperationError(kDirectoryUnreachable); no command
+  -> each photo of the mount: mount_offline; the other mounts of the request run
+
+a storage write fails -> MountOperationError(kStorageFailure)
+  -> each photo of the mount: storage_failure; FolderController::ReportMountRecord
+
+a caller with no rule -> kKeep -> no DeleteFiles call; keptMountedElementIds has the id
+```
+
+**What was proven (executed tests)**
+
+| Case | Verifies | Result |
+| --- | --- | --- |
+| `MountedPhotoDeleteTest.DeleteFromDiskRemovesTheMountedPhotoAndItsFile` | Rule `kPermanent` with the platform command: the file is gone, the photo is in `deletedElementIds`, and the project has no photo | PASS |
+| `MountedPhotoDeleteTest.DeleteWithTheTrashRuleGivesTheFileToTheTrashCommandOnly` | Rule `kTrash`: one trash command with the path of the photo, no permanent delete | PASS |
+| `MountedPhotoDeleteTest.DeleteWithTheKeepRuleLeavesTheMountedPhotoAndItsFile` | `keptMountedElementIds` has the id; the file and the photo stay; no command | PASS |
+| `MountedPhotoDeleteTest.DeleteOfAMixedSelectionKeepsTheFileOfTheOrdinaryPhoto` | Both photos leave the project; the mounted file is gone; the ordinary file stays | PASS |
+| `MountedPhotoDeleteTest.DeleteInAMountedFolderIsALibraryDelete` | The current folder is the mounted folder: the photo and its file are deleted, and the result has no refusal | PASS |
+| `MountedPhotoDeleteTest.AFileThatStaysIsReportedAndItsPhotoStays` | A trash command that fails: `failedElementIds`, `fileFailures` with `file_stays`, one message; the photo is present | PASS |
+| `MountedPhotoDeleteTest.AFileThatChangedOnTheDiskGetsNoCommandAndItsPhotoStays` | `file_changed`; no command | PASS |
+| `MountedPhotoDeleteTest.DeleteOfAMissingMountedPhotoRemovesThePhotoWithNoCommand` | A missing photo leaves the project; no command | PASS |
+| `MountedPhotoDeleteTest.DeleteWhileTheMountIsOfflineGivesNoCommandAndKeepsThePhotos` | `mount_offline` for each photo; no command | PASS |
+| `MountedPhotoDeleteTest.DeleteFromDiskRequestsAScanOfTheMount` | The mount has scan activity when `DeleteImagesFinished` arrives; the row of the emptied folder leaves the sidebar | PASS |
+| `MountedFileStayMessagesTest.GivesOneMessageForEachResultInTheOrderOfThePlan` | The texts and their order, singular and plural, trash and permanent | PASS |
+| `MountedFileRuleTest.OnlyTheThreeRuleNamesGiveARule` | `keep`, `trash`, `permanent`; each other text gives no rule | PASS |
+| `FolderControllerMountTest.CountMountedPhotosCountsPresentAndMissingTargets` | Present and missing mounted targets count once each; an ordinary target does not count | PASS |
+| `AutomationLibraryCommandsTest.DeleteWithoutMountedFilesSkipsTheMountedPhoto` | `skipped_ids` has the id; no command; the file stays | PASS |
+| `AutomationLibraryCommandsTest.DeleteWithMountedFilesTrashRemovesThePhoto` | `deleted_ids` has the mounted photos; the trash command got each file; the ordinary file stays | PASS |
+| `AutomationLibraryCommandsTest.DeleteWithMountedFilesTrashReportsTheFileThatStays` | `failed_ids` and `file_failures` with `file_stays`; with no deleted photo, -32007 with `data.file_failures` | PASS |
+| `AutomationLibraryCommandsTest.DeleteRejectsAnUnknownMountedFilesValue` | `permanent`, `Trash`, and the empty text give -32602; `trash` with the scope `album` gives -32602; no command | PASS |
+
+Commands (Windows 11, `win_debug`, exit code 0 for each):
+
+```text
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target AlbumBackendImageDeleteTest AutomationLibraryCommandsTest FolderControllerMountTest LibraryMutationOperationsTest
+ctest --test-dir build/debug -R "AlbumBackendImageDeleteTest|AutomationLibraryCommandsTest|FolderControllerMountTest|LibraryMutationOperationsTest" --output-on-failure
+```
+
+Suite totals: 72 discovered, 72 passed, 0 failed, 0 skipped. `AlbumBackendImageDeleteTest` has 25
+(13 earlier, 12 new), `AutomationLibraryCommandsTest` 29 (4 new), `FolderControllerMountTest` 13
+(1 new), and the caller suite `LibraryMutationOperationsTest` 5.
+
+`qmllint` of Qt 6.9.3 reads the three changed QML files with no syntax error.
+
+**Checklist / exit condition:** three of four boxes. The check by the user is open.
+
+**LOC note:** 1750 added lines and 156 removed lines in 23 files, without this record. The count
+is over the estimate of 900 to 1500 lines and under the stop limit of 2000 lines (section 12):
+192 lines are translation entries, and 250 lines are the fixture that moved to its header.
+`image_controller.cpp` has 2522 lines (110 changed lines); `library_commands.cpp` has 1662. Both
+were over 1000 lines before the phase.
+
+**Residual gaps**
+
+- The dialog, the labels, and the messages have no executed check: pure UI has no test. The user
+  checks them on Windows and macOS.
+- The trash rule ran with a replaced trash command only: the development computer has no Recycle
+  Bin. The platform trash command is measured in FO1.
+- No executed test makes a storage write of `DeleteFiles` fail, so the `storage_failure` path and
+  its error record ran in no test.
+- The cases ran on Windows only. macOS and Linux did not build the phase.
+- The full suites `AlbumBackend*` and `Automation*` did not run.
+- The command reference of alcedo-skills has its own pull request (zidage/alcedo-skills#39).
 
 ### FO4. Photo drag in the Library and the link by a drop
 
