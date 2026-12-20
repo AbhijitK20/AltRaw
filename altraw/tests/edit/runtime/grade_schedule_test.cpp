@@ -60,6 +60,50 @@ TEST(GradeSchedule, ZeroMixAliasesWithoutRecordingOps) {
   EXPECT_TRUE(GradeWriteSlots(0).empty());
 }
 
+TEST(GradeSchedule, AdjustmentsWithoutAnEffectHaveNoCommand) {
+  const CompiledGradeStage stages[] = {{CompiledGradeStageKind::Pointwise, 0, 3}};
+  GradeScheduleInput       bound[]  = {BoundPointwise(0), BoundPointwise(48, AdjustmentBehavior::Hls),
+                                       BoundPointwise(96, AdjustmentBehavior::Contrast)};
+  bound[1].no_effect                = true;
+  const auto schedule               = MakeGradeSchedule(stages, bound, 1.0f, false);
+  ASSERT_EQ(schedule.ops.size(), 1U);
+  EXPECT_EQ(schedule.ops.front().fused_offsets, (std::vector<std::uint32_t>{0U, 96U}));
+  EXPECT_FALSE(schedule.alias_to_input);
+
+  // A Grade whose adjustments all have no effect gives its input, with a mask too.
+  bound[0].no_effect = true;
+  bound[2].no_effect = true;
+  for (const bool has_mask : {false, true}) {
+    const auto none = MakeGradeSchedule(stages, bound, 0.5f, has_mask);
+    EXPECT_TRUE(none.ops.empty());
+    EXPECT_TRUE(none.alias_to_input);
+    EXPECT_EQ(none.gpu_write_count, 0U);
+  }
+}
+
+TEST(GradeSchedule, LocalLaplacianStageKeepsAWriteBeforeIt) {
+  // Basic Tone without an effect, then active Shadows: the point group keeps its first command,
+  // because the Local Laplacian stage adjusts the scene work image in place.
+  const CompiledGradeStage stages[] = {{CompiledGradeStageKind::Pointwise, 0, 2},
+                                       {CompiledGradeStageKind::LocalLaplacian, 2, 1}};
+  GradeScheduleInput       bound[]  = {BoundPointwise(0), BoundPointwise(48, AdjustmentBehavior::Contrast),
+                                       BoundLocal(AdjustmentBehavior::Shadows, 40.0f)};
+  bound[0].no_effect                = true;
+  bound[1].no_effect                = true;
+  const auto active                 = MakeGradeSchedule(stages, bound, 1.0f, false);
+  ASSERT_TRUE(active.local_tone_active);
+  ASSERT_EQ(active.ops.size(), 2U);
+  EXPECT_EQ(active.ops[0].kind, CompiledGradeStageKind::Pointwise);
+  EXPECT_EQ(active.ops[0].fused_offsets, (std::vector<std::uint32_t>{0U}));
+  EXPECT_EQ(active.ops[1].kind, CompiledGradeStageKind::LocalLaplacian);
+
+  // With neutral Shadows the stage does not run, and the Grade gives its input.
+  bound[2].llf_control = 0.0f;
+  const auto neutral   = MakeGradeSchedule(stages, bound, 1.0f, false);
+  EXPECT_TRUE(neutral.ops.empty());
+  EXPECT_TRUE(neutral.alias_to_input);
+}
+
 TEST(GradeSchedule, CompilerPointwiseStageFusesAndSkipsMixAtUnity) {
   const CompiledGradeStage stages[] = {{CompiledGradeStageKind::Pointwise, 0, 2}};
   const GradeScheduleInput bound[]  = {BoundPointwise(0), BoundPointwise(48, AdjustmentBehavior::Contrast)};

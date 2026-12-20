@@ -191,15 +191,20 @@ auto MakeGradeRuntimeParams(const IOperatorModel& model, AdjustmentBehavior beha
       return RequireModel<HlsModel>(model).Read([behavior](const HlsPayload& payload) {
         GradeAdjustmentParams packed;
         packed.behavior = static_cast<std::uint32_t>(behavior);
-        packed.count    = kHlsHueBinCount;
+        bool adjusts    = false;
         for (int i = 0; i < kHlsHueBinCount; ++i) {
           const auto index             = static_cast<std::size_t>(i);
+          const auto& band             = payload.hls_adj_table[index];
           packed.values[i]             = payload.hue_bins[index];
-          packed.values[8 + i * 3]     = payload.hls_adj_table[index].h;
-          packed.values[8 + i * 3 + 1] = payload.hls_adj_table[index].l;
-          packed.values[8 + i * 3 + 2] = payload.hls_adj_table[index].s;
+          packed.values[8 + i * 3]     = band.h;
+          packed.values[8 + i * 3 + 1] = band.l;
+          packed.values[8 + i * 3 + 2] = band.s;
           packed.values[32 + i]        = payload.h_range_table[index];
+          adjusts = adjusts || band.h != 0.0f || band.l != 0.0f || band.s != 0.0f;
         }
+        // count 0: no band has an adjustment, and the kernel leaves the color unchanged without the
+        // band weights of each pixel (#1639).
+        packed.count = adjusts ? kHlsHueBinCount : 0;
         return packed;
       });
     case AdjustmentBehavior::ColorWheel:
@@ -243,6 +248,43 @@ auto MakeGradeRuntimeParams(const IOperatorModel& model, AdjustmentBehavior beha
   }
 }
 
+auto GradePointRecordsHaveNoEffect(AdjustmentBehavior                     behavior,
+                                   std::span<const GradeAdjustmentParams> records) -> bool {
+  if (records.empty()) {
+    return false;
+  }
+  const auto& values = records.front().values;
+  switch (behavior) {
+    case AdjustmentBehavior::Cat02WhiteBalance:
+    case AdjustmentBehavior::Exposure:
+    case AdjustmentBehavior::Contrast:
+    case AdjustmentBehavior::White:
+    case AdjustmentBehavior::Black:
+    case AdjustmentBehavior::Vibrance:
+      return values[0] == 0.0f;
+    case AdjustmentBehavior::Saturation:
+      return values[0] == 1.0f;
+    case AdjustmentBehavior::Lmt:
+      return !(values[0] > 0.0f);
+    case AdjustmentBehavior::Hls:
+      return records.front().count == 0;
+    case AdjustmentBehavior::Curve:
+      return std::all_of(records.begin(), records.end(),
+                         [](const GradeAdjustmentParams& record) { return record.count < 2; });
+    case AdjustmentBehavior::ColorWheel:
+      for (std::size_t ch = 0; ch < 3; ++ch) {
+        // Offset, Lift, Gamma, Gain: the neutral values of ApplyToneWheel.
+        if (values[ch] != 0.0f || values[3 + ch] != 0.0f || values[6 + ch] != 1.0f ||
+            values[9 + ch] != 0.0f) {
+          return false;
+        }
+      }
+      return true;
+    default:
+      return false;
+  }
+}
+
 auto MakeCurveGradeRuntimeParams(const IOperatorModel& model) -> CurveGradeRuntimeParams {
   return RequireModel<CurveModel>(model).Read([](const CurvePayload& payload) {
     // Layout read by ApplyCurve in the CUDA, OpenCL, and Metal grade kernels: one record for each
@@ -254,8 +296,8 @@ auto MakeCurveGradeRuntimeParams(const IOperatorModel& model) -> CurveGradeRunti
       auto&      packed  = records[index];
       packed.behavior    = static_cast<std::uint32_t>(AdjustmentBehavior::Curve);
       const auto& points = CurveChannelPoints(payload, channel);
-      if (channel != CurveChannel::Rgb && IsIdentityCurve(points)) {
-        continue;  // count 0: the kernel leaves the channel unchanged.
+      if (IsIdentityCurve(points)) {
+        continue;  // count 0: the kernel leaves the value unchanged.
       }
       const auto spline = tone_curve::SolveToneCurveSpline(points);
       packed.count      = spline.count;

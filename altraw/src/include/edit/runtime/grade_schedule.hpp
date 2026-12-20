@@ -72,6 +72,9 @@ struct GradeScheduleInput {
   std::uint32_t               fused_offset = 0;
   GradeNeighborParams         neighbor{};
   float                       llf_control = 0.0f;
+  /// A point adjustment whose packed values leave each color unchanged
+  /// (GradePointRecordsHaveNoEffect). The schedule gives it no command.
+  bool                        no_effect   = false;
 };
 
 /**
@@ -166,6 +169,8 @@ template <class Backend>
       input.neighbor = MakeGradeNeighborParams(*model, *behavior, geometry);
     } else if (compiled.algorithm != CompiledAdjustmentAlgorithm::Pointwise) {
       Fail(": unsupported grade algorithm");
+    } else {
+      input.no_effect = PackedGradeSlotHasNoEffect(arena, key, *behavior);
     }
     bound.push_back(std::move(input));
   }

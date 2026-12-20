@@ -55,6 +55,26 @@ auto BindOrRefreshGradeRuntimeSlot(ParameterArena<Backend>& arena, const Paramet
 }
 
 /**
+ * @brief @ref GradePointRecordsHaveNoEffect of a packed Grade slot in the arena host mirror.
+ *
+ * Reads the records after the slot has been bound or refreshed. Does not read the Model.
+ */
+template <class Backend>
+[[nodiscard]] auto PackedGradeSlotHasNoEffect(const ParameterArena<Backend>& arena,
+                                              const ParameterSlotKey&        key,
+                                              AdjustmentBehavior behavior) -> bool {
+  const auto&       binding = arena.Binding(key);
+  const std::size_t count   = behavior == AdjustmentBehavior::Curve ? kCurveGradeRecordCount : 1U;
+  if (binding.size < count * kGradeRuntimeParamBytes) {
+    throw std::runtime_error("ParameterArena: Grade slot is smaller than the GPU layout");
+  }
+  CurveGradeRuntimeParams records{};
+  std::memcpy(records.data(), arena.HostSpan().data() + binding.offset,
+              count * sizeof(GradeAdjustmentParams));
+  return GradePointRecordsHaveNoEffect(behavior, std::span{records.data(), count});
+}
+
+/**
  * @brief Read values[0] from a packed Grade slot in the arena host mirror.
  *
  * Used for the LLF slider check and Metal neighborhood enable checks after the slot

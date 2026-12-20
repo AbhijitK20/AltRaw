@@ -3,7 +3,10 @@
 
 #include "edit/runtime/grade_schedule.hpp"
 
+#include <cstdint>
+#include <optional>
 #include <stdexcept>
+#include <vector>
 
 namespace altraw {
 
@@ -67,6 +70,9 @@ auto MakeGradeSchedule(std::span<const CompiledGradeStage> stages,
 
   std::vector<GradeScheduledOp> ops;
   ops.reserve(stages.size());
+  // For each op: the first command of a point group whose adjustments all have no effect.
+  std::vector<std::optional<std::uint32_t>> stand_in;
+  stand_in.reserve(stages.size());
   for (const auto& stage : stages) {
     const auto begin = static_cast<std::size_t>(stage.begin);
     const auto end   = begin + stage.count;
@@ -79,8 +85,15 @@ auto MakeGradeSchedule(std::span<const CompiledGradeStage> stages,
         op.kind = CompiledGradeStageKind::Pointwise;
         op.fused_offsets.reserve(stage.count);
         for (std::size_t index = begin; index < end; ++index) {
-          op.fused_offsets.push_back(bound[index].fused_offset);
+          // An adjustment without an effect has no command: the kernel reads no record of it, and
+          // a Grade with no other adjustment gives its input (issue #1639).
+          if (!bound[index].no_effect) {
+            op.fused_offsets.push_back(bound[index].fused_offset);
+          }
         }
+        stand_in.push_back(op.fused_offsets.empty() && begin < end
+                               ? std::optional<std::uint32_t>{bound[begin].fused_offset}
+                               : std::nullopt);
         ops.push_back(std::move(op));
         break;
       }
@@ -94,6 +107,7 @@ auto MakeGradeSchedule(std::span<const CompiledGradeStage> stages,
         }
         if (ops.empty() || ops.back().kind != CompiledGradeStageKind::LocalLaplacian) {
           ops.push_back(GradeScheduledOp{CompiledGradeStageKind::LocalLaplacian, {}, {}});
+          stand_in.push_back(std::nullopt);
         }
         break;
       }
@@ -107,6 +121,7 @@ auto MakeGradeSchedule(std::span<const CompiledGradeStage> stages,
           detail.fused_offsets = {bound[index].fused_offset};
           detail.neighbor      = bound[index].neighbor;
           ops.push_back(std::move(detail));
+          stand_in.push_back(std::nullopt);
         }
         break;
       }
@@ -116,6 +131,25 @@ auto MakeGradeSchedule(std::span<const CompiledGradeStage> stages,
   schedule.local_tone_active = local_tone_mapping::ShouldRun(
       schedule.shadows_slider * local_tone_mapping::kHighlightStrengthScale / 80.0f,
       -schedule.highlights_slider * local_tone_mapping::kHighlightStrengthScale / 100.0f);
+  // The Local Laplacian stage adjusts the scene work image in place, so a write comes before it.
+  // When no earlier op writes, the point group before it keeps one command without an effect.
+  bool wrote = false;
+  for (std::size_t index = 0; index < ops.size(); ++index) {
+    auto& op = ops[index];
+    if (op.kind == CompiledGradeStageKind::LocalLaplacian) {
+      wrote = wrote || schedule.local_tone_active;
+      continue;
+    }
+    if (op.kind == CompiledGradeStageKind::Pointwise && op.fused_offsets.empty()) {
+      const bool before_local_tone = schedule.local_tone_active && index + 1 < ops.size() &&
+                                     ops[index + 1].kind == CompiledGradeStageKind::LocalLaplacian;
+      if (wrote || !before_local_tone || !stand_in[index].has_value()) {
+        continue;
+      }
+      op.fused_offsets.push_back(*stand_in[index]);
+    }
+    wrote = true;
+  }
   schedule.ops            = CompactGradeOps(std::move(ops), schedule.local_tone_active);
   schedule.skip_final_mix = mix == 1.0f && !has_mask;
   if (schedule.ops.empty()) {
