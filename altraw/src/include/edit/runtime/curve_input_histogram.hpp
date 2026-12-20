@@ -334,6 +334,83 @@ template <class Device>
 }
 
 /**
+ * @brief The counts and the map of one CurveInputHistogramRecord on their way to the host.
+ *
+ * @ref QueueCurveInputHistogramRead records the copies in the recording of the frame, and
+ * @ref FinishCurveInputHistogramRead gives the values after the wait of the frame, so the
+ * read-back of an editor frame has no submission and no wait of its own (issue #1639).
+ */
+template <class Download>
+struct QueuedCurveInputHistogramRead {
+  std::shared_ptr<std::vector<std::uint32_t>> counts;
+  std::shared_ptr<CurveInputMap>              map;
+  std::shared_ptr<Download>                   counts_download;
+  std::shared_ptr<Download>                   map_download;
+};
+
+/**
+ * @brief Record the copies of the counts and of the map of @p record for the host.
+ *
+ * @tparam Device Render device with Workspace() and CommandContext(); its backend has
+ *         QueueBufferDownload.
+ * @pre @p record is recorded, and the render is not yet submitted or its work is in the open
+ *      recording.
+ * @throws std::runtime_error when the workspace has no counts or no map for the Grade.
+ */
+template <class Device>
+[[nodiscard]] auto QueueCurveInputHistogramRead(Device& device,
+                                                const CurveInputHistogramRecord& record) {
+  auto& workspace = device.Workspace();
+  auto& backend   = workspace.Device();
+  using Download  = typename decltype(backend.QueueBufferDownload(
+      *workspace.Values().Find(CurveInputHistogramCountsId(record.grade_id)), 0U,
+      std::span<std::byte>{}, std::shared_ptr<void>{}, device.CommandContext()))::element_type;
+  QueuedCurveInputHistogramRead<Download> queued;
+  const auto* counts = workspace.Values().Find(CurveInputHistogramCountsId(record.grade_id));
+  if (counts == nullptr) {
+    throw std::runtime_error("Curve input histogram: the render recorded no counts");
+  }
+  queued.counts =
+      std::make_shared<std::vector<std::uint32_t>>(kCurveInputHistogramValueCount, 0U);
+  queued.counts_download =
+      backend.QueueBufferDownload(*counts, 0U, std::as_writable_bytes(std::span(*queued.counts)),
+                                  queued.counts, device.CommandContext());
+  if (record.map.has_value()) {
+    const auto* map = workspace.Values().Find(CurveInputMapId(record.grade_id));
+    if (map == nullptr) {
+      throw std::runtime_error("Curve input map: the render recorded no map");
+    }
+    queued.map        = std::make_shared<CurveInputMap>();
+    queued.map->shape = *record.map;
+    queued.map->words.assign(CurveInputMapBytes(*record.map) / sizeof(std::uint32_t), 0U);
+    queued.map_download = backend.QueueBufferDownload(
+        *map, 0U, std::as_writable_bytes(std::span(queued.map->words)), queued.map,
+        device.CommandContext());
+  }
+  return queued;
+}
+
+/**
+ * @brief The counts and the map of @p queued. Waits for the recorded work when the copies are not
+ *        complete yet.
+ * @throws std::runtime_error when a copy did not run (its recording was dropped), or from the wait.
+ */
+template <class Device, class Download>
+void FinishCurveInputHistogramRead(Device&                                        device,
+                                   const QueuedCurveInputHistogramRead<Download>& queued) {
+  const auto complete = [&]() {
+    return queued.counts_download->complete &&
+           (queued.map_download == nullptr || queued.map_download->complete);
+  };
+  if (!complete()) {
+    device.Workspace().Device().SynchronizeRecordedWork(device.CommandContext());
+  }
+  if (!complete()) {
+    throw std::runtime_error("Curve input histogram: the copy for the host did not run");
+  }
+}
+
+/**
  * @brief Read the curve input map that the grade pass recorded for @p grade_id, of @p shape.
  *
  * @tparam Device Render device with Workspace() and CommandContext().

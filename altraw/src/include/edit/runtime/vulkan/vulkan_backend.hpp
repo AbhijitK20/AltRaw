@@ -282,6 +282,19 @@ class VulkanBackend {
   /// Copies the range of @p buffer to @p out. Submits the recording and waits for it.
   void DownloadBufferRange(const Buffer& buffer, std::uint32_t offset, std::span<std::byte> out,
                            CommandContext& command_context);
+  /**
+   * @brief Records a copy of the range of @p buffer for the host, without a submission.
+   *
+   * The bytes arrive in @p out when the host has waited for the batch of the open recording
+   * (@ref SynchronizeRecordedWork or a download), so a read that follows a frame costs no
+   * submission and no wait of its own (issue #1639). @p owner keeps the storage of @p out.
+   * @return The state of the download; `complete` is true after that wait.
+   * @throws std::runtime_error For a range outside the buffer. Nothing is recorded.
+   */
+  [[nodiscard]] auto QueueBufferDownload(const Buffer& buffer, std::uint32_t offset,
+                                         std::span<std::byte> out, std::shared_ptr<void> owner,
+                                         CommandContext& command_context)
+      -> std::shared_ptr<VulkanQueuedDownload>;
   /// Records a copy of the packed pixels @p bytes (width * height * texel bytes) to @p texture.
   void UploadTexture2D(Texture2D& texture, std::span<const std::byte> bytes,
                        CommandContext& command_context);

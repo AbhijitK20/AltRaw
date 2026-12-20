@@ -460,6 +460,10 @@ auto Renderer<Backend>::RenderImageOnce(const PipelineGraphSnapshot&        snap
   if (request.curve_input_histogram.has_value()) {
     histogram.emplace(CurveInputHistogramRecord{request.curve_input_histogram->grade_id});
   }
+  // The copies of the histogram for the host, recorded before the frame is presented.
+  std::optional<decltype(QueueCurveInputHistogramRead(
+      *render_device, std::declval<const CurveInputHistogramRecord&>()))>
+      queued_histogram;
   std::optional<PipelinePointSampleRecord> point_sample;
   if (request.pipeline_point_sample.has_value()) {
     point_sample.emplace(PipelinePointSampleRecord::Of(*request.pipeline_point_sample));
@@ -544,12 +548,11 @@ auto Renderer<Backend>::RenderImageOnce(const PipelineGraphSnapshot&        snap
     result.image_identity          = metadata.image_identity;
     result.session_epoch           = metadata.session_epoch;
     result.presentation_request_id = metadata.presentation_request_id;
-    if (histogram->recorded) {
-      result.counts       = ReadCurveInputHistogramCounts(*render_device, histogram->grade_id);
+    if (queued_histogram.has_value()) {
+      FinishCurveInputHistogramRead(*render_device, *queued_histogram);
+      result.counts       = std::move(*queued_histogram->counts);
       result.sample_count = histogram->sample_count;
-      if (histogram->map.has_value()) {
-        result.input_map = ReadCurveInputMap(*render_device, histogram->grade_id, *histogram->map);
-      }
+      result.input_map    = queued_histogram->map;
     }
     request.curve_input_histogram->sink->PublishCurveInputHistogram(std::move(result));
   };
@@ -579,6 +582,11 @@ auto Renderer<Backend>::RenderImageOnce(const PipelineGraphSnapshot&        snap
   };
 
   try {
+    // The copies of the histogram for the host go into the recording of the frame, so the wait of
+    // the presentation or of the host download completes them (issue #1639).
+    if (histogram.has_value() && histogram->recorded) {
+      queued_histogram.emplace(QueueCurveInputHistogramRead(*render_device, *histogram));
+    }
     if (request.sink != nullptr) {
       // Attach the exact resolved geometry so viewer-side Mask mapping uses the
       // frame being presented instead of a separately derived document mapping.

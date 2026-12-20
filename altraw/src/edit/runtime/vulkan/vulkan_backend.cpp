@@ -934,6 +934,31 @@ void VulkanBackend::DownloadBufferRange(const Buffer& buffer, std::uint32_t offs
   DestroyCompletedRetired();
 }
 
+auto VulkanBackend::QueueBufferDownload(const Buffer& buffer, std::uint32_t offset,
+                                        std::span<std::byte> out, std::shared_ptr<void> owner,
+                                        CommandContext& command_context)
+    -> std::shared_ptr<VulkanQueuedDownload> {
+  auto download   = std::make_shared<VulkanQueuedDownload>();
+  download->owner = std::move(owner);
+  download->out   = out;
+  if (out.empty()) {
+    download->complete = true;
+    return download;
+  }
+  if (buffer.Empty() || static_cast<std::size_t>(offset) + out.size() > buffer.Bytes()) {
+    throw std::runtime_error("VulkanBackend::QueueBufferDownload: range exceeds buffer");
+  }
+  ++d2h_copy_count_;
+  const VkCommandBuffer command_buffer = BeginCommand(command_context);
+  const auto            staging        = command_context.download_staging_.Allocate(out.size());
+  const VkBufferCopy    region{offset, staging.offset, out.size()};
+  functions_->vkCmdCopyBuffer(command_buffer, buffer.Native(), staging.buffer, 1, &region);
+  command_context.RecordHostReadBarrier();
+  command_context.NoteWrite();
+  command_context.QueueDownload(staging, download);
+  return download;
+}
+
 void VulkanBackend::UploadTexture2D(Texture2D& texture, std::span<const std::byte> bytes,
                                     CommandContext& command_context) {
   if (ConsumeInjectedFailure(uploads_before_failure_)) {
