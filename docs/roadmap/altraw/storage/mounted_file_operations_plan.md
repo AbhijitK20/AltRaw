@@ -4,9 +4,9 @@ Date: 2026-12-19
 
 Status: **in work**. FO1, FO2, FO3, and FO4 have their completion records (2026-12-19), and FO5
 has its record (2026-12-20). The manual checks of FO3, FO4, and FO5 by the user are open. FO6, the
-service part of the folder move, has its completion record (2026-12-20); its tests ran on macOS
-only. FO7, the drag of a folder, has its completion record (2026-12-20); its tests ran on macOS
-only, and its manual check by the user is open.
+service part of the folder move, and FO7, the drag of a folder, have their completion records
+(2026-12-20); their tests ran on macOS and on Windows. The manual check of FO7 by the user is
+open.
 
 Parent: [Roadmap](../../README.md).
 
@@ -846,8 +846,8 @@ existing type holds both.
 | FO3 | Delete from Disk in the Library and in automation | album backend, QML, automation, documents | FO2 | 900 to 1500 | implemented, 2026-12-19; manual check open |
 | FO4 | Photo drag in the Library; a drop on an ordinary collection links the photos | QML, album backend | none | 700 to 1200 | implemented, 2026-12-19; manual check open |
 | FO5 | A drop on a mounted folder moves the files; `library.mount.move` | album backend, QML, automation, documents | FO2, FO4 | 700 to 1200 | implemented, 2026-12-20; manual check open |
-| FO6 | The directory command on three platforms; `MountService::MoveFolder` | `utils/file`, `app` | FO2 | 900 to 1400 | implemented, 2026-12-20; Windows and Linux runs open |
-| FO7 | A drag of a mounted row moves the folder; `library.mount.move_folder` | album backend, QML, automation, documents | FO5, FO6 | 700 to 1200 | implemented, 2026-12-20; Windows run and manual check open |
+| FO6 | The directory command on three platforms; `MountService::MoveFolder` | `utils/file`, `app` | FO2 | 900 to 1400 | implemented, 2026-12-20; Linux run open |
+| FO7 | A drag of a mounted row moves the folder; `library.mount.move_folder` | album backend, QML, automation, documents | FO5, FO6 | 700 to 1200 | implemented, 2026-12-20; manual check open |
 
 FO4 needs no other phase of this plan. FO3 and FO5 do not depend on each other. Each phase is one pull request, and FO2 is two: its diff passed the limit of its section, so the move is the second pull request. The drag is two phases because the link by a drop is complete without the file operations, and one phase could pass 2000 lines. FO2 is one phase because
 the two operations share the check, the read, and the apply function. The folder move is two
@@ -2539,7 +2539,7 @@ The macOS and Linux runs of `SourceFileCommandsTest` use the wrappers of FO1.
 **Exit criteria**
 
 - [x] Section 4.4 has the measured results of macOS and Linux, or the record "unavailable".
-- [ ] Each test above is discovered and passes on Windows.
+- [x] Each test above is discovered and passes on Windows.
 - [x] `SourceFileCommandsTest` passes on macOS and Linux, or the platform is recorded as
       unavailable.
 - [x] The completion record has the time of the apply step for 5000 photos.
@@ -2716,6 +2716,18 @@ the estimate of 900 to 1400 lines and under the stop limit of 2000 lines (sectio
 - The time for 5000 photos is one run of a debug build.
 - The full suite did not run.
 
+**Windows run (2026-12-20, after the record above)**
+
+The four targets built in `build/debug` (`win_debug`, MSVC) from the branch of FO7, which has
+the commits of this phase. Results: `SourceFileCommandsTest` 16 pass and 3 are skipped,
+`SourceFileUtilsTest` 21 pass and 1 is skipped, `MountTreeTest` 16 of 16, `MountServiceTest` 75
+of 75. `DirectoryMoveReportsAnOpenFileBelowTheDirectory` passes: `MoveFileExW` answers error 5
+while a file below the directory is open. `DirectoryMoveRefusesALink` and
+`MoveFolderReportsADirectoryThatIsGone` pass with their junction branch. The skipped cases are
+no cases of this phase: three need a symbolic link, which the account cannot create, and one
+needs the Recycle Bin, which is disabled on the volume. The exit box of the Windows run is
+ticked. The first residual gap above is closed. The other gaps stay.
+
 ---
 
 ### FO7. Move a folder by a drag of its row, and `library.mount.move_folder`
@@ -2837,7 +2849,7 @@ ctest --test-dir build/debug -R 'FolderControllerMountTest|MountedFolderMoveMess
 
 **Exit criteria**
 
-- [ ] Each test above is discovered and passes.
+- [x] Each test above is discovered and passes.
 - [ ] The user confirmed the drag of a folder and the messages in the application.
 - [x] `docs/mounted_folders.md` describes the folder move and its limits (one mount, no merge, no
       move while a file of the folder is open).
@@ -2979,6 +2991,14 @@ added lines are tests. The count is in the estimate of 700 to 1200 lines.
   of FO6; no album backend case makes the service answer them.
 - The two cases that need a project save did not pass on the Mac (DuckDB 1.4.0).
 - `AutomationReferenceDocsTest` and the full suite did not run.
+
+**Windows run (2026-12-20, after the record above)**
+
+`FolderControllerMountTest` and `AutomationLibraryCommandsTest` built in `build/debug`
+(`win_debug`, MSVC). With the filters of the macOS run: `FolderControllerMountTest` binary 30 of
+30, `AutomationLibraryCommandsTest` 34 of 34. Each of the eleven cases of the phase passes. The
+two cases that fail on the Mac for the DuckDB version pass on Windows. Two of three exit boxes
+are ticked: the user check is open. Linux did not build the phase.
 
 ---
 
