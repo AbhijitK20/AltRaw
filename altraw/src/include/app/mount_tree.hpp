@@ -112,6 +112,27 @@ auto ReadMountTree(FileSystem& fs, sl_element_id_t root_folder_id, mount_id_t mo
 void ApplyMountTreeChanges(FileSystem& fs, const MountTreeChanges& changes);
 
 /**
+ * @brief Move the mounted folder of @p directory below the folder of @p destination_directory in
+ *        memory (Mounted File Operations Plan, FO6). The caller syncs the tree afterwards.
+ *
+ * The folder keeps its element, its name, its child folders, and the links of its files, so each
+ * mounted file below it keeps its home folder. The function calls FileSystem::MoveFolder; no
+ * file element loads.
+ *
+ * @param directory The relative path of the folder; not empty (the mount root does not move).
+ * @param destination_directory The relative path of the destination folder; empty for the mount
+ *        root.
+ * @throws std::runtime_error when @p root_folder_id is not the live root folder of the mount,
+ *         when a directory has no folder of the mount, when the destination is the folder or a
+ *         folder below it, or when the destination folder has a child folder with the name. The
+ *         tree is unchanged then. A destination that is the parent of the folder changes
+ *         nothing and throws nothing.
+ * Thread safety: call with the lock of the FileSystem owner (SleeveServiceImpl).
+ */
+void MoveMountFolder(FileSystem& fs, sl_element_id_t root_folder_id, mount_id_t mount_id,
+                     const std::wstring& directory, const std::wstring& destination_directory);
+
+/**
  * @brief Create the root folder of the mount @p mount_id in the library root
  *        (kLibraryRootFolderId). An ordinary collection never holds a mount (#1076).
  *

@@ -3,8 +3,9 @@
 Date: 2026-12-19
 
 Status: **in work**. FO1, FO2, FO3, and FO4 have their completion records (2026-12-19), and FO5
-has its record (2026-12-20). The manual checks of FO3, FO4, and FO5 by the user are open. FO6 and
-FO7, the move of a folder, are planned (revision of 2026-12-20).
+has its record (2026-12-20). The manual checks of FO3, FO4, and FO5 by the user are open. FO6, the
+service part of the folder move, has its completion record (2026-12-20); its tests ran on macOS
+only. FO7, the drag of a folder, is planned (revision of 2026-12-20).
 
 Parent: [Roadmap](../../README.md).
 
@@ -540,9 +541,47 @@ Consequences:
 - The command must refuse a junction and a symbolic link before the call, as the file commands
   do.
 
-Not measured: `renamex_np` with `RENAME_EXCL` on macOS and `renameat2` with `RENAME_NOREPLACE` on
-Linux for a directory, on APFS, exFAT, FAT32, and ext4; a network share on Windows. FO6 step 1
-measures them and records the results here.
+Measured in FO6 step 1 on 2026-12-20, with the same directory `A`. macOS 27.0.1 (26A434),
+`renamex_np` with `RENAME_EXCL`, on the APFS system volume and on disk images with APFS, HFS+,
+exFAT, and FAT32. Ubuntu 24.04.5 (kernel 7.0.0-1020-azure, a GitHub runner), `renameat2` with
+`RENAME_NOREPLACE`, on the ext4 runner disk, tmpfs, and loop volumes with ext4, FAT32 (vfat),
+exFAT, and NTFS (the FUSE driver ntfs-3g).
+
+| Case | macOS: APFS, HFS+, FAT32 | macOS: exFAT | Linux: ext4, tmpfs, FAT32, exFAT | Linux: NTFS (FUSE) |
+| --- | --- | --- | --- | --- |
+| Move to a free name in another directory of the volume | Moved | `ENOTSUP` (45). The directory stays | Moved | `EINVAL` (22). The directory stays |
+| The destination is an empty directory, a directory with a file, or a file | `EEXIST` (17). Each entry stays | `EEXIST` | `EEXIST` | `EEXIST` |
+| The destination has a name that differs in case only | `EEXIST` | `EEXIST` | Moved on ext4 and tmpfs (the names are two entries). `EEXIST` on FAT32 and exFAT | `EINVAL` |
+| The destination is inside the source | `EINVAL` (22) | `EINVAL` | `EINVAL` | `EINVAL` |
+| The parent of the destination is absent | `ENOENT` (2) | `ENOENT` | `ENOENT` | `ENOENT` |
+| The destination is on another volume | `EXDEV` (18) | `EXDEV` | `EXDEV` | `EXDEV` |
+| A file below the directory is open for read and write | Moved | `ENOTSUP`, as for each free name | Moved | `EINVAL`, as for each free name |
+| The source is a symbolic link to a directory | The call moves the link. The directory that it names stays | `ENOTSUP` | The call moves the link on ext4 and tmpfs. FAT32 and exFAT hold no link | `EINVAL` |
+
+The plain `rename()`, which the command calls only on a volume that refuses the exclusive call
+and only after `lstat` found no entry at the destination (FP6). The results are equal on each
+measured volume of macOS and Linux:
+
+| Case | Result |
+| --- | --- |
+| The destination is an empty directory | `rename()` replaces it with no error. The source directory has the name |
+| The destination is a directory with a file | `ENOTEMPTY` (66 on macOS, 39 on Linux). Each entry stays |
+| The destination is a file | `ENOTDIR` (20). Each entry stays |
+
+Consequences:
+
+- No measured platform and no measured file system merges two directories or replaces an entry
+  through the exclusive call. The stop condition of FO6 step 1 did not apply.
+- An open file below the directory blocks the move on Windows only. FP24 keeps one rule for
+  each platform.
+- exFAT on macOS and NTFS through FUSE on Linux take the steps of FP6. There, an empty directory
+  that another process creates between the `lstat` and the `rename()` is replaced. A directory
+  with an entry and a file are not replaced.
+- The platform call moves a symbolic link on macOS and Linux, as it moves a junction on Windows.
+  `MoveSourceDirectoryExclusive` refuses a link before the call.
+
+Not measured: a network share on Windows. No share was available (the Windows computer did not
+run a part of FO6).
 
 ---
 
@@ -559,7 +598,8 @@ measures them and records the results here.
 | `MountScanCoordinator` | Scan request after an operation | An ordinary scan | Its queue | none |
 
 `MountService` takes the commands through a small port, so a test can make a command fail or
-leave the file in place. The port has three functions and no state.
+leave the file in place. The port has three functions and no state. FO6 added the fourth
+function, the directory command.
 
 ### 5.2 New value types
 
@@ -805,7 +845,7 @@ existing type holds both.
 | FO3 | Delete from Disk in the Library and in automation | album backend, QML, automation, documents | FO2 | 900 to 1500 | implemented, 2026-12-19; manual check open |
 | FO4 | Photo drag in the Library; a drop on an ordinary collection links the photos | QML, album backend | none | 700 to 1200 | implemented, 2026-12-19; manual check open |
 | FO5 | A drop on a mounted folder moves the files; `library.mount.move` | album backend, QML, automation, documents | FO2, FO4 | 700 to 1200 | implemented, 2026-12-20; manual check open |
-| FO6 | The directory command on three platforms; `MountService::MoveFolder` | `utils/file`, `app` | FO2 | 900 to 1400 | planned |
+| FO6 | The directory command on three platforms; `MountService::MoveFolder` | `utils/file`, `app` | FO2 | 900 to 1400 | implemented, 2026-12-20; Windows and Linux runs open |
 | FO7 | A drag of a mounted row moves the folder; `library.mount.move_folder` | album backend, QML, automation, documents | FO5, FO6 | 700 to 1200 | planned |
 
 FO4 needs no other phase of this plan. FO3 and FO5 do not depend on each other. Each phase is one pull request, and FO2 is two: its diff passed the limit of its section, so the move is the second pull request. The drag is two phases because the link by a drop is complete without the file operations, and one phase could pass 2000 lines. FO2 is one phase because
@@ -2497,19 +2537,183 @@ The macOS and Linux runs of `SourceFileCommandsTest` use the wrappers of FO1.
 
 **Exit criteria**
 
-- [ ] Section 4.4 has the measured results of macOS and Linux, or the record "unavailable".
+- [x] Section 4.4 has the measured results of macOS and Linux, or the record "unavailable".
 - [ ] Each test above is discovered and passes on Windows.
-- [ ] `SourceFileCommandsTest` passes on macOS and Linux, or the platform is recorded as
+- [x] `SourceFileCommandsTest` passes on macOS and Linux, or the platform is recorded as
       unavailable.
-- [ ] The completion record has the time of the apply step for 5000 photos.
+- [x] The completion record has the time of the apply step for 5000 photos.
 
 **Expected diff**
 
 900 to 1400 lines.
 
-**Completion record**
+##### Phase FO6 completion record (2026-12-20)
 
-Not filled. Use the template of section 13.
+**Status:** partial. The directory command, the port member, `MoveMountFolder`,
+`MountService::MoveFolder`, and `MountService::ReadFileIdsBelowFolder` are implemented, and each
+named test passes on macOS. The phase did not build and did not run on Windows: the user gave the
+work to the Mac on 2026-12-20. Linux is recorded as unavailable for the project build; the
+platform calls of Linux are measured (section 4.4).
+
+Issue: #1635. Branch `feat/mount-folder-move`, on `docs/mounted-folder-move-plan` (`09b7a4e97`).
+
+**Changed modules**
+
+- `utils/file/source_file_commands`: `MoveSourceDirectoryExclusive`. The exclusive rename of the
+  file command now takes the name of its command for the log line; the two commands share it.
+- `app/mount_file_operation`: the port member `move_directory_exclusive`,
+  `MountFolderMoveStatus`, `MountFolderMoveResult`, `MountFolderMoveRefusal`, and
+  `MountFileOperationRun::MoveFolder`.
+- `app/mount_tree`, `app/sleeve_service`: `MoveMountFolder`.
+- `app/mount_service`: `MountFolderMoveRequest`, `MoveFolder`, `ReadFileIdsBelowFolder`, and the
+  default of the port member.
+- Tests: `tests/app/mount_service_folder_move_test.cpp` (new), cases in
+  `tests/utils/source_file_commands_test.cpp` and `tests/app/mount_tree_test.cpp`, the directory
+  command in `MountFileCommandProbe`. The directory link of the listing test (an NTFS junction
+  on Windows, a symbolic link elsewhere) moved to `tests/support/directory_link.hpp`, because the
+  command cases and the folder move cases need it too.
+
+**Details that the phase decided**
+
+- The two refusals `kIntoOwnSubtree` and `kAlreadyInFolder` are the function
+  `MountFolderMoveRefusal` of the two relative paths. `MountService::MoveFolder` calls it before
+  the volume check, so both come before each read of the disk, as the data rules of this phase
+  require. The call chain of this section had them inside the run, after the volume check.
+- The name check of FP20 reads `SleeveFolder::Contains` of the destination folder element: the
+  comparison that `FileSystem::MoveFolder` runs in the apply step.
+- `MoveFolder` throws `kDirectoryUnreachable` when the directory of the destination folder does
+  not exist, as `MoveFiles` does. The service checks it before the run.
+- A path that cannot be read counts neither as a directory nor as absent in the read of the two
+  paths: the result is `kFolderStays`.
+- `MoveMountFolder` builds the two sleeve paths as text (`/<root folder name>/<relative path>`).
+  `operator/` of `std::filesystem::path` would read a root folder name such as `D:` as a drive
+  on Windows.
+- `ReadFileIdsBelowFolder` accepts the root folder and gives each photo that a folder of the
+  mount holds. It takes no operation lock: it reads the tree only.
+- The directory gets the name of the folder element below the destination directory. The folder
+  name comes from the listing of the scan (Unicode NFC). A directory whose name on the disk has
+  another normalization form gets the NFC form on a volume that keeps the bytes of a name. No
+  test covers this case.
+- The new recorded path of a file is the new directory plus the part of the listing form of its
+  old path below the old directory, written by `WriteMountImageLocations`, as the scan writes a
+  moved file.
+
+**Primary success call chain**
+
+```text
+MountService::MoveFolder (operation lock)
+  -> FindMount -> SleeveServiceImpl::ReadMountFolders: the two relative paths
+  -> MountFolderMoveRefusal: not the folder, not below it, not its parent
+  -> RequireReachableRoot (volume check) -> the directory of the destination folder exists
+  -> MountFileOperationRun::MoveFolder
+       -> SleeveFolder::Contains of the destination folder: the name is free
+       -> the old path is a directory and no link
+       -> commands.move_directory_exclusive(old path, new path) -> kMoved
+       -> read: no entry at the old path, a directory at the new path
+       -> SleeveServiceImpl::MoveMountFolder -> FileSystem::MoveFolder -> sync
+       -> MountStore::ReadFileLocationsOfMount -> WriteMountImageLocations (one pool sync)
+  -> MountFolderMoveResult {kMoved, photo_count}
+```
+
+**Primary failure call chain**
+
+```text
+commands.move_directory_exclusive -> kFailed, kNameTaken, or kOtherVolume
+  -> read of the two paths
+  -> no tree write, no path write
+  -> MountFolderMoveResult {kFolderStays, kNameTaken, or kOtherVolume; 0}
+
+commands.move_directory_exclusive -> kMoved, and the directory is at the old path
+  -> MountFolderMoveResult {kFolderStays, 0}; the library is unchanged
+
+a command that moved the directory, with no apply step (the application stopped)
+  -> the next scan pairs each file by its fingerprint: each photo keeps its element;
+     the folder gets a new element
+
+SleeveServiceImpl::MoveMountFolder or WriteMountImageLocations fails
+  -> MountOperationError(kStorageFailure); the directory stays moved; the scan reads the disk
+```
+
+**What was proven (executed tests, macOS)**
+
+| Case | Verifies | Result |
+| --- | --- | --- |
+| `SourceFileCommandsTest.DirectoryMoveTakesEachEntryToTheNewPath` | Each file, the child directory, and an empty child directory are at the new path; the modification time of a file is equal | PASS |
+| `SourceFileCommandsTest.DirectoryMoveRefusesATakenName` | `kNameTaken` for an empty directory, a directory with a file, and a file; each entry stays; no merge | PASS |
+| `SourceFileCommandsTest.DirectoryMoveRefusesALink` | `kFailed` for a symbolic link; the link and the named directory stay | PASS |
+| `SourceFileCommandsTest.DirectoryMoveRefusesAFile` | `kFailed` for a file and for a missing path | PASS |
+| `SourceFileCommandsTest.DirectoryMoveIntoItselfOrToAMissingDirectoryFailsAndKeepsIt` | `kFailed`; the directory stays; no directory is created (added case) | PASS |
+| `SourceFileCommandsTest.DirectoryMoveReportsAnOpenFileBelowTheDirectory` | Windows only | not run |
+| `MountTreeTest.MoveMountFolderKeepsTheElementItsChildFoldersAndItsLinks` | The element ids of the folder and of its child folder, the home link of each file, and the link of an ordinary collection, before and after a reopen; a move to the mount root | PASS |
+| `MountTreeTest.MoveMountFolderRefusesANameOfTheDestinationFolder` | A throw for a held name, the own subtree, a directory with no folder, the mount root, and another mount id; the tree is unchanged after a reopen | PASS |
+| `MountServiceFolderMoveTest.MoveFolderMovesTheDirectoryAndKeepsTheFolderAndThePhotos` | The files; the element ids of the folder, the child folder, and the photos; `Image.image_path`; equal source records; edit history, mark, and link; one directory command and no file command | PASS |
+| `MountServiceFolderMoveTest.MoveFolderWithThePlatformCommandMovesTheDirectory` | The default of the port member is the platform command (added case) | PASS |
+| `MountServiceFolderMoveTest.MoveFolderTakesTheMissingPhotosOfTheFolder` | The missing photo has the new path and stays missing; the scan after it reads no fingerprint | PASS |
+| `MountServiceFolderMoveTest.MoveFolderTakesTheFilesThatAreNoPhotos` | A text file and a child directory with no image file are at the new path | PASS |
+| `MountServiceFolderMoveTest.MoveFolderToTheMountRoot` | The folder is a child of the root folder with its element; a scan changes nothing | PASS |
+| `MountServiceFolderMoveTest.MoveFolderRefusesATakenDirectoryName` | `kNameTaken` for an empty directory and for a directory with a file; the disk and the library are equal | PASS |
+| `MountServiceFolderMoveTest.MoveFolderRefusesANameOfAFolderWithOnlyMissingPhotos` | `kNameTaken` with no command | PASS |
+| `MountServiceFolderMoveTest.MoveFolderRefusesItsOwnSubtreeAndItsParent` | `kIntoOwnSubtree` and `kAlreadyInFolder`, also while the root directory is on another volume; no command | PASS |
+| `MountServiceFolderMoveTest.MoveFolderRefusesTheMountRootAndAFolderOfAnotherMount` | `kFolderNotInMount` for three sources and three destinations; `kUnknownMount` | PASS |
+| `MountServiceFolderMoveTest.MoveFolderRefusesAnUnreachableRootOrDestinationDirectory` | `kDirectoryUnreachable`; no command (added case) | PASS |
+| `MountServiceFolderMoveTest.MoveFolderLeavesTheLibraryWhenTheCommandFails` | `kFolderStays`, `kNameTaken`, and `kOtherVolume` from the answer of a port that fails | PASS |
+| `MountServiceFolderMoveTest.MoveFolderLeavesTheLibraryWhenTheCommandAnswersMovedAndTheDirectoryStays` | `kFolderStays`; also for an answer `kMoved` with a file at the new path | PASS |
+| `MountServiceFolderMoveTest.MoveFolderReportsADirectoryThatIsGone` | `kFolderChanged` with no command for an absent path, a file, and a link | PASS |
+| `MountServiceFolderMoveTest.AScanAfterAFolderMoveChangesNothing` | Each count of the scan is zero, and it reads no fingerprint | PASS |
+| `MountServiceFolderMoveTest.AScanCompletesAFolderMoveWhoseApplyStepDidNotRun` | The scan reports two moved photos; the element ids, the edit history, and the mark are equal | PASS |
+| `MountServiceFolderMoveTest.MoveFolderWithAChangedFileKeepsThePhotoAndTheScanReportsTheChange` | The photo moves with its element; the scan reports one file changed in place | PASS |
+| `MountServiceFolderMoveTest.ReopenAfterAFolderMoveShowsTheNewPaths` | The folders, the photo states, and the source records after a reopen; each path has its file and each folder its directory | PASS |
+| `MountServiceFolderMoveTest.ReadFileIdsBelowFolderGivesThePhotosOfTheFolderAndOfItsChildFolders` | A folder, a child folder, and the root folder, with a missing photo; `kFolderNotInMount`; `kUnknownMount` | PASS |
+
+Commands (macOS 27.0.1, Apple Silicon, `build/macos-debug`, on the Mac of the user through SSH;
+exit code 0 for each):
+
+```text
+cmake --build build/macos-debug -j 6 --target SourceFileCommandsTest SourceFileUtilsTest MountTreeTest MountServiceTest
+build/macos-debug/altraw/tests/utils/SourceFileCommandsTest
+build/macos-debug/altraw/tests/utils/SourceFileUtilsTest
+build/macos-debug/altraw/tests/app/MountTreeTest
+build/macos-debug/altraw/tests/app/MountServiceTest
+ALTRAW_SOURCE_FILE_COMMANDS_TEST_ROOT=/Volumes/<image> SourceFileCommandsTest --gtest_filter='*Directory*:*Move*'
+MountServiceTest --gtest_also_run_disabled_tests --gtest_filter='*DISABLED_ReportsTheTimeOfAFolderMoveWith5000Photos'
+```
+
+Results: `SourceFileCommandsTest` 17 of 17, `SourceFileUtilsTest` 22 of 22 (the listing cases
+use the moved link function), `MountTreeTest` 16 of 16, `MountServiceTest` 75 of 75 (the scan
+cases, the file operation cases of FO2, and 18 cases of `MountServiceFolderMoveTest`). The
+directory command cases and the move cases of `SourceFileCommandsTest` also ran on disk images
+with exFAT, FAT32, and HFS+: 13 of 13 on each. On exFAT the directory command takes the
+`lstat` and `rename()` steps.
+
+**Performance evidence (step 7)**
+
+`MountServiceFolderMoveTest.DISABLED_ReportsTheTimeOfAFolderMoveWith5000Photos`, debug build,
+APFS, one run: `MoveFolder` for a folder with 5000 photos took 7562 ms, of which the directory
+command took 0.8 ms. The apply step, the tree write and the write of 5000 `Image.image_path`
+values, is the rest. The scan after it changed nothing. The operation lock holds the scans of
+the mount for that time. This is the risk of section 12: a storage function that writes the
+paths in one statement is not part of FO6 (the finding is in the backlog of #1620).
+
+**Checklist / exit condition:** three of four boxes. The Windows run is open.
+
+**Diff size:** 1445 added and 91 removed lines in 17 files without this record, of which 55
+removed lines are the moved link function. 951 added lines are tests. The count is over
+the estimate of 900 to 1400 lines and under the stop limit of 2000 lines (section 12).
+
+**Residual gaps**
+
+- The phase did not build and did not run on Windows. Open there: the build of the four
+  targets, each case above, `DirectoryMoveReportsAnOpenFileBelowTheDirectory`, and the junction
+  branch of `DirectoryMoveRefusesALink` and of `MoveFolderReportsADirectoryThatIsGone`.
+- Linux did not build the phase. The platform calls of Linux are measured with a separate
+  program (section 4.4).
+- A network share on Windows is not measured.
+- No executed test makes the tree write or the path write fail after the command
+  (`kStorageFailure`). `AScanCompletesAFolderMoveWhoseApplyStepDidNotRun` covers the state that
+  such a failure leaves before the tree write.
+- No test covers a directory whose name on the disk is not in Unicode NFC.
+- The time for 5000 photos is one run of a debug build.
+- The full suite did not run.
 
 ---
 

@@ -259,6 +259,11 @@ class SleeveServiceImpl final : public SleeveService {
   auto ReadMountTree(sl_element_id_t root_folder_id, mount_id_t mount_id) -> MountTree;
   /// See altraw::ApplyMountTreeChanges. Throws like it, before the sync.
   auto ApplyMountTreeChanges(const MountTreeChanges& changes) -> SyncResult;
+  /// See altraw::MoveMountFolder. Throws like it, before the sync. The folder move of
+  /// MountService is the only caller: MoveFolder still refuses a mounted folder.
+  auto MoveMountFolder(sl_element_id_t root_folder_id, mount_id_t mount_id,
+                            const std::wstring& directory, const std::wstring& destination_directory)
+      -> SyncResult;
   /// See altraw::CreateMountRootFolder. Throws like it, before the sync.
   auto CreateMountRootFolder(const file_name_t& name, mount_id_t mount_id)
       -> std::pair<std::shared_ptr<SleeveFolder>, SyncResult>;

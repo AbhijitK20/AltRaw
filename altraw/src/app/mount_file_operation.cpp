@@ -4,13 +4,19 @@
 #include "app/mount_file_operation.hpp"
 
 #include <algorithm>
+#include <format>
+#include <memory>
 #include <optional>
+#include <stdexcept>
+#include <system_error>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
 #include "app/mount_change_apply.hpp"
 #include "app/mount_scan_change_list.hpp"
+#include "sleeve/sleeve_element/sleeve_element.hpp"
+#include "sleeve/sleeve_element/sleeve_folder.hpp"
 #include "type/source_file_record.hpp"
 #include "utils/file/mount_directory_listing.hpp"
 #include "utils/file/source_file_fingerprint.hpp"
@@ -153,6 +159,20 @@ auto ApplyRecordsOf(const std::vector<RequestedPhoto>& photos) -> MountApplyReco
     }
   }
   return records;
+}
+
+/// True when the relative path @p path names an entry below the directory @p directory. The
+/// names compare exactly, as the relative paths of the tree do.
+auto IsBelowDirectory(const std::wstring& path, const std::wstring& directory) -> bool {
+  return path.size() > directory.size() + 1 && path.starts_with(directory) &&
+         path[directory.size()] == L'/';
+}
+
+/// The type of the entry at @p path itself: a link is a link. A path that cannot be read gives
+/// `none`, so it is neither a directory nor absent.
+auto EntryTypeAt(const stdfs::path& path) -> stdfs::file_type {
+  std::error_code ec;
+  return stdfs::symlink_status(path, ec).type();
 }
 
 auto FailuresOf(const std::vector<RequestedPhoto>& photos) -> std::vector<MountFileFailure> {
@@ -326,6 +346,81 @@ auto MountFileOperationRun::Move(std::span<const sl_element_id_t> element_ids,
   }
   result.failures = FailuresOf(photos);
   return result;
+}
+
+auto MountFolderMoveRefusal(const std::wstring& directory,
+                            const std::wstring& destination_directory)
+    -> std::optional<MountFolderMoveStatus> {
+  if (destination_directory == directory || IsBelowDirectory(destination_directory, directory)) {
+    return MountFolderMoveStatus::kIntoOwnSubtree;
+  }
+  if (MountParentDirectory(directory) == destination_directory) {
+    return MountFolderMoveStatus::kAlreadyInFolder;
+  }
+  return std::nullopt;
+}
+
+auto MountFileOperationRun::MoveFolder(const std::wstring& directory,
+                                       const std::wstring& destination_directory,
+                                       sl_element_id_t     destination_folder_id)
+    -> MountFolderMoveResult {
+  using Status         = MountFolderMoveStatus;
+  const auto name      = MountLastName(directory);
+  // The name comparison of the tree: a folder with only missing photos has no directory, so the
+  // exclusive rename would not refuse its name (FP20).
+  const bool name_held = sleeve_service_.Read<bool>([destination_folder_id, &name](FileSystem& fs) {
+    const auto destination = fs.Get(destination_folder_id);
+    if (!destination || destination->type_ != ElementType::FOLDER) {
+      throw std::runtime_error(
+          std::format("MountService: the element {} is not a folder", destination_folder_id));
+    }
+    return std::static_pointer_cast<SleeveFolder>(destination)->Contains(name);
+  });
+  if (name_held) {
+    return {Status::kNameTaken, 0};
+  }
+
+  const auto old_path = MountPathBelowRoot(mount_.root_path, directory);
+  const auto new_path = MountPathBelowRoot(mount_.root_path, destination_directory) / name;
+  if (EntryTypeAt(old_path) != stdfs::file_type::directory) {
+    return {Status::kFolderChanged, 0};
+  }
+
+  const auto answer = commands_.move_directory_exclusive(old_path, new_path);
+
+  // The read of the two paths. The answer alone changes no library data, and a move that the
+  // answer does not report is left to the scan.
+  if (answer != SourceFileMoveStatus::kMoved ||
+      EntryTypeAt(old_path) != stdfs::file_type::not_found ||
+      EntryTypeAt(new_path) != stdfs::file_type::directory) {
+    switch (answer) {
+      case SourceFileMoveStatus::kNameTaken:
+        return {Status::kNameTaken, 0};
+      case SourceFileMoveStatus::kOtherVolume:
+        return {Status::kOtherVolume, 0};
+      case SourceFileMoveStatus::kMoved:
+      case SourceFileMoveStatus::kFailed:
+        return {Status::kFolderStays, 0};
+    }
+  }
+
+  // Apply: the tree first, `Image.image_path` second, the order of the scan. The exclusive
+  // rename proves that the new name was free, so each entry below the new path came with the
+  // directory: no file is read, and the source records stay.
+  RequireMountTreeSynced(sleeve_service_.MoveMountFolder(mount_.root_folder_id, mount_.id,
+                                                         directory, destination_directory));
+  const auto new_directory =
+      destination_directory.empty() ? name : destination_directory + L"/" + name;
+  std::vector<std::pair<image_id_t, std::wstring>> locations;
+  for (const auto& location : mounts_.ReadFileLocationsOfMount(mount_.id)) {
+    const auto relative_path = MountRelativePathOf(mount_.root_path, location.image_path);
+    if (relative_path.has_value() && IsBelowDirectory(*relative_path, directory)) {
+      locations.emplace_back(location.image_id,
+                             new_directory + relative_path->substr(directory.size()));
+    }
+  }
+  WriteMountImageLocations(image_pool_service_, mount_.root_path, locations);
+  return {Status::kMoved, locations.size()};
 }
 
 }  // namespace altraw

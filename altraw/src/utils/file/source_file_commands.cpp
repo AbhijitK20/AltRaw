@@ -60,9 +60,18 @@ auto IsRegularFileEntry(const stdfs::path& path) -> bool {
   return stdfs::symlink_status(path, ec).type() == stdfs::file_type::regular;
 }
 
+/// True when the entry at @p path is a directory. A symbolic link and an NTFS junction give
+/// false, also when their target is a directory.
+auto IsDirectoryEntry(const stdfs::path& path) -> bool {
+  std::error_code ec;
+  return stdfs::symlink_status(path, ec).type() == stdfs::file_type::directory;
+}
+
 #ifdef _WIN32
 
-auto RenameExclusive(const stdfs::path& source, const stdfs::path& destination)
+/// The exclusive rename of one entry, a file or a directory. @p command starts the log line of a
+/// failure.
+auto RenameExclusive(const char* command, const stdfs::path& source, const stdfs::path& destination)
     -> SourceFileMoveStatus {
   // No flag: no MOVEFILE_REPLACE_EXISTING, so a taken name fails, and no MOVEFILE_COPY_ALLOWED,
   // so another volume fails and no data is copied.
@@ -74,14 +83,16 @@ auto RenameExclusive(const stdfs::path& source, const stdfs::path& destination)
     return SourceFileMoveStatus::kNameTaken;
   }
   if (error == ERROR_NOT_SAME_DEVICE) return SourceFileMoveStatus::kOtherVolume;
-  ALCEDO_LOG_WARN(Library) << "Source file move: MoveFileExW of " << LogText(source) << " to "
+  ALCEDO_LOG_WARN(Library) << command << ": MoveFileExW of " << LogText(source) << " to "
                            << LogText(destination) << " failed with Windows error " << error;
   return SourceFileMoveStatus::kFailed;
 }
 
 #else
 
-auto RenameExclusive(const stdfs::path& source, const stdfs::path& destination)
+/// The exclusive rename of one entry, a file or a directory. @p command starts the log line of a
+/// failure.
+auto RenameExclusive(const char* command, const stdfs::path& source, const stdfs::path& destination)
     -> SourceFileMoveStatus {
 #ifdef __APPLE__
   const char* const call          = "renamex_np";
@@ -98,8 +109,8 @@ auto RenameExclusive(const stdfs::path& source, const stdfs::path& destination)
   const char* failed_call = call;
 
   if (error == kNotSupported) {
-    // The volume has no exclusive rename. Read the name, then rename: rename() replaces an entry
-    // with no error, so it runs only when the read found no entry.
+    // The volume has no exclusive rename. Read the name, then rename: rename() replaces a file
+    // and an empty directory with no error, so it runs only when the read found no entry.
     struct stat entry{};
     if (::lstat(destination.c_str(), &entry) == 0) return SourceFileMoveStatus::kNameTaken;
     if (errno == ENOENT) {
@@ -114,9 +125,9 @@ auto RenameExclusive(const stdfs::path& source, const stdfs::path& destination)
 
   if (error == EEXIST) return SourceFileMoveStatus::kNameTaken;
   if (error == EXDEV) return SourceFileMoveStatus::kOtherVolume;
-  ALCEDO_LOG_WARN(Library) << "Source file move: " << failed_call << " of " << LogText(source)
-                           << " to " << LogText(destination) << " failed with errno " << error
-                           << " (" << std::strerror(error) << ")";
+  ALCEDO_LOG_WARN(Library) << command << ": " << failed_call << " of " << LogText(source) << " to "
+                           << LogText(destination) << " failed with errno " << error << " ("
+                           << std::strerror(error) << ")";
   return SourceFileMoveStatus::kFailed;
 }
 
@@ -130,7 +141,17 @@ auto MoveSourceFileExclusive(const stdfs::path& source, const stdfs::path& desti
     ALCEDO_LOG_WARN(Library) << "Source file move: " << LogText(source) << " is not a regular file";
     return SourceFileMoveStatus::kFailed;
   }
-  return RenameExclusive(source, destination);
+  return RenameExclusive("Source file move", source, destination);
+}
+
+auto MoveSourceDirectoryExclusive(const stdfs::path& source, const stdfs::path& destination)
+    -> SourceFileMoveStatus {
+  if (!IsDirectoryEntry(source)) {
+    ALCEDO_LOG_WARN(Library) << "Source directory move: " << LogText(source)
+                             << " is not a directory";
+    return SourceFileMoveStatus::kFailed;
+  }
+  return RenameExclusive("Source directory move", source, destination);
 }
 
 auto MoveSourceFileToTrash(const stdfs::path& path, stdfs::path* trash_location) -> bool {

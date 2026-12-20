@@ -1,8 +1,8 @@
 //  Copyright 2026 Yurun Zi
 //  SPDX-License-Identifier: Apache-2.0
 
-// The move, trash, and delete commands for a source file of the user
-// (mounted_file_operations_plan.md), on real files.
+// The move, trash, and delete commands for a source file of the user, and the move command for a
+// source directory (mounted_file_operations_plan.md), on real files.
 //
 // The files are in the temporary directory of the test. To run the suite on another volume (an
 // exFAT drive, a network share, a removable drive), set ALTRAW_SOURCE_FILE_COMMANDS_TEST_ROOT to
@@ -22,6 +22,7 @@
 #include <system_error>
 #include <thread>
 
+#include "../support/directory_link.hpp"
 #include "../support/test_temp_directory.hpp"
 #include "../support/trash_item.hpp"
 #include "utils/file/source_file.hpp"
@@ -312,7 +313,153 @@ TEST(SourceFileCommandsTest, EachCommandFailsForAMissingFile) {
   EXPECT_FALSE(HasEntry(directory / "x.NEF"));
 }
 
+/// The directory of the directory command cases: one file and one child directory with one file.
+void WriteAlbum(const stdfs::path& album) {
+  WriteText(album / "x.NEF", "x bytes");
+  WriteText(album / "Selects" / "y.NEF", "y bytes");
+}
+
+TEST(SourceFileCommandsTest, DirectoryMoveTakesEachEntryToTheNewPath) {
+  const CommandTestDirectory directory;
+  const auto                 source      = directory / "a" / "Album";
+  const auto                 destination = directory / "b" / "Album";
+  WriteAlbum(source);
+  stdfs::create_directories(source / "Empty");
+  stdfs::create_directories(destination.parent_path());
+  const auto modified = stdfs::last_write_time(source / "Selects" / "y.NEF");
+
+  const auto status   = MoveSourceDirectoryExclusive(source, destination);
+
+  EXPECT_EQ(status, SourceFileMoveStatus::kMoved) << StatusName(status);
+  EXPECT_FALSE(HasEntry(source));
+  EXPECT_EQ(ReadText(destination / "x.NEF"), "x bytes");
+  EXPECT_EQ(ReadText(destination / "Selects" / "y.NEF"), "y bytes");
+  EXPECT_EQ(stdfs::last_write_time(destination / "Selects" / "y.NEF"), modified);
+  EXPECT_TRUE(stdfs::is_directory(destination / "Empty"));
+}
+
+TEST(SourceFileCommandsTest, DirectoryMoveRefusesATakenName) {
+  const CommandTestDirectory directory;
+  const auto                 source = directory / "a" / "Album";
+  WriteAlbum(source);
+  const auto empty_directory = directory / "empty" / "Album";
+  const auto full_directory  = directory / "full" / "Album";
+  const auto file            = directory / "file" / "Album";
+  stdfs::create_directories(empty_directory);
+  WriteText(full_directory / "keep.NEF", "keep bytes");
+  WriteText(file, "file bytes");
+
+  for (const auto& destination : {empty_directory, full_directory, file}) {
+    const auto status = MoveSourceDirectoryExclusive(source, destination);
+
+    EXPECT_EQ(status, SourceFileMoveStatus::kNameTaken)
+        << StatusName(status) << " for " << destination.parent_path().filename().string();
+    EXPECT_EQ(ReadText(source / "x.NEF"), "x bytes");
+    EXPECT_EQ(ReadText(source / "Selects" / "y.NEF"), "y bytes");
+  }
+  // No directory was merged and no entry was replaced.
+  EXPECT_TRUE(stdfs::is_empty(empty_directory));
+  EXPECT_EQ(ReadText(full_directory / "keep.NEF"), "keep bytes");
+  EXPECT_FALSE(HasEntry(full_directory / "x.NEF"));
+  EXPECT_EQ(ReadText(file), "file bytes");
+}
+
+TEST(SourceFileCommandsTest, DirectoryMoveRefusesALink) {
+  const CommandTestDirectory directory;
+  const auto                 target      = directory / "a" / "Album";
+  const auto                 link        = directory / "a" / "Link";
+  const auto                 destination = directory / "b" / "Link";
+  WriteAlbum(target);
+  stdfs::create_directories(destination.parent_path());
+  // A junction on Windows, a symbolic link on the other platforms. The platform call would move
+  // the link and leave the directory that it names.
+  if (!test::CreateDirectoryLink(link, target)) {
+    GTEST_SKIP() << "The test directory cannot hold a directory link.";
+  }
+
+  const auto status = MoveSourceDirectoryExclusive(link, destination);
+
+  EXPECT_EQ(status, SourceFileMoveStatus::kFailed) << StatusName(status);
+  EXPECT_TRUE(HasEntry(link));
+  EXPECT_FALSE(HasEntry(destination));
+  EXPECT_EQ(ReadText(target / "x.NEF"), "x bytes");
+  test::RemoveDirectoryLink(link);
+
 #ifdef _WIN32
+  // Windows has the symbolic link of a directory too. Its creation needs a privilege.
+  std::error_code ec;
+  stdfs::create_directory_symlink(target, link, ec);
+  if (!ec) {
+    const auto symlink_status = MoveSourceDirectoryExclusive(link, destination);
+    EXPECT_EQ(symlink_status, SourceFileMoveStatus::kFailed) << StatusName(symlink_status);
+    EXPECT_TRUE(HasEntry(link));
+    EXPECT_FALSE(HasEntry(destination));
+    EXPECT_EQ(ReadText(target / "x.NEF"), "x bytes");
+    test::RemoveDirectoryLink(link);
+  }
+#endif
+}
+
+TEST(SourceFileCommandsTest, DirectoryMoveRefusesAFile) {
+  const CommandTestDirectory directory;
+  const auto                 source      = directory / "a" / "x.NEF";
+  const auto                 destination = directory / "b" / "x.NEF";
+  WriteText(source, "source bytes");
+  stdfs::create_directories(destination.parent_path());
+
+  const auto status = MoveSourceDirectoryExclusive(source, destination);
+
+  EXPECT_EQ(status, SourceFileMoveStatus::kFailed) << StatusName(status);
+  EXPECT_EQ(ReadText(source), "source bytes");
+  EXPECT_FALSE(HasEntry(destination));
+  EXPECT_EQ(MoveSourceDirectoryExclusive(directory / "a" / "missing", destination),
+            SourceFileMoveStatus::kFailed);
+  EXPECT_FALSE(HasEntry(destination));
+}
+
+TEST(SourceFileCommandsTest, DirectoryMoveIntoItselfOrToAMissingDirectoryFailsAndKeepsIt) {
+  const CommandTestDirectory directory;
+  const auto                 source = directory / "a" / "Album";
+  WriteAlbum(source);
+
+  for (const auto& destination : {source / "Selects" / "Album", directory / "missing" / "Album"}) {
+    const auto status = MoveSourceDirectoryExclusive(source, destination);
+
+    EXPECT_EQ(status, SourceFileMoveStatus::kFailed) << StatusName(status);
+    EXPECT_EQ(ReadText(source / "x.NEF"), "x bytes");
+    EXPECT_EQ(ReadText(source / "Selects" / "y.NEF"), "y bytes");
+    EXPECT_FALSE(HasEntry(destination));
+  }
+  EXPECT_FALSE(HasEntry(directory / "missing"));
+}
+
+#ifdef _WIN32
+// Measured on Windows 11, NTFS: an open handle of a file below a directory makes the rename of
+// the directory fail with ERROR_ACCESS_DENIED, with each share mode. The command reports it and
+// moves nothing; macOS and Linux move such a directory.
+TEST(SourceFileCommandsTest, DirectoryMoveReportsAnOpenFileBelowTheDirectory) {
+  const CommandTestDirectory directory;
+  const auto                 source      = directory / "a" / "Album";
+  const auto                 destination = directory / "b" / "Album";
+  WriteAlbum(source);
+  stdfs::create_directories(destination.parent_path());
+  const HANDLE open_file = ::CreateFileW((source / "Selects" / "y.NEF").c_str(), GENERIC_READ,
+                                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                         nullptr, OPEN_EXISTING, 0, nullptr);
+  ASSERT_NE(open_file, INVALID_HANDLE_VALUE);
+
+  const auto status = MoveSourceDirectoryExclusive(source, destination);
+
+  ::CloseHandle(open_file);
+  EXPECT_EQ(status, SourceFileMoveStatus::kFailed) << StatusName(status);
+  EXPECT_EQ(ReadText(source / "x.NEF"), "x bytes");
+  EXPECT_EQ(ReadText(source / "Selects" / "y.NEF"), "y bytes");
+  EXPECT_FALSE(HasEntry(destination));
+  // With the handle closed, the same call moves the directory.
+  EXPECT_EQ(MoveSourceDirectoryExclusive(source, destination), SourceFileMoveStatus::kMoved);
+  EXPECT_EQ(ReadText(destination / "Selects" / "y.NEF"), "y bytes");
+}
+
 // The mapping of a metadata read is open with FILE_SHARE_DELETE, so the commands do not get
 // ERROR_SHARING_VIOLATION for a file that the application reads.
 TEST(SourceFileCommandsTest, MappedFileCanBeMovedOnWindows) {

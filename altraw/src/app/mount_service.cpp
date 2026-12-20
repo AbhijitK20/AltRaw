@@ -268,6 +268,9 @@ auto WithPlatformCommands(MountFileCommands commands) -> MountFileCommands {
   if (!commands.delete_permanently) {
     commands.delete_permanently = &DeleteSourceFilePermanently;
   }
+  if (!commands.move_directory_exclusive) {
+    commands.move_directory_exclusive = &MoveSourceDirectoryExclusive;
+  }
   return commands;
 }
 
@@ -789,6 +792,98 @@ auto MountService::MoveFiles(const MountFileMoveRequest& request) -> MountFileOp
         std::format("MountService: the moved files of the mount {} were not recorded: {}", mount.id,
                     e.what()));
   }
+}
+
+auto MountService::MoveFolder(const MountFolderMoveRequest& request) -> MountFolderMoveResult {
+  std::lock_guard             lock(operation_mutex_);
+  const auto                  mount = FindMount(request.mount_id);
+
+  // The folders that the last scan stored; the mount root has the empty path and is no source.
+  std::optional<std::wstring> directory;
+  std::optional<std::wstring> destination_directory;
+  if (request.destination_folder_id == mount.root_folder_id) {
+    destination_directory.emplace();
+  }
+  for (auto& folder : sleeve_service_->ReadMountFolders(mount.root_folder_id, mount.id)) {
+    if (folder.folder_id == request.folder_id) {
+      directory = folder.relative_path;
+    }
+    if (folder.folder_id == request.destination_folder_id) {
+      destination_directory = std::move(folder.relative_path);
+    }
+  }
+  if (!directory.has_value() || !destination_directory.has_value()) {
+    throw MountOperationError(
+        MountError::kFolderNotInMount,
+        std::format("MountService: the folder {} is not a folder of the mount {} that can move, "
+                    "or the folder {} is not a folder of the mount",
+                    request.folder_id, mount.id, request.destination_folder_id));
+  }
+  // These two refusals come before each read of the disk.
+  if (const auto refusal = MountFolderMoveRefusal(*directory, *destination_directory)) {
+    return {*refusal, 0};
+  }
+
+  RequireReachableRoot(mount);
+  std::error_code ec;
+  const auto      destination_path = MountPathBelowRoot(mount.root_path, *destination_directory);
+  if (stdfs::symlink_status(destination_path, ec).type() != stdfs::file_type::directory || ec) {
+    throw MountOperationError(MountError::kDirectoryUnreachable,
+                              std::format("MountService: '{}' is not a reachable directory",
+                                          conv::ToBytes(destination_path.wstring())));
+  }
+
+  try {
+    return MountFileOperationRun(*storage_, *sleeve_service_, *image_pool_service_, file_commands_,
+                                 mount)
+        .MoveFolder(*directory, *destination_directory, request.destination_folder_id);
+  } catch (const std::exception& e) {
+    throw MountOperationError(
+        MountError::kStorageFailure,
+        std::format("MountService: the moved folder {} of the mount {} was not recorded: {}",
+                    request.folder_id, mount.id, e.what()));
+  }
+}
+
+auto MountService::ReadFileIdsBelowFolder(mount_id_t mount_id, sl_element_id_t folder_id) const
+    -> std::vector<sl_element_id_t> {
+  const auto mount = FindMount(mount_id);
+  const auto tree  = sleeve_service_->ReadMountTree(mount.root_folder_id, mount.id);
+
+  // The folder and each folder below it: the relative paths with the path of the folder first.
+  std::unordered_set<sl_element_id_t> folder_ids;
+  if (folder_id == mount.root_folder_id) {
+    folder_ids.insert(folder_id);
+    for (const auto& folder : tree.folders) {
+      folder_ids.insert(folder.folder_id);
+    }
+  } else {
+    const auto found = std::find_if(
+        tree.folders.begin(), tree.folders.end(),
+        [folder_id](const MountTreeFolder& folder) { return folder.folder_id == folder_id; });
+    if (found == tree.folders.end()) {
+      throw MountOperationError(MountError::kFolderNotInMount,
+                                std::format("MountService: the folder {} is not a folder of the "
+                                            "mount {}",
+                                            folder_id, mount.id));
+    }
+    const auto prefix = found->relative_path + L"/";
+    for (const auto& folder : tree.folders) {
+      if (folder.folder_id == folder_id || folder.relative_path.starts_with(prefix)) {
+        folder_ids.insert(folder.folder_id);
+      }
+    }
+  }
+
+  std::vector<sl_element_id_t> file_ids;
+  for (const auto& [file_id, home_folder_ids] : tree.home_folders) {
+    if (std::any_of(home_folder_ids.begin(), home_folder_ids.end(),
+                    [&folder_ids](sl_element_id_t id) { return folder_ids.contains(id); })) {
+      file_ids.push_back(file_id);
+    }
+  }
+  std::sort(file_ids.begin(), file_ids.end());
+  return file_ids;
 }
 
 auto MountService::ListMounts() const -> std::vector<MountSummary> {

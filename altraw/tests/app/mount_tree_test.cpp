@@ -392,6 +392,82 @@ TEST_F(MountTreeTest, AppliedChangesAddPlaceAndRemoveFoldersAndSurviveReopen) {
   EXPECT_THROW(Element(day1), std::exception);
 }
 
+// Mounted File Operations Plan, FO6: the folder of a moved directory keeps its element.
+TEST_F(MountTreeTest, MoveMountFolderKeepsTheElementItsChildFoldersAndItsLinks) {
+  const auto root       = MountRoot();
+  const auto day1       = AddFolder(root, L"Day1", kMount);
+  const auto morning    = AddFolder(day1, L"Morning", kMount);
+  const auto day2       = AddFolder(root, L"Day2", kMount);
+  const auto collection = AddFolder(0, L"Trips", std::nullopt);
+  const auto b          = AddFile(L"b.jpg", day1, kMount);
+  const auto c          = AddFile(L"c.jpg", morning, kMount);
+  const auto d          = AddFile(L"d.jpg", day2, kMount);
+  Link(c, collection);
+
+  const auto sync = sleeve_->MoveMountFolder(root, kMount, L"Day1", L"Day2");
+  ASSERT_TRUE(sync.success_) << sync.message_;
+
+  const auto check = [&] {
+    EXPECT_EQ(FolderPaths(root),
+              (std::vector<std::wstring>{L"Day2", L"Day2/Day1", L"Day2/Day1/Morning"}));
+    EXPECT_EQ(FolderAt(root, L"Day2"), day2);
+    EXPECT_EQ(FolderAt(root, L"Day2/Day1"), day1);
+    EXPECT_EQ(FolderAt(root, L"Day2/Day1/Morning"), morning);
+    EXPECT_EQ(Element(day1)->element_name_, L"Day1");
+    EXPECT_EQ(Element(day1)->mount_id_, std::optional<mount_id_t>{kMount});
+    // Each file keeps its home folder, and the ordinary collection keeps its link.
+    EXPECT_EQ(HomeFolders(root, b), std::vector<sl_element_id_t>{day1});
+    EXPECT_EQ(HomeFolders(root, c), std::vector<sl_element_id_t>{morning});
+    EXPECT_EQ(HomeFolders(root, d), std::vector<sl_element_id_t>{day2});
+    EXPECT_EQ(Children(collection), (std::map<std::wstring, sl_element_id_t>{{L"c.jpg", c}}));
+    EXPECT_FALSE(Children(root).contains(L"Day1"));
+    EXPECT_EQ(Children(day2).at(L"Day1"), day1);
+  };
+  check();
+  Reopen();
+  check();
+
+  // A folder moves to the mount root with the empty path, and a move to its parent changes
+  // nothing.
+  ASSERT_TRUE(sleeve_->MoveMountFolder(root, kMount, L"Day2/Day1/Morning", L"").success_);
+  ASSERT_TRUE(sleeve_->MoveMountFolder(root, kMount, L"Day2/Day1", L"Day2").success_);
+  EXPECT_EQ(FolderPaths(root), (std::vector<std::wstring>{L"Day2", L"Day2/Day1", L"Morning"}));
+  EXPECT_EQ(FolderAt(root, L"Morning"), morning);
+  EXPECT_EQ(HomeFolders(root, c), std::vector<sl_element_id_t>{morning});
+}
+
+TEST_F(MountTreeTest, MoveMountFolderRefusesANameOfTheDestinationFolder) {
+  const auto root  = MountRoot();
+  const auto day1  = AddFolder(root, L"Day1", kMount);
+  const auto day2  = AddFolder(root, L"Day2", kMount);
+  const auto inner = AddFolder(day2, L"Day1", kMount);
+  const auto b     = AddFile(L"b.jpg", day1, kMount);
+  const auto x     = AddFile(L"x.jpg", inner, kMount);
+  const auto paths = FolderPaths(root);
+
+  // The destination folder holds a child folder with the name: no folder is merged.
+  EXPECT_THROW(sleeve_->MoveMountFolder(root, kMount, L"Day1", L"Day2"), std::runtime_error);
+  // The destination is the folder, or a folder below it.
+  EXPECT_THROW(sleeve_->MoveMountFolder(root, kMount, L"Day2", L"Day2"), std::runtime_error);
+  EXPECT_THROW(sleeve_->MoveMountFolder(root, kMount, L"Day2", L"Day2/Day1"), std::runtime_error);
+  // A directory with no folder of the mount, and the mount root as the source.
+  EXPECT_THROW(sleeve_->MoveMountFolder(root, kMount, L"Day3", L"Day2"), std::runtime_error);
+  EXPECT_THROW(sleeve_->MoveMountFolder(root, kMount, L"Day1", L"Day3"), std::runtime_error);
+  EXPECT_THROW(sleeve_->MoveMountFolder(root, kMount, L"", L"Day2"), std::runtime_error);
+  EXPECT_THROW(sleeve_->MoveMountFolder(root, kMount + 1, L"Day1", L"Day2"), std::runtime_error);
+
+  const auto check = [&] {
+    EXPECT_EQ(FolderPaths(root), paths);
+    EXPECT_EQ(FolderAt(root, L"Day1"), day1);
+    EXPECT_EQ(FolderAt(root, L"Day2/Day1"), inner);
+    EXPECT_EQ(HomeFolders(root, b), std::vector<sl_element_id_t>{day1});
+    EXPECT_EQ(HomeFolders(root, x), std::vector<sl_element_id_t>{inner});
+  };
+  check();
+  Reopen();
+  check();
+}
+
 // Sleeve Node Cache Plan SN4: a file name is a label, so a placed file takes the name of its file
 // on the disk when another photo of the library holds it.
 TEST_F(MountTreeTest, PlacedFileTakesItsDiskNameWhenTheLibraryHoldsIt) {

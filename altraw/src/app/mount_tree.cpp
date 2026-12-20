@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <filesystem>
 #include <format>
 #include <map>
 #include <memory>
@@ -251,6 +252,32 @@ void ApplyMountTreeChanges(FileSystem& fs, const MountTreeChanges& changes) {
   for (const auto& directory : changes.folders_to_remove) {
     RemoveFolder(fs, folders, links, directory);
   }
+}
+
+void MoveMountFolder(FileSystem& fs, sl_element_id_t root_folder_id, mount_id_t mount_id,
+                     const std::wstring& directory, const std::wstring& destination_directory) {
+  const auto             root = LiveMountRoot(fs, root_folder_id, mount_id);
+  const MountFolderIndex folders(root_folder_id,
+                                 MountTree{ReadMountFolders(fs, root_folder_id, mount_id), {}});
+  if (directory.empty()) {
+    throw std::runtime_error("MountTree: the root folder of a mount cannot move");
+  }
+  // Both reads throw for a directory with no folder of the mount.
+  (void)folders.At(directory);
+  (void)folders.At(destination_directory);
+
+  // The mount root is a child folder of the library root, so its name starts each sleeve path.
+  // The text is joined here: `operator/` would read a root name such as `D:` as a drive.
+  const auto sleeve_path = [&root](const std::wstring& relative_path) {
+    auto text = L"/" + root->element_name_;
+    if (!relative_path.empty()) {
+      text += L"/" + relative_path;
+    }
+    return std::filesystem::path(text);
+  };
+  // The file system function refuses a move into the own subtree and a name that the
+  // destination folder holds. The folder element, its child folders, and its links stay.
+  fs.MoveFolder(sleeve_path(directory), sleeve_path(destination_directory));
 }
 
 auto CreateMountRootFolder(FileSystem& fs, const file_name_t& name, mount_id_t mount_id)
