@@ -23,6 +23,7 @@
 #include <thread>
 
 #include "../support/test_temp_directory.hpp"
+#include "../support/trash_item.hpp"
 #include "utils/file/source_file.hpp"
 
 #ifdef _WIN32
@@ -94,28 +95,6 @@ auto VolumeComparesNamesWithoutCase(const stdfs::path& directory) -> bool {
   std::error_code ec;
   stdfs::remove(directory / "CaseProbe.txt", ec);
   return same_entry;
-}
-
-/// Removes the item at @p location that the trash command made, with the record that the trash
-/// keeps for it: `$I<id>` beside `$R<id>` on Windows, `info/<name>.trashinfo` of the XDG trash on
-/// Linux. The trash of macOS keeps no record file.
-void RemoveTrashItem(const stdfs::path& location) {
-  std::error_code ec;
-  stdfs::remove(location, ec);
-  EXPECT_FALSE(ec) << "The item stays in the trash: " << location.string();
-#if defined(_WIN32)
-  auto name = location.filename().native();
-  if (name.starts_with(L"$R")) {
-    name[1] = L'I';
-    stdfs::remove(location.parent_path() / name, ec);
-  }
-#elif !defined(__APPLE__)
-  if (location.parent_path().filename() == "files") {
-    stdfs::remove(location.parent_path().parent_path() / "info" /
-                      (location.filename().native() + ".trashinfo"),
-                  ec);
-  }
-#endif
 }
 
 auto StatusName(SourceFileMoveStatus status) -> const char* {
@@ -289,6 +268,14 @@ TEST(SourceFileCommandsTest, TrashRemovesTheFileFromItsPath) {
   std::thread worker([&] { trashed = MoveSourceFileToTrash(file, &trash_location); });
   worker.join();
 
+  if (test::IsRecycleBinDisabledForVolumeOf(file)) {
+    // The user disabled the Recycle Bin of the volume. The command must fail and keep the file:
+    // it never deletes a file permanently in place of the trash.
+    EXPECT_FALSE(trashed);
+    EXPECT_EQ(ReadText(file), "source bytes");
+    GTEST_SKIP() << "The Recycle Bin of the volume of " << file.string()
+                 << " is disabled. The command reported the failure, and the file stays.";
+  }
   ASSERT_TRUE(trashed);
   EXPECT_FALSE(HasEntry(file));
   EXPECT_TRUE(stdfs::is_directory(file.parent_path()));
@@ -300,7 +287,7 @@ TEST(SourceFileCommandsTest, TrashRemovesTheFileFromItsPath) {
   }
   EXPECT_NE(trash_location, file);
   EXPECT_EQ(ReadText(trash_location), "source bytes") << trash_location.string();
-  RemoveTrashItem(trash_location);
+  test::RemoveTrashItem(trash_location);
 }
 
 TEST(SourceFileCommandsTest, TrashOfADirectoryIsRefused) {

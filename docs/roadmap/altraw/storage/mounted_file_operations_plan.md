@@ -2,7 +2,9 @@
 
 Date: 2026-12-19
 
-Status: **in work**. FO1 has its completion record (2026-12-19). FO2 to FO5 are planned.
+Status: **in work**. FO1 has its completion record (2026-12-19). FO2 is in work: its delete
+part has a completion record (2026-12-19), and its move part is the next pull request. FO3 to FO5
+are planned.
 
 Parent: [Roadmap](../../README.md).
 
@@ -390,6 +392,7 @@ Trash (`QFile::moveToTrash`):
 | --- | --- | --- |
 | Volume with a trash | NTFS, FAT32, and exFAT fixed disks: the item moves to `$Recycle.Bin` of the volume as `$R<id>` with a record `$I<id>`. 7 ms to 19 ms for one file | The home volume: `~/.local/share/Trash/files`, with a record in `info`. Another volume (ext4, vfat, exfat, ntfs-3g, tmpfs): `.Trash-<uid>/files` at its top directory. Under 2 ms |
 | Volume with no trash | A network share by its UNC path, the same share as a mapped drive, a `subst` drive, and a removable FAT32 volume (ImDisk, drive type 2): the call reports a failure with the text `Unspecified error`, and the file stays. No case deleted a file | No case found. Qt creates `.Trash-<uid>` when the user can write the top directory |
+| The user disabled the Recycle Bin of the volume (volume property "Don't move files to the Recycle Bin", registry value `NukeOnDelete` = 1) | Measured in FO2 on Windows 11 (10.0.22635), NTFS fixed disks: the call reports a failure with the text `Unspecified error`, and the file stays. The command does not delete the file, as Explorer does on such a volume | not applicable |
 | The file has an open handle without `FILE_SHARE_DELETE` | Failure `0x80270027`, the file stays | not applicable |
 | The file has a mapped view, each handle with `FILE_SHARE_DELETE` | Failure `0x80270028`, the file stays. The exclusive move of that file succeeds | not applicable |
 | Calling thread | A `std::thread` with no COM call of the caller: success. The same result on a thread that the caller made a single-threaded or a multithreaded apartment. The command initializes nothing | A `std::thread`: success |
@@ -426,6 +429,11 @@ leave the file in place. The port has three functions and no state.
 
 No existing type holds a result for each photo of a request: `MountMissingPhotoRemoval` has no
 failure list.
+
+FO2 added `MountFileFailure` (element id and reason) as the entry of `failures`, and
+`MountFileDeletion`, the result of the delete run before the removal of the photos. `kFileChanged`
+is also the reason of a missing photo whose file is at its path again, and of a move whose file
+is not at its path.
 
 ### 5.3 Data flow
 
@@ -488,6 +496,9 @@ AltRaw stops after a command and before the apply step
 | `tests/utils/source_file_commands_test.cpp` | `SourceFileCommandsTest`. |
 | `ui/alcedo_main/qml/PhotoDragSource.qml` | The item that carries the photo drag: the `Drag` attached properties, the drag image, and the count badge. |
 | `ui/alcedo_main/qml/PhotoDropArea.qml` | The `DropArea` for the key of the photo drag, shared by the Collections panel and the folder tiles. |
+| `include/app/mount_change_apply.hpp`, `app/mount_change_apply.cpp` (added in FO2) | `ApplyMountChanges`, the apply step that the scan and the file operations call, and the path and record functions that it shares with `MountService`. |
+| `include/app/mount_file_operation.hpp`, `app/mount_file_operation.cpp` (added in FO2) | The types of section 5.2, the port `MountFileCommands`, and `MountFileOperationRun`: the read of a request, the check, the commands, the read of the disk, and the comparison. |
+| `tests/app/mount_service_file_delete_test.cpp`, `tests/app/mount_service_file_move_test.cpp`, `tests/support/mount_file_operation_fixture.hpp`, `tests/support/mount_service_fixture.hpp` (added in FO2) | The cases of FO2 and their fixture. The fixture of the scan cases moved from `mount_service_test.cpp` to a header. |
 
 Each other change is in a current file of section 4.1.
 
@@ -544,12 +555,12 @@ The boolean of a command is for the log only. The service decides from the read 
 | Phase | Result | Main modules | Dependency | Expected diff | Status |
 | --- | --- | --- | --- | ---: | --- |
 | FO1 | File commands on three platforms; share mode of the file mapping | `utils/file`, `image/metadata` | none | 500 to 800 | implemented, 2026-12-19 |
-| FO2 | `MountService::DeleteFiles` and `MoveFiles` | `app` | FO1 | 900 to 1400 | planned |
+| FO2 | `MountService::DeleteFiles` and `MoveFiles` | `app` | FO1 | 900 to 1400 | in work: the delete is implemented, 2026-12-19 |
 | FO3 | Delete from Disk in the Library and in automation | album backend, QML, automation, documents | FO2 | 900 to 1500 | planned |
 | FO4 | Photo drag in the Library; a drop on an ordinary collection links the photos | QML, album backend | none | 700 to 1200 | planned |
 | FO5 | A drop on a mounted folder moves the files; `library.mount.move` | album backend, QML, automation, documents | FO2, FO4 | 700 to 1200 | planned |
 
-FO4 needs no other phase of this plan. FO3 and FO5 do not depend on each other. Each phase is one pull request. The drag is two phases because the link by a drop is complete without the file operations, and one phase could pass 2000 lines. FO2 is one phase because
+FO4 needs no other phase of this plan. FO3 and FO5 do not depend on each other. Each phase is one pull request, and FO2 is two: its diff passed the limit of its section, so the move is the second pull request. The drag is two phases because the link by a drop is complete without the file operations, and one phase could pass 2000 lines. FO2 is one phase because
 the two operations share the check, the read, and the apply function.
 
 ---
@@ -791,9 +802,11 @@ of Windows and of Linux.
 
 **Residual gaps**
 
-- The project build of Windows (`win_debug`) and of Linux did not run: the Windows computer was
-  in use, and CI builds macOS only. The CMake target `SourceFileCommands`, the test registration,
-  and the callers of `ReadOnlyFileMapping` have a build on macOS only.
+- The project build of Linux did not run: CI builds macOS only. The project build of Windows
+  (`win_debug`) ran with FO2 on 2026-12-19, on Windows 11 (10.0.22635):
+  `SourceFileCommandsTest` had 13 discovered, 10 passed, and 3 recorded as skipped (the two
+  symbolic link cases, and the trash case on a volume with a disabled Recycle Bin; see the FO2
+  record).
 - The trash on a physical removable drive (a USB drive or a card reader) on Windows is not
   measured. The emulated volume refused the trash.
 - The trash on a share of another computer (a NAS) on Windows is not measured.
@@ -942,7 +955,164 @@ ctest --test-dir build/debug -R 'MountServiceTest|MountScanChangeListTest' --out
 
 **Completion record**
 
-Not filled.
+##### Phase FO2 completion record, part 1: the delete (2026-12-19)
+
+**Status:** partial. The shared apply step, the types, the port, and `DeleteFiles` are
+implemented and tested. `MoveFiles` is the second pull request of the phase: the diff of the phase
+passed 1600 lines, the limit of this section for one pull request.
+
+```text
+Phase / date / status: FO2, delete part / 2026-12-19 / partial
+Source revision and branch: feat/mount-file-delete, on feat/source-file-commands (7d51e0474)
+Actual changed modules: app (MountService, mount_change_apply, mount_file_operation),
+  tests/app, tests/support, tests/utils
+Explicitly unimplemented items: MoveFiles (the second pull request)
+Evidence path: the test output of this record; build/tmp is not kept
+```
+
+**Implemented behavior**
+
+- `ApplyMountChanges` (`app/mount_change_apply`) is the body of `MountScanRun::ApplyFirstBatch`.
+  The scan passes its whole change list. `DeleteFiles` passes a list that holds the `missing`
+  list only.
+- `MountFileOperationRun` (`app/mount_file_operation`) owns the flow of one request: the read of
+  the request, the check, the commands, the read of the disk, the comparison, and the apply step.
+  `MountService::DeleteFiles` holds the operation lock, checks the root directory, runs the run,
+  and removes the missing photos of the request.
+- `RemoveMissingPhotos` and `DeleteFiles` share one removal (`RemoveMissingPhotosLocked`):
+  `DeleteMissingMountedFiles`, the edit data callable, and the image pool.
+- The constructor of `MountService` takes the port `MountFileCommands` as its last parameter. An
+  empty member takes the platform command.
+
+**Changes to the plan, with the reason**
+
+- The run is a class in its own source file, not a private function of `MountService` (step 3).
+  `mount_service.cpp` stays below 1000 lines, and the flow has one owner.
+- The types and the port are in `app/mount_file_operation.hpp`, which `mount_service.hpp`
+  includes. The two request types stay in `mount_service.hpp`: they use `MountEditDataRemoval`.
+- A missing photo whose file is at its recorded path again keeps its state with `kFileChanged`,
+  and gets no command (FP10 covers a missing photo whose file is gone). The library did not see
+  the file (FP4). A removal of the photo would leave the file on the disk, and the next scan
+  would import it as a new photo with no edit data. The scan after the operation makes the photo
+  present.
+- A photo with no source record (a scan batch that stopped before the record write) and a photo
+  whose `Image.image_path` is not below the root directory get `kFileChanged` and no command.
+- A request that names an id two times gives one result for the id.
+- The cases of the phase are in the suite `MountServiceFileOperationTest` of the target
+  `MountServiceTest`, in two new files. CTest names them
+  `MountServiceTest.MountServiceFileOperationTest.<case>`, so the pattern of this section finds
+  them. The fixture of the scan cases moved to `tests/support/mount_service_fixture.hpp` with no
+  change; `mount_service_test.cpp` had 1299 lines.
+- `ScanAfterDeleteFilesAndMoveFilesChangesNothing` is two cases, one for each operation:
+  `ScanAfterDeleteFilesChangesNothing` here, `ScanAfterMoveFilesChangesNothing` in the move part.
+- Cases added to the list of the plan: `DeleteFilesKeepsAMissingPhotoWhoseFileIsAtItsPathAgain`,
+  `DeleteFilesReportsAnIdThatIsNotAPhotoOfTheMount`,
+  `DeleteFilesWithThePlatformTrashRemovesThePhotoOnlyWhenTheFileIsGone`, and
+  `StateAfterDeleteFilesIsEqualAfterProjectReopen`.
+- The trash of the test port is a stand-in that removes the file, so the cases put nothing into
+  the trash of the user. One case runs the trash of the platform and removes its item.
+- `SourceFileCommandsTest.TrashRemovesTheFileFromItsPath` (FO1) now reads whether the Recycle Bin
+  of the volume is disabled. On such a volume it checks that the command failed and that the file
+  stays, and is recorded as skipped. See the measurement below.
+
+**Primary success call chain**
+
+```text
+MountService::DeleteFiles(mount, ids, disposal, remove_edit_data)
+  -> operation lock; FindMount; RequireReachableRoot (volume identity, root is a directory)
+  -> MountFileOperationRun::Delete
+       -> ReadRequest: ReadFileLocationsOfMount, ReadSourceFilesOfMount
+       -> ReadMountDirectoryFile(path) equals the source record
+       -> port.move_to_trash(path) or port.delete_permanently(path)   [the answer is not read]
+       -> ReadMountDirectoryFile(path): no entry
+       -> BuildMountScanChangeList(records of the request, entries) -> missing{element}
+       -> ApplyMountChanges(missing only): UpsertSourceFiles(state missing)
+  -> RemoveMissingPhotosLocked: DeleteMissingMountedFiles, remove_edit_data, RemoveBatch,
+     SyncWithStorage
+  -> result.element_ids = {element}, result.image_ids = {image}
+```
+
+**Primary failure and restore call chain**
+
+```text
+the trash does not take the file (a volume with no trash, or a disabled Recycle Bin)
+  -> port.move_to_trash -> false (or true)
+  -> ReadMountDirectoryFile(path): the entry, with the recorded size and time
+  -> BuildMountScanChangeList -> unchanged
+  -> no apply, no removal; result.failures = {element, kFileStays}; no permanent delete
+
+the root directory is unreachable or on another volume
+  -> MountOperationError(kDirectoryUnreachable) before the read of the request; no command
+
+the file has another size or time than its record
+  -> no command; result.failures = {element, kFileChanged}
+
+a storage write of the apply step or of the removal fails
+  -> MountOperationError(kStorageFailure); the deleted files stay deleted; the next scan finds
+     each file missing
+```
+
+**What was proven (executed tests)**
+
+| Case (`MountServiceFileOperationTest`) | Verifies | Result |
+| --- | --- | --- |
+| `DeleteFilesRemovesThePhotoWhoseFileIsGone` | The element, the Image binding, the source record, and the edit history are gone; the callable got the id; another photo of the mount is unchanged | PASS |
+| `DeleteFilesKeepsThePhotoWhoseFileStays` | A trash that reports success and leaves the file: the photo stays with `kFileStays`, and the permanent command does not run | PASS |
+| `DeleteFilesRemovesAPhotoWhoseCommandFailedButWhoseFileIsGone` | A command that deletes the file and reports a failure: the photo is removed | PASS |
+| `DeleteFilesSkipsAFileThatChangedOnDisk` | A file with another byte size gets no command and `kFileChanged` | PASS |
+| `DeleteFilesRemovesAMissingPhotoWithoutACommand` | A missing photo is removed, and no command runs | PASS |
+| `DeleteFilesKeepsAMissingPhotoWhoseFileIsAtItsPathAgain` | The photo stays with `kFileChanged`; the next scan makes it present with its edit history | PASS |
+| `DeleteFilesRefusesWhenTheRootIsOnAnotherVolume` | An injected volume identity (another volume, and none): `kDirectoryUnreachable`, no command, no change | PASS |
+| `DeleteFilesWithThePermanentDisposalCallsThePermanentCommandOnly` | Each disposal calls its command only | PASS |
+| `DeleteFilesReportsAnIdThatIsNotAPhotoOfTheMount` | A photo of another mount and an unknown id get `kNotInMount`; a repeated id has one result; an unknown mount gives `kUnknownMount` | PASS |
+| `DeleteFilesWithThePlatformTrashRemovesThePhotoOnlyWhenTheFileIsGone` | With the trash of the platform: on this computer the Recycle Bin is disabled, the file stays, and the photo stays with `kFileStays` | PASS |
+| `ScanAfterDeleteFilesChangesNothing` | A scan after the operation stores no change and reads no fingerprint | PASS |
+| `StateAfterDeleteFilesIsEqualAfterProjectReopen` | Paths, source records, and counts are equal after a reopen, and each stored path has its file | PASS |
+
+Commands (Windows 11, `win_debug`, exit code 0 for each):
+
+```text
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target MountServiceTest SourceFileCommandsTest MountScanChangeListTest
+ctest --test-dir build/debug -R "MountServiceTest|MountScanChangeListTest|SourceFileCommandsTest" --output-on-failure
+```
+
+Suite totals: 80 discovered, 79 passed, 0 failed, 1 disabled.
+
+- `MountServiceTest` target: 12 new cases passed; the 29 earlier cases passed with no change to
+  an assertion; `ScanOfAnUnchangedDirectoryOfTenThousandFilesTakesUnderTwoSeconds` is disabled,
+  as before.
+- `MountScanChangeListTest`: 25 passed.
+- `SourceFileCommandsTest`: 13 discovered, 10 passed, 3 recorded as skipped: the two symbolic
+  link cases (the user of this computer cannot create a symbolic link) and
+  `TrashRemovesTheFileFromItsPath` (the Recycle Bin is disabled).
+
+**Manual verification and measurements**
+
+- Windows, a volume whose Recycle Bin the user disabled (`NukeOnDelete` = 1, both NTFS volumes of
+  the development computer): `QFile::moveToTrash` reports a failure with the text
+  `Unspecified error`, and the file stays. Section 4.3 has the row. This is the "no trash" case
+  of FD5 on a fixed disk: with the box **Delete permanently** clear, each delete reports that the
+  file stays.
+- This is the first project build of `SourceFileCommands` and its test on Windows (`win_debug`).
+  It closes the Windows part of the open exit criterion of FO1.
+
+**Checklist / exit condition:** open until the move part. The delete cases pass; no table,
+column, or project file version changed; no branch of `DeleteFiles` reads the answer of a command.
+
+**LOC note:** 1688 added and 452 removed lines in 14 files before this record. 455 of the added
+lines are moved code: the fixture (308 lines) and the apply step (147 lines).
+`mount_service.cpp` has 802 lines (863 before), `mount_file_operation.cpp` 228,
+`mount_service_test.cpp` 1041 (1299 before).
+
+**Residual gaps**
+
+- No executed test makes a storage write of the apply step or of the removal fail. The wrap in
+  `MountOperationError(kStorageFailure)` is verified by inspection: a failure of the run leaves
+  as a `std::exception`, and `RemoveMissingPhotosLocked` is the tested removal of
+  `RemoveMissingPhotos`.
+- The cases ran on Windows only. macOS and Linux did not build this part.
+- The trash of the platform took no file in a `MountServiceTest` case on this computer. The
+  command itself is measured in FO1.
 
 ### FO3. Delete from Disk in the Library and in automation
 

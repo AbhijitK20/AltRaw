@@ -19,6 +19,7 @@
 
 #include "app/image_pool_service.hpp"
 #include "app/mount_file_importer.hpp"
+#include "app/mount_file_operation.hpp"
 #include "app/sleeve_service.hpp"
 #include "sleeve/storage.hpp"
 #include "type/mount_records.hpp"
@@ -189,9 +190,9 @@ using VolumeIdentityReader = std::function<std::string(const std::filesystem::pa
 /// production; a test injects a label.
 using VolumeLabelReader    = std::function<VolumeLabel(const std::filesystem::path&)>;
 
-/// Removes the edit data (pipelines and edit history) of the photos that RemoveMissingPhotos
-/// removed. PipelineMgmtService::DeletePipelines in production; MountService cannot depend on
-/// PipelineMgmtService, which depends on ProjectService.
+/// Removes the edit data (pipelines and edit history) of the photos that RemoveMissingPhotos or
+/// DeleteFiles removed. PipelineMgmtService::DeletePipelines in production; MountService cannot
+/// depend on PipelineMgmtService, which depends on ProjectService.
 using MountEditDataRemoval = std::function<void(std::span<const sl_element_id_t>)>;
 
 /// The photos that RemoveMissingPhotos removed.
@@ -201,8 +202,19 @@ struct MountMissingPhotoRemoval {
   std::vector<image_id_t>      image_ids;
 };
 
+/// A delete of the files of mounted photos of one mount (MountService::DeleteFiles).
+struct MountFileDeleteRequest {
+  mount_id_t                       mount_id = 0;
+  /// The photos. An id that is not a mounted file of @ref mount_id is a failure of the result.
+  std::span<const sl_element_id_t> element_ids;
+  MountFileDisposal                disposal = MountFileDisposal::kTrash;
+  /// Optional. Removes the edit data of the removed photos.
+  MountEditDataRemoval             remove_edit_data;
+};
+
 /**
- * @brief The mounts of one project: create, scan, and remove (Mounted Folder Plan, MF4).
+ * @brief The mounts of one project: create, scan, and remove (Mounted Folder Plan, MF4), and the
+ *        delete of the files of mounted photos (Mounted File Operations Plan).
  *
  * @details A mount binds a new collection to a disk directory. The collection is always a child of
  * the library root: an ordinary collection never holds a mount (#1076), so the Collections
@@ -210,8 +222,14 @@ struct MountMissingPhotoRemoval {
  * disk. A scan makes the collection equal
  * to the directory in one direction, from the disk to the library: folders follow the directory
  * tree, a moved file keeps its element, a new file is imported by reference, and a file that is
- * gone becomes missing. The service never writes, renames, moves, or deletes a file of the
- * directory; it opens files only for the fingerprint read (read only, shared).
+ * gone becomes missing. A scan, Locate, and each mount command never write, rename, move, or
+ * delete a file of the directory; they open files only for the fingerprint read (read only,
+ * shared).
+ *
+ * DeleteFiles is the operation that changes a file of the directory. It gives a command of
+ * MountFileCommands to the operating system, reads the disk again, and changes the library only
+ * from the comparison of that read with its records (the comparison and the apply step of the
+ * scan). The disk stays the only source of the structure.
  *
  * Owners: the sleeve tree through SleeveServiceImpl (the scan entry, one `fs_lock_` scope for
  * each batch), `Image.image_path` through ImagePoolService, and the MountRoot and SourceFile rows
@@ -233,12 +251,15 @@ class MountService {
   ///        ReadVolumeIdentity.
   /// @param read_volume_label The name and the mount point of the volume of a directory; empty
   ///        takes ReadVolumeLabel.
+  /// @param file_commands The commands of DeleteFiles; an empty member takes the
+  ///        command of `utils/file/source_file_commands.hpp`.
   /// @throws std::invalid_argument when a service is null.
   MountService(std::shared_ptr<Storage> storage, std::shared_ptr<SleeveServiceImpl> sleeve_service,
                std::shared_ptr<ImagePoolService> image_pool_service,
                VolumeMountPointList              list_volumes         = {},
                VolumeIdentityReader              read_volume_identity = {},
-               VolumeLabelReader                 read_volume_label    = {});
+               VolumeLabelReader                 read_volume_label    = {},
+               MountFileCommands                 file_commands        = {});
 
   /**
    * @brief Bind a new collection in the library root to @p directory.
@@ -331,8 +352,9 @@ class MountService {
    *        its links, its source record, its Image row, and through @p remove_edit_data its
    *        pipelines and edit history (Remove Missing Photos; Mounted Folder Plan, MF8).
    *
-   * This is the only removal of mounted photos from the project. It removes no file from the
-   * disk. A present photo stays.
+   * It removes no file from the disk. A present photo stays. DeleteFiles is the other removal
+   * of mounted photos from the project; both remove a photo only while its source record is
+   * missing.
    *
    * @return The removed photos; empty when the mount has no missing photo.
    * @throws MountOperationError with kUnknownMount, or kStorageFailure when the sleeve write
@@ -340,6 +362,37 @@ class MountService {
    */
   auto RemoveMissingPhotos(mount_id_t mount_id, const MountEditDataRemoval& remove_edit_data)
       -> MountMissingPhotoRemoval;
+
+  /**
+   * @brief Delete the files of the mounted photos of @p request from the disk, and remove each
+   *        photo whose file is gone from the project (Mounted File Operations Plan, FO2).
+   *
+   * Order: the volume check of the root directory; for each present photo the check of its file
+   * against its source record and the command of MountFileDeleteRequest::disposal; the read of
+   * the disk; the comparison (BuildMountScanChangeList with the records of the request); the
+   * source records of the lost photos become missing; then the removal of RemoveMissingPhotos
+   * for the missing photos of the request: the element, its links, its source record, its Image
+   * row, and through `remove_edit_data` its pipelines and edit history.
+   *
+   * The result of each photo comes from the read of the disk. A photo whose file is gone is
+   * removed, also when its command reported a failure. A photo whose file the read still finds
+   * stays with kFileStays, also when its command reported success; with kTrash this is the
+   * result on a volume with no trash. A photo that was missing before the call is removed with
+   * no command. A file that does not have the byte size and the modification time of its record
+   * gets no command (kFileChanged).
+   *
+   * The operation stores no record of its intent. When the application stops after a command,
+   * the next scan finds the file missing, and RemoveMissingPhotos removes the photo.
+   *
+   * @return The removed photos and the failure of each other id of the request.
+   * @throws MountOperationError with kUnknownMount; with kDirectoryUnreachable when the root
+   *         directory is unreachable or on another volume (no command ran, nothing changed); or
+   *         with kStorageFailure. After kStorageFailure the deleted files stay deleted, and the
+   *         next scan reads the disk.
+   *
+   * Blocks for the length of the commands; call it from a worker thread.
+   */
+  auto DeleteFiles(const MountFileDeleteRequest& request) -> MountFileOperationResult;
 
   /// Every mount in ascending id order, with its reachability, the mount point of its volume,
   /// and its file counts.
@@ -370,6 +423,18 @@ class MountService {
   /// when no listed volume has the identity or no such directory exists.
   auto FindRootOnMovedVolume(const MountRootRecord& mount) const
       -> std::optional<std::filesystem::path>;
+  /// False when the mount has a recorded volume identity and its root directory has another
+  /// identity, or none (#1021).
+  auto IsRootOnRecordedVolume(const MountRootRecord& mount) const -> bool;
+  /// @throws MountOperationError with kDirectoryUnreachable when the root of @p mount is not a
+  ///         directory of the recorded volume. A file operation gives no command then.
+  void RequireReachableRoot(const MountRootRecord& mount) const;
+  /// Remove the photos @p element_ids of the mount, whose source records are missing, from the
+  /// project, with the operation lock held: the removal of RemoveMissingPhotos and DeleteFiles.
+  /// @throws MountOperationError with kStorageFailure.
+  auto RemoveMissingPhotosLocked(mount_id_t mount_id, std::span<const sl_element_id_t> element_ids,
+                                 const MountEditDataRemoval& remove_edit_data)
+      -> MountMissingPhotoRemoval;
   /// The listing of the root of @p mount, or a kRootUnreachable listing when the root is on
   /// another volume than the recorded one.
   auto ListRootOnRecordedVolume(const MountRootRecord&   mount,
@@ -382,9 +447,10 @@ class MountService {
   VolumeMountPointList                              list_volumes_;
   VolumeIdentityReader                              read_volume_identity_;
   VolumeLabelReader                                 read_volume_label_;
+  MountFileCommands                                 file_commands_;
 
-  /// Serializes CreateMount, ScanMount, RemoveMount, RelocateRoot, LocateMissingFile, and
-  /// RemoveMissingPhotos.
+  /// Serializes CreateMount, ScanMount, RemoveMount, RelocateRoot, LocateMissingFile,
+  /// RemoveMissingPhotos, and DeleteFiles.
   std::mutex                                        operation_mutex_;
   mutable std::mutex                                session_mutex_;
   std::unordered_map<mount_id_t, MountSessionState> session_states_;
