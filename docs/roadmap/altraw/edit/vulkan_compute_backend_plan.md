@@ -477,8 +477,8 @@ VulkanContext                      process owner of instance, pipeline device, d
   runs at the same time as Qt's `vkDeviceWaitIdle` (VX2, section 9.2; VK18 record). The render devices (editor, thumbnails, export) run on threads of their own
   and submit to the pipeline queue only through `VulkanContext::SubmitToPipelineQueue`, which
   holds one lock for `vkQueueSubmit2` (VK2).
-- A frame image for the viewport is an RGBA32F image of the pipeline device, in a dedicated
-  allocation exported as `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT`, and an image with
+- A frame image for the viewport is an RGBA16F image of the pipeline device (RGBA32F until
+  section 9.7), in a dedicated allocation exported as `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT`, and an image with
   the same create info on the display device, bound to the imported memory. The Win32 handle is
   closed after the import. The pipeline releases the image to `VK_QUEUE_FAMILY_EXTERNAL` in
   `SHADER_READ_ONLY_OPTIMAL`; at the import the lease adapter submits the acquire in the same
@@ -515,6 +515,8 @@ VulkanContext                      process owner of instance, pipeline device, d
   and reaches the Windows GPU timeout (VX3).
 - Images use `VK_FORMAT_R32G32B32A32_SFLOAT`, `VK_FORMAT_R32_SFLOAT`, and `VK_FORMAT_R8_UNORM`.
   These are the Vulkan forms of the three formats that the OpenCL backend requires.
+  `VK_FORMAT_R16G16B16A16_SFLOAT` holds the images that only the display, the scopes, or the
+  coverage read, and the scatter levels of the DiffusionFilter (section 9.7).
 - Parameters go through the `ParameterArena` buffer. Buffers are device addresses
   (`bufferDeviceAddress`). The push constants of a dispatch hold the device addresses of its
   buffers and the offsets in them. The shared math headers read their tables through pointers, and
@@ -923,7 +925,7 @@ device selection rule).
 **Data rules and invariants.**
 
 - One `VulkanContext` for each process.
-- Required: Vulkan 1.3, a compute queue, the three image formats of section 4.2 as storage images
+- Required: Vulkan 1.3, a compute queue, the four image formats of section 4.2 as storage images
   and as sampled images with linear filtering, `VK_KHR_push_descriptor`, `VK_EXT_memory_budget`.
 - `ALCEDO_VULKAN_DEVICE` selects a device by a part of its name. With no value, the selection uses
   the rule of the VX2 record.
@@ -2944,6 +2946,9 @@ tests.
 
 ### Phase VK9: neighborhood kernels (Sharpen, Clarity, Halation)
 
+**Update of 2026-12-21.** Section 9.7 changes the workgroups of the two Halation kernels. The text
+below is the record of the phase.
+
 **Objective and deliverables.** The Vulkan backend has the two neighborhood kernels of
 `primary_grade_neighbor.cl` that the product dispatches and the operations of the shared
 `NeighborExecutor` (`VulkanNeighborOps`): the horizontal blur into a scratch image, then the
@@ -3132,6 +3137,9 @@ the estimate of 800 to 1200: the host evaluation (about 150 lines) is the refere
 **Remaining gaps:** none.
 
 ### Phase VK10: local tone (Shadows, Highlights)
+
+**Update of 2026-12-21.** Section 9.7 replaces the kernels `local_tone_remap`, `local_tone_select`,
+and `local_tone_fill_zero`. The text below is the record of the phase.
 
 **Objective and deliverables.** The Vulkan backend runs the Local Laplacian stage of a Color Grade
 (Shadows and Highlights) through the shared `LocalToneExecutor`: the extract of the log intensity
@@ -3554,6 +3562,9 @@ the rest is the two test files of one test target with two fixtures.
 **Remaining gaps:** none.
 
 ### Phase VK12: DiffusionFilter and DRT
+
+**Update of 2026-12-21.** The scatter images are RGBA16F (section 9.7). The text below is the record
+of the phase.
 
 **Objective and deliverables.** The Vulkan backend decodes the ACEScc scene of the last Color Grade
 to linear AP1 and applies the diffusion filter (DiffusionFilter: the scatter pyramid, the published
@@ -5007,7 +5018,7 @@ QQuickWindow::afterFrameEnd -> NoteRendererFrameSubmitted (signal frame_value + 
 Failure:
 
 ```text
-sink without a Vulkan frame image -> Present throws "sink did not provide a Vulkan RGBA32F frame
+sink without a Vulkan frame image -> Present throws "sink did not provide a Vulkan RGBA16F frame
   image" -> Renderer reports the render error; no frame is published (B8)
 producer wait above 5 s -> VulkanProducerWaitReusable logs the frame value, the write fails
 QRhi of another device -> CreateTarget fails ("does not use the display device"), FailSizeRequest
@@ -6184,6 +6195,55 @@ photo of each run left out:
 4.2, and the download overlaps the host copy with the device copy of the next band. Both apply to
 Vulkan only; CUDA, OpenCL, and Metal are unchanged.
 
+### 9.7 Preview frames of a slider drag (2026-12-21)
+
+**Purpose.** Lower the frame time and the device memory of the editor preview. The preview sizes
+(2048 pixels in a drag, 4096 pixels at the settled view) and the decode do not change.
+
+**Findings and changes.**
+
+| Finding on `main` (8e2c41016) | Change |
+| --- | --- |
+| The GUI thread colored the waveform of each scope update for up to 50 ms | The scope images test for an empty cell first and convert values without library calls |
+| Each drag frame copied the curve input map (5.4 MB) to the host | A drag frame carries the map only while the color probe shows a point; the settled frame always carries it |
+| A change between 2048 and 4096 pixels created 1.0 GB of device memory in up to 87 ms (#1650) | The scene-work images are created at the first use; `geometry_camera_acescc` resamples and converts in one dispatch; the settled frame writes the display image of the last settled frame |
+| Images that only the display, the scopes, or the coverage read were RGBA32F | RGBA16F |
+| Scratch textures went back to the driver after each drag frame (87 MB for each frame) | The texture pool keeps them between frames of one size |
+| Shadows and Highlights wrote one level 0 plane for each sample | `local_tone_remap_down` writes level 1 of all samples in one dispatch, `local_tone_layers_down` writes the next levels, and `local_tone_collapse` evaluates level 0 from the source |
+| The scratch planes of Shadows and Highlights stayed allocated until the end of the frame | `ReleaseTransientsAfterMark`, as for Clarity and Sharpen |
+| Each Halation texel read its taps from the image and calculated an `exp` for each tap | Both kernels read a workgroup tile of 32 x 8 texels and its halo; the weights are a recurrence |
+| The DiffusionFilter read each texel of the 13-tap filter and of the tent up to 9 times | Separable weights on 6 x 6 and 4 x 4 texels; RGBA16F levels |
+| The export split applied the growth limit to a band, and one submission had many bands | The limit applies to the units of a key in the submission |
+
+A driver may truncate a value that a shader stores to an RGBA16F image. The NVIDIA driver does.
+The loss added up over the scatter levels (up to 2.5e-3 of the value), so the kernels round to the
+nearest half float before the store.
+
+**Measurements.** RTX 3080 Laptop GPU, 60 Hz display, window client 3866 x 2090, RAW of
+3992 x 5992 pixels, release build, an Exposure drag with 240 input events for each second. Each
+executable used its own kernels. "All effects" is Clarity, Sharpen, Shadows, Highlights,
+DiffusionFilter, Halation, and film grain. The default edit ran two times; the table has both values.
+
+| Value | `main` | This change |
+| --- | --- | --- |
+| Frames for each second, default edit | 42.4; 43.1 | 60.0; 59.7 |
+| Dropped frames in the drags, default edit | 39; 33 | 0; 10 |
+| Input to swap, 95th percentile, default edit | 37.8; 40.1 ms | 15.5; 14.8 ms |
+| Frames for each second, all effects | 29.9 | 60.0 |
+| Input to swap, 95th percentile, all effects | 49.8 ms | 24.3 ms |
+| GPU time of a drag frame, all effects | 11.75 ms | 6.38 ms |
+| GPU time of a drag frame, no effects | 0.65 ms | 0.63 ms |
+| Preparation of the display image at a settled frame (median) | 56; 59 ms | 0.04; 0.02 ms |
+| New device memory of a settled frame, default edit | 1024 MB | 171 MB |
+| Device memory of the process after the settled frame, default edit | 3005; 2963 MB | 1515; 1600 MB |
+| Device memory of the process after the settled frame, all effects | 3776 MB | 2178 MB |
+
+At 60 Hz the display limits the drag. Not measured: a 240 Hz display, Intel, AMD, and MoltenVK.
+
+**Export split.** `FullResolutionExportStaysInTheSubmissionBudget`, debug build, 6 processes: the
+largest submission of the first export was 5.8 to 6.5 ms (before: 7.8 to 29.1 ms in 12 processes).
+Two of the third exports had one submission of 9.1 and 10.5 ms, when the GPU lowered its clock.
+
 ## 10. Risks and stop conditions
 
 | Id | Risk | Detection | Response |
@@ -6314,7 +6374,9 @@ Remaining defects or unavailable platforms:
 | Split fill target | Estimated GPU time at which the split submits the recording | 5 ms | phase VK17 (the 8 ms budget less the estimate error) |
 | Unknown unit estimate | Time per unit of work of no known time, before its probe | 1 ms | phase VK17 |
 | Host copy floor | Smallest estimate of a host upload or download | 0.1 ms per MiB | phase VK17 (a 1 MiB probe measured 0.004 ms) |
-| Band growth | Largest band of a key relative to its largest measured band | 4 times | phase VK17 |
+| Band growth | Units of a key in one submission relative to its largest measured band | 4 times | phase VK17; section 9.7 (one submission, not one band) |
+| Half-float rounding | Bits that a kernel rounds to the nearest before a store to an RGBA16F scatter image | 13 mantissa bits | section 9.7 (the NVIDIA driver truncates) |
+| Halation workgroup | Texels along and across the blur | 32; 8 | section 9.7 |
 | Slowdown limit | Largest factor of measured over estimated time applied to the estimates | 4 | phase VK17 |
 | Upload band | Unit of a banded upload; an upload up to this size is one command | 1 MiB | phase VK17 |
 | Download band | Unit of a banded download | 16 rows | phase VK17 |
