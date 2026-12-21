@@ -73,6 +73,9 @@ use their own top-level category.
 - [UI Fuzz Automation Platform Plan](altraw/ui/ui_fuzz_automation_platform_plan.md)
 - [Global Search Redesign Plan](altraw/ui/global_search_redesign_plan.md)
 - [Windows Display ICC Color Management Plan](altraw/ui/windows_display_icc_color_management_plan.md)
+- [Edit in Photoshop Handoff Plan](altraw/ui/edit_in_photoshop_handoff_plan.md): an export mode
+  that writes an SDR TIFF with an embedded profile and opens it in the installed Photoshop;
+  issue #1642
 
 ## AltRaw — Automation
 
