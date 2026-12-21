@@ -22,6 +22,7 @@
 
 #include "edit/input/ai_denoise_error.hpp"
 #include "ui/alcedo_main/album_backend/error_record_service.hpp"
+#include "ui/alcedo_main/album_backend/export_recipe_builder.hpp"
 #include "ui/alcedo_main/album_backend/folder_controller.hpp"
 #include "ui/alcedo_main/album_backend/library_behavior_preferences.hpp"
 #include "ui/alcedo_main/album_backend/library_module.hpp"
@@ -656,27 +657,68 @@ void ImportExportHandler::StartExportWithRecipeOptionsForTargets(
     int sdrPngCompressionLevel, const QString& sdrTiffCompression, int ultraHdrQuality,
     bool ultraHdrDitherEnabled, const QVariantMap& recipeOptions,
     const QVariantList& targetEntries) {
+  StartExportRun(outputDirUrlOrPath, sdrResizeEnabled, sdrMaxLengthSide, ultraHdrMaxLengthSide,
+                 sdrFormatName, sdrQuality, sdrBitDepth, sdrPngCompressionLevel, sdrTiffCompression,
+                 ultraHdrQuality, ultraHdrDitherEnabled, recipeOptions, targetEntries,
+                 ExportRunKind::Export);
+}
+
+auto ImportExportHandler::StartHandoffExportForTargets(const QString& outputDirUrlOrPath,
+                                                       int bitDepth, const QString& tiffCompression,
+                                                       const QVariantMap&  recipeOptions,
+                                                       const QVariantList& targetEntries)
+    -> std::optional<QString> {
+  if (export_inflight_) {
+    return PL_TEXT("Edit in Photoshop is not available while an export runs.").Render();
+  }
+  // The fixed options of a handoff (plan section 3.2): the original pixels, the metadata with the
+  // location, and the embedded profile. Only the output color and the name come from the caller.
+  QVariantMap handoff_recipe{
+      {QStringLiteral("includeMetadata"), true},
+      {QStringLiteral("embedIccProfile"), true},
+      {QStringLiteral("includeGps"), true},
+      {QStringLiteral("resizeMode"), QStringLiteral("original")},
+      {QStringLiteral("outputColor"), recipeOptions.value(QStringLiteral("outputColor"))},
+      {QStringLiteral("refuseHdrOutput"), true}};
+  if (recipeOptions.contains(QStringLiteral("fileNamePattern"))) {
+    handoff_recipe.insert(QStringLiteral("fileNamePattern"),
+                          recipeOptions.value(QStringLiteral("fileNamePattern")));
+  }
+  StartExportRun(outputDirUrlOrPath, false, 0, 0, QStringLiteral("TIFF"), 100, bitDepth, 0,
+                 tiffCompression, 100, false, handoff_recipe, targetEntries,
+                 ExportRunKind::Handoff);
+  return std::nullopt;
+}
+
+void ImportExportHandler::StartExportRun(const QString& outputDirUrlOrPath, bool sdrResizeEnabled,
+                                         int sdrMaxLengthSide, int ultraHdrMaxLengthSide,
+                                         const QString& sdrFormatName, int sdrQuality,
+                                         int sdrBitDepth, int sdrPngCompressionLevel,
+                                         const QString& sdrTiffCompression, int ultraHdrQuality,
+                                         bool                ultraHdrDitherEnabled,
+                                         const QVariantMap&  recipeOptions,
+                                         const QVariantList& targetEntries, ExportRunKind kind) {
   if (project_->handler().project_loading()) {
-    SetExportFailureState(PL_TEXT("Project is loading. Please wait."));
+    SetExportFailureState(PL_TEXT("Project is loading. Please wait."), kind);
     return;
   }
 
   const auto& esvc = project_->handler().export_service();
   auto        proj = project_->handler().project();
   if (!esvc || !proj) {
-    SetExportFailureState(PL_TEXT("Export service is unavailable."));
+    SetExportFailureState(PL_TEXT("Export service is unavailable."), kind);
     return;
   }
   if (export_inflight_) {
-    SetExportFailureState(PL_TEXT("Export already running."));
+    SetExportFailureState(PL_TEXT("Export already running."), kind);
     return;
   }
 
-  ResetExportProgressState(PL_TEXT("Preparing export queue..."));
+  ResetExportProgressState(PL_TEXT("Preparing export queue..."), kind);
 
   const auto outDirOpt = InputToPath(outputDirUrlOrPath);
   if (!outDirOpt.has_value()) {
-    SetExportFailureState(PL_TEXT("No export folder selected."));
+    SetExportFailureState(PL_TEXT("No export folder selected."), kind);
     return;
   }
 
@@ -685,13 +727,13 @@ void ImportExportHandler::StartExportWithRecipeOptionsForTargets(
     std::filesystem::create_directories(outDirOpt.value(), ec);
   }
   if (ec || !std::filesystem::is_directory(outDirOpt.value(), ec) || ec) {
-    SetExportFailureState(PL_TEXT("Export folder is invalid."));
+    SetExportFailureState(PL_TEXT("Export folder is invalid."), kind);
     return;
   }
 
   const auto targets = CollectExportTargets(targetEntries);
   if (targets.empty()) {
-    SetExportFailureState(PL_TEXT("No images to export."));
+    SetExportFailureState(PL_TEXT("No images to export."), kind);
     return;
   }
 
@@ -709,10 +751,20 @@ void ImportExportHandler::StartExportWithRecipeOptionsForTargets(
       targets, outDirOpt.value(), sdrResizeEnabled, clamped_sdr_max, clamped_ultra_hdr_max,
       sdr_format, clamped_sdr_quality, sdr_bit_depth, clamped_png, tiff_compress,
       clamped_ultra_hdr_quality, ultraHdrDitherEnabled, recipeOptions);
+  const int hdr_refused = static_cast<int>(queue_result.hdr_refused_names_.size());
+  export_error_details_.clear();
+  if (hdr_refused > 0) {
+    // HD5: one record names every refused photo, whether the other photos run or not.
+    export_error_details_ << queue_result.hdr_refused_names_.join(QStringLiteral(", "));
+    ReportHandoffHdrRefused(queue_result.hdr_refused_names_);
+  }
 
   if (queue_result.queued_count_ == 0) {
     export_status_text_ = PL_TEXT("No export tasks were queued.");
-    export_error_details_.clear();
+    if (hdr_refused > 0 && queue_result.first_error_.isEmpty()) {
+      export_status_text_ =
+          PL_TEXT("No photo was opened in Photoshop: %1 HDR photo(s) were refused.", hdr_refused);
+    }
     if (!queue_result.first_error_.isEmpty()) {
       // No queue row runs: the record goes to the error notice (#1304).
       export_error_details_ << queue_result.first_error_;
@@ -727,18 +779,24 @@ void ImportExportHandler::StartExportWithRecipeOptionsForTargets(
     return;
   }
 
-  export_item_statuses_.clear();
-  export_item_errors_.clear();
-  export_error_details_.clear();
-  ++export_run_id_;
-  for (const auto& [elementId, imageId] : queue_result.queued_targets_) {
-    export_item_statuses_.insert(ExportStatusKey(elementId, imageId), QStringLiteral("queued"));
+  if (kind == ExportRunKind::Export) {
+    export_item_statuses_.clear();
+    export_item_errors_.clear();
+    ++export_run_id_;
+    for (const auto& [elementId, imageId] : queue_result.queued_targets_) {
+      export_item_statuses_.insert(ExportStatusKey(elementId, imageId), QStringLiteral("queued"));
+    }
   }
 
-  export_inflight_ = true;
-  export_total_    = queue_result.queued_count_;
-  export_skipped_  = queue_result.skipped_count_;
-  if (queue_result.skipped_count_ > 0) {
+  export_inflight_     = true;
+  export_run_kind_     = kind;
+  handoff_hdr_refused_ = hdr_refused;
+  export_total_        = queue_result.queued_count_;
+  export_skipped_      = queue_result.skipped_count_;
+  if (hdr_refused > 0) {
+    export_status_text_ = PL_TEXT("Exporting %1 image(s). Refused %2 HDR photo(s).",
+                                  queue_result.queued_count_, hdr_refused);
+  } else if (queue_result.skipped_count_ > 0) {
     export_status_text_ = PL_TEXT("Exporting %1 image(s). Skipped %2 invalid item(s).",
                                   queue_result.queued_count_, queue_result.skipped_count_);
   } else {
@@ -798,19 +856,21 @@ void ImportExportHandler::RenderQueuedExport(int skippedCount) {
     return;
   }
   QPointer<ImportExportHandler> self(this);
+  // A handoff run leaves the Export Queue rows as they are (HD6).
+  const bool                    publish_item_state = export_run_kind_ == ExportRunKind::Export;
   esvc->ExportAll(
-      [self](const ExportProgress& progress) {
+      [self, publish_item_state](const ExportProgress& progress) {
         if (!self) return;
         QMetaObject::invokeMethod(
             self,
-            [self, progress]() {
+            [self, progress, publish_item_state]() {
               if (!self) return;
               bool state_changed = false;
 
               if (progress.sleeve_id_ != 0 && progress.image_id_ != 0 &&
                   (progress.task_started_ || progress.task_finished_)) {
                 const QString status_key = ExportStatusKey(progress.sleeve_id_, progress.image_id_);
-                if (progress.task_started_) {
+                if (progress.task_started_ && publish_item_state) {
                   self->export_item_statuses_.insert(status_key, QStringLiteral("running"));
                   state_changed = true;
                 }
@@ -818,14 +878,18 @@ void ImportExportHandler::RenderQueuedExport(int skippedCount) {
                   const QString status =
                       ExportItemStatusOf(progress.task_success_, progress.task_source_missing_,
                                          progress.task_message_);
-                  self->export_item_statuses_.insert(status_key, status);
+                  if (publish_item_state) {
+                    self->export_item_statuses_.insert(status_key, status);
+                  }
                   if (!progress.task_success_) {
                     // The record of the photo (#1304): the queue row shows it; a backend record
                     // also opens the backend error dialog.
                     const ErrorRecord record =
                         ExportErrorRecord(progress.task_source_missing_,
                                           progress.task_failed_stage_, progress.task_message_);
-                    self->export_item_errors_.insert(status_key, ErrorRecordVariant(record));
+                    if (publish_item_state) {
+                      self->export_item_errors_.insert(status_key, ErrorRecordVariant(record));
+                    }
                     if (self->export_error_details_.size() < 8 && !record.detail.empty()) {
                       self->export_error_details_ << QString::fromStdString(record.detail);
                     }
@@ -1136,7 +1200,11 @@ void ImportExportHandler::FinishExport(const std::shared_ptr<std::vector<ExportR
 
   export_status_text_ =
       PL_TEXT("Export complete. Written %1/%2 image(s), failed %3.", ok, total, fail);
-  if (skippedCount > 0) {
+  if (export_run_kind_ == ExportRunKind::Handoff && handoff_hdr_refused_ > 0) {
+    export_status_text_ =
+        PL_TEXT("Export complete. Written %1/%2 image(s), failed %3. Refused %4 HDR photo(s).", ok,
+                total, fail, handoff_hdr_refused_);
+  } else if (skippedCount > 0) {
     export_status_text_ =
         PL_TEXT("Export complete. Written %1/%2 image(s), failed %3. Skipped %4 invalid item(s).",
                 ok, total, fail, skippedCount);
@@ -1145,6 +1213,18 @@ void ImportExportHandler::FinishExport(const std::shared_ptr<std::vector<ExportR
   emit exportStateChanged();
   emit ExportFinished(ok, fail, skippedCount);
   emit exportFinished(ok, fail, skippedCount);
+  if (export_run_kind_ == ExportRunKind::Handoff) {
+    QStringList output_paths;
+    if (results) {
+      for (const auto& r : *results) {
+        if (r.success_) {
+          output_paths << QDir::toNativeSeparators(
+              PathToQString(std::filesystem::absolute(r.output_path_)));
+        }
+      }
+    }
+    emit HandoffExportFinished(output_paths);
+  }
 
   status_->SetTaskState(PL_TEXT("Export complete: %1 ok, %2 failed", ok, fail), 100, false);
   status_->ScheduleIdleTaskStateReset(1800);
@@ -1219,6 +1299,16 @@ auto ImportExportHandler::BuildExportQueue(
   const double physical_width  = recipeOptions.value(QStringLiteral("physicalWidth")).toDouble();
   const double physical_height = recipeOptions.value(QStringLiteral("physicalHeight")).toDouble();
   const double dpi             = recipeOptions.value(QStringLiteral("dpi")).toDouble();
+  const bool   refuse_hdr_output =
+      recipeOptions.value(QStringLiteral("refuseHdrOutput"), false).toBool();
+  const QString output_color_id =
+      recipeOptions.value(QStringLiteral("outputColor"), QStringLiteral("drt")).toString();
+  const auto output_color = ExportRecipeBuilder::OutputColorProfile(output_color_id);
+  if (!output_color.has_value() && output_color_id != QStringLiteral("drt")) {
+    summary.skipped_count_ = static_cast<int>(targets.size());
+    summary.first_error_   = PL_TEXT("The export output color is not valid.").Render();
+    return summary;
+  }
 
   if (resize_mode != QStringLiteral("original") && resize_mode != QStringLiteral("longEdge") &&
       resize_mode != QStringLiteral("bounds") && resize_mode != QStringLiteral("physical")) {
@@ -1252,6 +1342,8 @@ auto ImportExportHandler::BuildExportQueue(
 
   for (size_t target_index = 0; target_index < targets.size(); ++target_index) {
     const auto [elementId, imageId] = targets[target_index];
+    // The file name of the photo, for the HDR refusal record of a handoff.
+    QString photo_name;
     try {
       // A photo that left the project still joins the run, as a task that reports it missing.
       if (!proj->GetImagePoolService()->Contains(imageId)) {
@@ -1305,8 +1397,15 @@ auto ImportExportHandler::BuildExportQueue(
       if (name_source_path.empty()) {
         name_source_path = std::filesystem::path(L"image");
       }
+      photo_name                          = PathToQString(name_source_path);
 
       const bool            is_hdr_export = std::get<2>(source_info);
+      if (refuse_hdr_output && is_hdr_export) {
+        // An HDR source renders an UltraHDR file; a handoff writes SDR files only (HP3).
+        ++summary.skipped_count_;
+        summary.hdr_refused_names_ << photo_name;
+        continue;
+      }
 
       const ImageFormatType task_format   = is_hdr_export ? ImageFormatType::JPEG : sdrFormat;
       ExportFileNameContext name_context;
@@ -1395,11 +1494,17 @@ auto ImportExportHandler::BuildExportQueue(
         task.recipe_->resize_.mode_ = ExportResizeMode::ORIGINAL_PIXELS;
       }
       if (is_hdr_export) task.recipe_->resize_.maximum_edge_pixels_ = ultraHdrMaxLengthSide;
+      task.recipe_->output_color_      = output_color;
+      task.recipe_->refuse_hdr_output_ = refuse_hdr_output;
 
       // Captures the committed snapshot of the image and reads the output color from its DRT.
       esvc->EnqueueExportTask(task);
       ++summary.queued_count_;
       summary.queued_targets_.emplace_back(elementId, imageId);
+    } catch (const ExportHdrRefusedError&) {
+      // The committed DRT of the photo has HDR output (HP3).
+      ++summary.skipped_count_;
+      summary.hdr_refused_names_ << photo_name;
     } catch (const std::exception& e) {
       ++summary.skipped_count_;
       if (summary.first_error_.isEmpty()) {
@@ -1415,11 +1520,14 @@ auto ImportExportHandler::BuildExportQueue(
   return summary;
 }
 
-void ImportExportHandler::ResetExportProgressState(const i18n::LocalizedText& status) {
+void ImportExportHandler::ResetExportProgressState(const i18n::LocalizedText& status,
+                                                   ExportRunKind              kind) {
   export_status_text_ = status;
   export_error_details_.clear();
-  export_item_statuses_.clear();
-  export_item_errors_.clear();
+  if (kind == ExportRunKind::Export) {
+    export_item_statuses_.clear();
+    export_item_errors_.clear();
+  }
   export_total_     = 0;
   export_completed_ = 0;
   export_succeeded_ = 0;
@@ -1429,14 +1537,26 @@ void ImportExportHandler::ResetExportProgressState(const i18n::LocalizedText& st
   emit exportStateChanged();
 }
 
-void ImportExportHandler::SetExportFailureState(const i18n::LocalizedText& message) {
+void ImportExportHandler::SetExportFailureState(const i18n::LocalizedText& message,
+                                                ExportRunKind              kind) {
   export_status_text_ = message;
   export_error_details_.clear();
-  export_item_statuses_.clear();
-  export_item_errors_.clear();
+  if (kind == ExportRunKind::Export) {
+    export_item_statuses_.clear();
+    export_item_errors_.clear();
+  }
   emit ExportStateChanged();
   emit exportStateChanged();
   status_->SetTaskState(message, 0, false);
+}
+
+void ImportExportHandler::ReportHandoffHdrRefused(const QStringList& names) {
+  if (error_records_ == nullptr || names.isEmpty()) {
+    return;
+  }
+  const QString detail =
+      QStringLiteral("HDR photos are not opened in Photoshop: ") + names.join(QStringLiteral(", "));
+  error_records_->Report(MakeErrorRecord(ErrorCategory::HandoffHdrRefused, detail.toStdString()));
 }
 
 bool ImportExportHandler::CanUseHdrExportForTargets(const QVariantList& targetEntries) const {

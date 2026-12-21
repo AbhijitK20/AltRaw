@@ -3,6 +3,7 @@
 
 #include "ui/alcedo_main/album_backend/export_recipe_builder.hpp"
 
+#include <QDir>
 #include <QLocale>
 #include <QMetaType>
 #include <QSettings>
@@ -10,6 +11,7 @@
 #include <limits>
 #include <utility>
 
+#include "edit/operators/utils/color_utils.hpp"
 #include "io/image/export_recipe.hpp"
 
 namespace altraw::ui {
@@ -18,6 +20,8 @@ namespace {
 constexpr double kNotANumber         = std::numeric_limits<double>::quiet_NaN();
 constexpr auto   kUserPresetsKey     = "export/recipePresets";
 constexpr auto   kLastUsedOptionsKey = "export/lastOptions";
+constexpr auto   kHandoffOptionsKey   = "export/handoffOptions";
+const QString    kDrtOutputColor      = QStringLiteral("drt");
 const QString    kBuiltInPresetPrefix = QStringLiteral("builtin:");
 const QString    kUserPresetPrefix    = QStringLiteral("user:");
 
@@ -103,6 +107,34 @@ auto StoredUserPreset(const QString& name, const ExportRecipeOptions& options) -
                      {QStringLiteral("options"), PresetOptionsMap(options)}};
 }
 
+/// The recipe options of ImportExportHandler::BuildExportQueue for @p options, in the argument
+/// form of the former export panel.
+auto HandlerRecipeOptions(const ExportRecipeOptions& options) -> QVariantMap {
+  return QVariantMap{
+      {"includeMetadata", options.include_metadata},
+      {"embedIccProfile", options.embed_icc_profile},
+      {"includeGps", options.include_gps},
+      {"fileNamePattern", options.file_name_pattern},
+      {"resizeMode", HandlerResizeMode(options.resize_mode)},
+      {"widthPixels", std::isfinite(options.width) ? static_cast<int>(options.width) : 0},
+      {"heightPixels", std::isfinite(options.height) ? static_cast<int>(options.height) : 0},
+      {"physicalWidth", options.print_width},
+      {"physicalHeight", options.print_height},
+      {"physicalUnit", options.print_unit},
+      {"dpi", std::isfinite(options.dpi) ? static_cast<int>(options.dpi) : 0},
+      {"outputColor", options.output_color}};
+}
+
+/// The ExportRecipeError of a run that ImportExportHandler did not start: its status and the
+/// details of its error records.
+auto HandlerStatusError(const ImportExportHandler& import_export) -> ExportRecipeError {
+  QString message = import_export.ExportStatus();
+  if (const QString summary = import_export.ExportErrorSummary(); !summary.isEmpty()) {
+    message += QLatin1Char(' ') + summary;
+  }
+  return ExportRecipeError{QStringLiteral("export"), message};
+}
+
 }  // namespace
 
 ExportRecipeBuilder::ExportRecipeBuilder(ImportExportHandler* import_export, QObject* parent)
@@ -138,6 +170,37 @@ auto ExportRecipeBuilder::ResizeModes() -> QStringList {
 
 auto ExportRecipeBuilder::PrintUnits() -> QStringList {
   return {QStringLiteral("mm"), QStringLiteral("cm"), QStringLiteral("in")};
+}
+
+auto ExportRecipeBuilder::OutputColors() -> QStringList {
+  return QStringList{kDrtOutputColor} + HandoffOutputColors();
+}
+
+auto ExportRecipeBuilder::HandoffOutputColors() -> QStringList {
+  return {QStringLiteral("srgb"), QStringLiteral("display_p3"), QStringLiteral("adobe_rgb"),
+          QStringLiteral("prophoto")};
+}
+
+auto ExportRecipeBuilder::OutputColorProfile(const QString& output_color)
+    -> std::optional<ExportColorProfileConfig> {
+  using ColorUtils::ColorSpace;
+  using ColorUtils::EOTF;
+  const auto profile = [](ColorSpace space, EOTF eotf) {
+    return ExportColorProfileConfig{space, eotf, ColorUtils::kSdrDisplayPeakNits};
+  };
+  if (output_color == QStringLiteral("srgb")) {
+    return profile(ColorSpace::REC709, EOTF::SRGB_PIECEWISE);
+  }
+  if (output_color == QStringLiteral("display_p3")) {
+    return profile(ColorSpace::P3_D65, EOTF::SRGB_PIECEWISE);
+  }
+  if (output_color == QStringLiteral("adobe_rgb")) {
+    return profile(ColorSpace::ADOBE_RGB, EOTF::GAMMA_2_2);
+  }
+  if (output_color == QStringLiteral("prophoto")) {
+    return profile(ColorSpace::PROPHOTO, EOTF::GAMMA_1_8);
+  }
+  return std::nullopt;
 }
 
 auto ExportRecipeBuilder::CheckFileNamePattern(const QString& pattern) -> std::optional<QString> {
@@ -213,6 +276,9 @@ auto ExportRecipeBuilder::Validate(const ExportRecipeOptions& options)
   if (const auto pattern_error = CheckFileNamePattern(options.file_name_pattern)) {
     return ExportRecipeError{QStringLiteral("file_name_pattern"), *pattern_error};
   }
+  if (!OutputColors().contains(options.output_color)) {
+    return EnumError(QStringLiteral("output_color"), OutputColors());
+  }
   return std::nullopt;
 }
 
@@ -268,6 +334,7 @@ auto ExportRecipeBuilder::FromVariantMap(const QVariantMap& values) -> ExportRec
   text("print_unit", &options.print_unit);
   number("dpi", &options.dpi);
   text("file_name_pattern", &options.file_name_pattern);
+  text("output_color", &options.output_color);
   return options;
 }
 
@@ -294,7 +361,8 @@ auto ExportRecipeBuilder::ToVariantMap(const ExportRecipeOptions& options) -> QV
                      {"print_height", options.print_height},
                      {"print_unit", options.print_unit},
                      {"dpi", options.dpi},
-                     {"file_name_pattern", options.file_name_pattern}};
+                     {"file_name_pattern", options.file_name_pattern},
+                     {"output_color", options.output_color}};
 }
 
 auto ExportRecipeBuilder::BuiltInPresets() -> QList<ExportRecipePreset> {
@@ -394,9 +462,9 @@ auto ExportRecipeBuilder::HasSamePresetOptions(const ExportRecipeOptions& a,
   if (a.format != b.format || a.bit_depth != b.bit_depth ||
       a.include_metadata != b.include_metadata || a.embed_icc_profile != b.embed_icc_profile ||
       a.include_gps != b.include_gps || a.ultra_hdr_quality != b.ultra_hdr_quality ||
-      a.ultra_hdr_dither != b.ultra_hdr_dither ||
-      a.ultra_hdr_long_edge != b.ultra_hdr_long_edge || a.resize_mode != b.resize_mode ||
-      a.file_name_pattern != b.file_name_pattern) {
+      a.ultra_hdr_dither != b.ultra_hdr_dither || a.ultra_hdr_long_edge != b.ultra_hdr_long_edge ||
+      a.resize_mode != b.resize_mode || a.file_name_pattern != b.file_name_pattern ||
+      a.output_color != b.output_color) {
     return false;
   }
   if (a.format == QStringLiteral("JPEG") && a.quality != b.quality) return false;
@@ -547,31 +615,115 @@ auto ExportRecipeBuilder::Start(const ExportRecipeOptions& options, const QVaria
   const bool resize_enabled = options.resize_mode != QStringLiteral("original");
   const int  long_edge =
       options.resize_mode == QStringLiteral("long_edge") ? static_cast<int>(options.long_edge) : 0;
-  QVariantMap recipe{
-      {"includeMetadata", options.include_metadata},
-      {"embedIccProfile", options.embed_icc_profile},
-      {"includeGps", options.include_gps},
-      {"fileNamePattern", options.file_name_pattern},
-      {"resizeMode", HandlerResizeMode(options.resize_mode)},
-      {"widthPixels", std::isfinite(options.width) ? static_cast<int>(options.width) : 0},
-      {"heightPixels", std::isfinite(options.height) ? static_cast<int>(options.height) : 0},
-      {"physicalWidth", options.print_width},
-      {"physicalHeight", options.print_height},
-      {"physicalUnit", options.print_unit},
-      {"dpi", std::isfinite(options.dpi) ? static_cast<int>(options.dpi) : 0}};
   import_export_->StartExportWithRecipeOptionsForTargets(
       OutputFolder(options), resize_enabled, long_edge,
-      static_cast<int>(options.ultra_hdr_long_edge), options.format,
-      options.quality, options.bit_depth, options.png_level, options.tiff_compression,
-      options.ultra_hdr_quality, options.ultra_hdr_dither, recipe, targets);
+      static_cast<int>(options.ultra_hdr_long_edge), options.format, options.quality,
+      options.bit_depth, options.png_level, options.tiff_compression, options.ultra_hdr_quality,
+      options.ultra_hdr_dither, HandlerRecipeOptions(options), targets);
   if (import_export_->export_inflight()) {
     return std::nullopt;
   }
-  QString message = import_export_->ExportStatus();
-  if (const QString summary = import_export_->ExportErrorSummary(); !summary.isEmpty()) {
-    message += QLatin1Char(' ') + summary;
+  return HandlerStatusError(*import_export_);
+}
+
+auto ExportRecipeBuilder::DefaultHandoffFolder() -> QString {
+  return QDir::cleanPath(QDir::homePath() + QStringLiteral("/.alcedo/photoshop"));
+}
+
+auto ExportRecipeBuilder::HandoffDefaults() -> HandoffOptions {
+  HandoffOptions options;
+  options.out_dir = DefaultHandoffFolder();
+  return options;
+}
+
+auto ExportRecipeBuilder::ValidateHandoff(const HandoffOptions& options)
+    -> std::optional<ExportRecipeError> {
+  if (!HandoffOutputColors().contains(options.output_color)) {
+    return EnumError(QStringLiteral("output_color"), HandoffOutputColors());
   }
-  return ExportRecipeError{QStringLiteral("export"), message};
+  if (options.bit_depth != 8 && options.bit_depth != 16) {
+    return ExportRecipeError{QStringLiteral("bit_depth"),
+                             QStringLiteral("bit_depth must be one of: 8, 16")};
+  }
+  // The rest of the rules are the export rules of the handoff export options.
+  return Validate(HandoffExportOptions(options));
+}
+
+auto ExportRecipeBuilder::HandoffExportOptions(const HandoffOptions& options)
+    -> ExportRecipeOptions {
+  ExportRecipeOptions export_options;
+  export_options.format            = QStringLiteral("TIFF");
+  export_options.bit_depth         = options.bit_depth;
+  export_options.tiff_compression  = options.tiff_compression;
+  export_options.include_metadata  = true;
+  export_options.embed_icc_profile = true;
+  export_options.include_gps       = true;
+  export_options.resize_mode       = QStringLiteral("original");
+  export_options.out_dir =
+      options.out_dir.trimmed().isEmpty() ? DefaultHandoffFolder() : options.out_dir;
+  export_options.subfolder_enabled = false;
+  export_options.file_name_pattern = options.file_name_pattern;
+  export_options.output_color      = options.output_color;
+  return export_options;
+}
+
+auto ExportRecipeBuilder::HandoffFromVariantMap(const QVariantMap& values) -> HandoffOptions {
+  HandoffOptions options = HandoffDefaults();
+  const auto     text    = [&values](const char* key, QString* target) {
+    if (values.contains(key)) *target = values.value(key).toString();
+  };
+  text("output_color", &options.output_color);
+  if (values.contains("bit_depth")) options.bit_depth = values.value("bit_depth").toInt();
+  text("tiff_compression", &options.tiff_compression);
+  text("out_dir", &options.out_dir);
+  text("file_name_pattern", &options.file_name_pattern);
+  return options;
+}
+
+auto ExportRecipeBuilder::HandoffToVariantMap(const HandoffOptions& options) -> QVariantMap {
+  return QVariantMap{{"output_color", options.output_color},
+                     {"bit_depth", options.bit_depth},
+                     {"tiff_compression", options.tiff_compression},
+                     {"out_dir", options.out_dir},
+                     {"file_name_pattern", options.file_name_pattern}};
+}
+
+auto ExportRecipeBuilder::StoredHandoffOptions() -> HandoffOptions {
+  const QVariantMap stored = QSettings{}.value(QLatin1String(kHandoffOptionsKey)).toMap();
+  if (stored.isEmpty()) {
+    return HandoffDefaults();
+  }
+  HandoffOptions options = HandoffFromVariantMap(stored);
+  return ValidateHandoff(options).has_value() ? HandoffDefaults() : options;
+}
+
+void ExportRecipeBuilder::SaveHandoffOptions(const HandoffOptions& options) {
+  if (ValidateHandoff(options).has_value()) {
+    return;
+  }
+  QSettings{}.setValue(QLatin1String(kHandoffOptionsKey), HandoffToVariantMap(options));
+}
+
+auto ExportRecipeBuilder::StartHandoff(const HandoffOptions& options, const QVariantList& targets)
+    -> std::optional<ExportRecipeError> {
+  if (auto error = ValidateHandoff(options)) {
+    return error;
+  }
+  if (import_export_ == nullptr) {
+    return ExportRecipeError{QStringLiteral("export"),
+                             QStringLiteral("The export handler is not available.")};
+  }
+  const ExportRecipeOptions export_options = HandoffExportOptions(options);
+  if (const auto refusal = import_export_->StartHandoffExportForTargets(
+          export_options.out_dir, export_options.bit_depth, export_options.tiff_compression,
+          HandlerRecipeOptions(export_options), targets)) {
+    return ExportRecipeError{QStringLiteral("export"), *refusal};
+  }
+  if (!import_export_->export_inflight()) {
+    return HandlerStatusError(*import_export_);
+  }
+  SaveHandoffOptions(options);
+  return std::nullopt;
 }
 
 auto ExportRecipeBuilder::DefaultOptions() const -> QVariantMap { return ToVariantMap(Defaults()); }

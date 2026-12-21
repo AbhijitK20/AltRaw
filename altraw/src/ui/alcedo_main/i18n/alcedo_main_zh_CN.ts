@@ -1303,6 +1303,10 @@
         <translation>打开项目时已跳过损坏的项目数据</translation>
     </message>
     <message>
+        <source>HDR photos cannot be opened in Photoshop</source>
+        <translation>HDR 照片不能在 Photoshop 中打开</translation>
+    </message>
+    <message>
         <source>The package list cannot be checked</source>
         <translation>无法检查包列表</translation>
     </message>

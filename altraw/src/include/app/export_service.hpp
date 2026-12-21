@@ -12,6 +12,7 @@
 #include <optional>
 #include <queue>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -51,6 +52,18 @@ struct ExportResult {
   std::filesystem::path output_path_;
   std::string           failed_stage_;
   std::string           message_;
+};
+
+/**
+ * @brief The refusal of ExportService::EnqueueExportTask for a task with
+ *        ExportRecipe::refuse_hdr_output_ whose committed DRT has ST 2084 or HLG output.
+ *
+ * The Edit in Photoshop handoff writes SDR files only (edit_in_photoshop_handoff_plan.md, HD5);
+ * the caller names the refused photo.
+ */
+class ExportHdrRefusedError final : public std::runtime_error {
+ public:
+  using std::runtime_error::runtime_error;
 };
 
 /**
@@ -176,6 +189,8 @@ class ExportService {
    * the pixels and the embedded ICC profile use one encoding.
    *
    * Thread: any thread; the snapshot may be built from storage on the calling thread.
+   * @throws ExportHdrRefusedError when the recipe has refuse_hdr_output_ and the DRT of the
+   *         committed snapshot has ST 2084 or HLG output.
    * @throws std::runtime_error when the recipe is missing, the image has no committed history, the
    *         committed document has no DRT node, or the resolved output color is invalid. Nothing is
    *         queued on failure.

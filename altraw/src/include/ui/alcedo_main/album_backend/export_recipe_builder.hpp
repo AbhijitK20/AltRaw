@@ -13,6 +13,7 @@
 #include <optional>
 #include <variant>
 
+#include "io/image/export_color_profile_config.hpp"
 #include "ui/alcedo_main/album_backend/import_export.hpp"
 #include "ui/alcedo_main/album_backend/interaction_policy_controller.hpp"
 
@@ -58,6 +59,26 @@ struct ExportRecipeOptions {
   QString print_unit        = QStringLiteral("mm");
   double  dpi               = 300;
   QString file_name_pattern = QStringLiteral("{source}");
+  /// `drt`: the output encoding of the DRT of each photo. Otherwise one of the SDR profiles of
+  /// ExportRecipeBuilder::HandoffOutputColors, which replaces that encoding for the pixels and
+  /// the embedded ICC profile (ExportRecipe::output_color_).
+  QString output_color      = QStringLiteral("drt");
+};
+
+/// The options of an Edit in Photoshop handoff that the user chooses
+/// (edit_in_photoshop_handoff_plan.md, section 3.2). The other export options of a handoff are
+/// fixed: ExportRecipeBuilder::HandoffExportOptions sets them. Stored under QSettings
+/// `export/handoffOptions`, apart from the export options (HP7).
+struct HandoffOptions {
+  /// One of ExportRecipeBuilder::HandoffOutputColors.
+  QString output_color     = QStringLiteral("display_p3");
+  /// 8 or 16.
+  int     bit_depth        = 16;
+  /// NONE, LZW, or ZIP.
+  QString tiff_compression = QStringLiteral("NONE");
+  /// The destination folder; blank selects ExportRecipeBuilder::DefaultHandoffFolder.
+  QString out_dir;
+  QString file_name_pattern = QStringLiteral("{source}-AltRaw");
 };
 
 /// A named set of export options. A preset sets every option except the destination (out_dir,
@@ -116,6 +137,14 @@ class ExportRecipeBuilder final : public QObject {
   [[nodiscard]] static auto TiffCompressions() -> QStringList;
   [[nodiscard]] static auto ResizeModes() -> QStringList;
   [[nodiscard]] static auto PrintUnits() -> QStringList;
+  /// `drt`, then HandoffOutputColors.
+  [[nodiscard]] static auto OutputColors() -> QStringList;
+  /// The SDR profiles of a handoff: `srgb`, `display_p3`, `adobe_rgb`, and `prophoto`.
+  [[nodiscard]] static auto HandoffOutputColors() -> QStringList;
+  /// The encoding of a profile of HandoffOutputColors at 100 nits (plan section 3.1). Nothing
+  /// for `drt` and for an unknown id.
+  [[nodiscard]] static auto OutputColorProfile(const QString& output_color)
+      -> std::optional<ExportColorProfileConfig>;
   /// The parser message when ParseExportFileNamePattern rejects @p pattern, otherwise nothing.
   [[nodiscard]] static auto CheckFileNamePattern(const QString& pattern) -> std::optional<QString>;
   /// The first option of @p options that breaks a rule. Only the size values of the selected
@@ -164,6 +193,35 @@ class ExportRecipeBuilder final : public QObject {
   /// rejected option, or the handler status (field `export`) when the handler did not start
   /// the export. Returns nothing when the export runs.
   auto                      Start(const ExportRecipeOptions& options, const QVariantList& targets)
+      -> std::optional<ExportRecipeError>;
+
+  /// `~/.alcedo/photoshop`, next to the default LUT library `~/.alcedo/luts` (HP1). The handoff
+  /// creates it.
+  [[nodiscard]] static auto DefaultHandoffFolder() -> QString;
+  /// Display P3, 16 bits, no compression, DefaultHandoffFolder, `{source}-AltRaw` (HP2, HD8).
+  [[nodiscard]] static auto HandoffDefaults() -> HandoffOptions;
+  /// The first option of @p options that breaks a handoff rule: a profile of
+  /// HandoffOutputColors, 8 or 16 bits, a TIFF compression, and a valid file name pattern.
+  [[nodiscard]] static auto ValidateHandoff(const HandoffOptions& options)
+      -> std::optional<ExportRecipeError>;
+  /// The export options of a handoff: TIFF, the original pixels, the embedded ICC profile, and
+  /// the standard metadata with the location (HP6), with the options of @p options.
+  [[nodiscard]] static auto HandoffExportOptions(const HandoffOptions& options)
+      -> ExportRecipeOptions;
+  [[nodiscard]] static auto HandoffFromVariantMap(const QVariantMap& values) -> HandoffOptions;
+  [[nodiscard]] static auto HandoffToVariantMap(const HandoffOptions& options) -> QVariantMap;
+  /// The stored handoff options over HandoffDefaults; HandoffDefaults when nothing valid is
+  /// stored. Unlike the export options, the destination is stored.
+  [[nodiscard]] static auto StoredHandoffOptions() -> HandoffOptions;
+  /// Stores @p options when ValidateHandoff accepts them.
+  static void               SaveHandoffOptions(const HandoffOptions& options);
+
+  /// Validates @p options and starts the handoff export of @p targets through
+  /// ImportExportHandler::StartHandoffExportForTargets. Stores @p options when the run starts.
+  /// Returns the rejected option, or the handler refusal or status (field `export`) when the run
+  /// did not start; nothing when it runs. Does not read or change the Export Queue or the last
+  /// export options (HD6).
+  auto                      StartHandoff(const HandoffOptions& options, const QVariantList& targets)
       -> std::optional<ExportRecipeError>;
 
   // QML forms of the rules above.

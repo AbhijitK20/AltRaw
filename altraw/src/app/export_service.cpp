@@ -25,6 +25,8 @@
 #include <cstring>
 #endif
 
+#include "app/pipeline_service.hpp"
+#include "edit/graph/drt_node_model.hpp"
 #include "edit/runtime/drt_display.hpp"
 #include "image/image.hpp"
 #include "image/image_buffer.hpp"
@@ -32,8 +34,6 @@
 #include "io/image/image_writer.hpp"
 #include "sleeve/sleeve_filesystem.hpp"
 #include "type/type.hpp"
-
-#include "app/pipeline_service.hpp"
 
 namespace altraw {
 namespace {
@@ -173,13 +173,19 @@ void ExportService::EnqueueExportTask(const ExportTask& task) {
   auto         snapshot = pipeline_service_->AcquireCommittedSnapshot(task.sleeve_id_);
   QueuedExport queued{.task_ = task, .snapshot_ = snapshot};
   auto&        recipe = *queued.task_.recipe_;
-  if (!recipe.output_color_.has_value()) {
+  if (!recipe.output_color_.has_value() || recipe.refuse_hdr_output_) {
     const auto* drt = snapshot->Document().Drt();
     if (drt == nullptr) {
       throw std::runtime_error("ExportService: committed document of element " +
                                std::to_string(task.sleeve_id_) + " has no DRT node");
     }
-    recipe.output_color_ = ExportColorProfileFromDrt(drt->Params().Params());
+    if (recipe.refuse_hdr_output_ && IsHdrExportEncoding(*drt)) {
+      throw ExportHdrRefusedError("ExportService: the committed document of element " +
+                                  std::to_string(task.sleeve_id_) + " has HDR output");
+    }
+    if (!recipe.output_color_.has_value()) {
+      recipe.output_color_ = ExportColorProfileFromDrt(drt->Params().Params());
+    }
   }
   RequireResolvedExportOutputColor(recipe);
   std::lock_guard<std::mutex> lock(queue_mutex_);

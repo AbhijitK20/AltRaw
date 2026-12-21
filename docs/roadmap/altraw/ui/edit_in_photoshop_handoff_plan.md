@@ -2,7 +2,7 @@
 
 Date: 2026-12-20
 
-Status: **planned**. No phase has started.
+Status: **in progress**. HO1 complete (2026-12-20); HO2 and HO3 not started.
 
 Parent: [Roadmap](../../README.md).
 
@@ -219,6 +219,87 @@ application selected by hand (HP11). With no stored choice, the newest installat
   writes a TIFF whose embedded profile has the P3 primaries; a document with PQ DRT output throws
   `ExportHdrRefusedError` and queues nothing).
 
+##### HO1 completion record (2026-12-20)
+
+**Status:** complete. The handoff export run, the HDR refusal, the stored handoff options, and
+`HandoffExportFinished` are in the export layer. No UI and no launcher (HO2, HO3).
+
+**Decisions made during the implementation:**
+
+| Id | Decision | Reason |
+| --- | --- | --- |
+| HI1 | A handoff run does not change `ExportRunId`, `exportItemStatuses`, or `exportItemErrors`. It publishes only the export status text, the counts, and the error records. | `ExportQueue::ApplyExportState` removes each queue row that has the status `succeeded` in a new run. A handoff of a photo that is in the queue would remove its row (HD6). |
+| HI2 | The handoff options are a separate struct, `HandoffOptions` (profile, bit depth, compression, destination, name pattern). `ExportRecipeBuilder::HandoffExportOptions` adds the fixed options of section 3.2. | The fixed options cannot be given a value that is not allowed. |
+| HI3 | The default folder comes from `ExportRecipeBuilder::DefaultHandoffFolder`, not from the handler. A blank destination selects it. | The builder owns all option defaults. The plan text of HO1 put it in the handler. |
+| HI4 | An HDR source is refused in `BuildExportQueue` without an exception. An HDR DRT output is refused by `ExportService::EnqueueExportTask` with `ExportHdrRefusedError`. The refused names do not go into `first_error_`. | Only the service reads the committed snapshot. The record of section 3.4 lists the names. |
+| HI5 | The error category token is `handoff_hdr_refused`, scope function, no retry. The title is "HDR photos cannot be opened in Photoshop" (zh_CN translated). | Section 3.4. |
+| HI6 | A handoff while an export or a handoff runs returns the refusal text and changes no export state. | HD7. The refusal path of the export (`SetExportFailureState`) clears the row states of the running export. |
+| HI7 | The handoff options are stored when a handoff starts. | HP7. HO3 can also store them when the user changes them. |
+| HI8 | `HandoffExportFinished` gives absolute native paths. It is emitted after `ExportFinished`, and only by a run that started. | HO2 gives the paths to the operating system. A run with no queued photo starts nothing (HP4). |
+| HI9 | `ExportRecipeOptions::output_color` is also part of the presets, the last export options, and the `export.run` parameters. A stored entry without the key reads as `drt`. | The plan adds the field to the export options. `export.options` returns it in its defaults. |
+
+**Primary success call chain:**
+
+```text
+ExportRecipeBuilder::StartHandoff(HandoffOptions, targets)
+  -> ValidateHandoff -> HandoffExportOptions (TIFF, original pixels, ICC, metadata + location)
+  -> ImportExportHandler::StartHandoffExportForTargets (refuse while exportInFlight)
+  -> StartExportRun(kind = Handoff) -> BuildExportQueue (outputColor -> ExportRecipe::output_color_,
+     refuseHdrOutput -> refuse_hdr_output_, free name "<stem> (1).tif")
+  -> ExportService::EnqueueExportTask (committed snapshot; DRT HDR check)
+  -> RenderQueuedExport (no queue row state) -> ExportService::ExportAll -> CommitExportFile (FAIL)
+  -> FinishExport -> ExportFinished -> HandoffExportFinished(output paths)
+  -> ExportRecipeBuilder::SaveHandoffOptions (export/handoffOptions)
+```
+
+**Primary failure call chains:**
+
+```text
+HDR source or HDR DRT output
+  -> BuildExportQueue skip / ExportHdrRefusedError catch -> hdr_refused_names_
+  -> ReportHandoffHdrRefused (ErrorCategory::HandoffHdrRefused, names in the detail)
+  -> other photos run; no photo queued: no run, no HandoffExportFinished, StartHandoff returns
+     the status and the names
+
+Export or handoff in flight
+  -> StartHandoffExportForTargets returns the refusal text; export state unchanged
+  -> StartHandoff returns {field: export, message}
+```
+
+**What was proven (executed tests):**
+
+| Criterion | Test | Target | Result |
+| --- | --- | --- | --- |
+| Profile ids map to the section 3.1 encodings; `drt` default; unknown id rejected | `OutputColorIdsMapToTheSdrEncodingsOfTheHandoffProfiles` | `ExportRecipeBuilderTest` | PASS |
+| HP1, HP2, HD8 defaults | `HandoffDefaultsAreDisplayP3SixteenBitTiffInTheHomeAlcedoFolder` | `ExportRecipeBuilderTest` | PASS |
+| HP6 fixed options; blank folder is the default | `HandoffExportOptionsFixTheFormatSizeProfileAndMetadata` | `ExportRecipeBuilderTest` | PASS |
+| HD3, HD4 validation; a rejected handoff does not reach the handler | `HandoffRejectsDrtOutputThirtyTwoBitsAndInvalidNames` | `ExportRecipeBuilderTest` | PASS |
+| HP7 separate key with the destination | `HandoffOptionsAreStoredApartFromTheLastExportOptions` | `ExportRecipeBuilderTest` | PASS |
+| 16-bit TIFF with the Display P3 profile | `HandoffRecipeWritesSixteenBitTiffWithTheDisplayP3Profile` | `ExportServiceTest` | PASS |
+| ST 2084 and HLG DRT output: `ExportHdrRefusedError`, nothing queued, no file | `HandoffRecipeRefusesDocumentsWithHdrDrtOutputAndQueuesNothing` | `ExportServiceTest` | PASS |
+| `<source>-AltRaw.tif`, then `<source>-AltRaw (1).tif`; first file unchanged; Export Queue, run id, row states, last export options unchanged (Done when 3 and 5) | `HandoffWritesSourceNamedTiffsAndLeavesTheExportQueue` | `PhotoshopHandoffExportTest` | PASS |
+| PQ photo refused by name, SDR photo written; HDR photo alone starts nothing (HP4, HD5) | `HdrOutputPhotoIsRefusedByNameAndTheOtherPhotoIsWritten` | `PhotoshopHandoffExportTest` | PASS |
+| HD7 refusal leaves the export state | `HandoffIsRefusedWhileAnExportRuns` | `PhotoshopHandoffExportTest` | PASS |
+| New category token round trip | `ErrorRecordTest` (all) | `ErrorRecordTest` | PASS |
+
+Commands (Windows, `build/debug`, RTX 3080 Laptop GPU, Vulkan):
+`cmd /c scripts\msvc_env.cmd --build build\debug --target ExportRecipeBuilderTest ErrorRecordTest ExportServiceTest PhotoshopHandoffExportTest ExportQueueTest ErrorRecordServiceTest AutomationExportE2ETest --parallel 4`, then
+`ctest --test-dir build\debug -R "^(ExportRecipeBuilderTest|ErrorRecordTest|ExportServiceTest|PhotoshopHandoffExportTest|ExportQueueTest|ErrorRecordServiceTest|AutomationExportE2ETest)\." -j 1`.
+Suite totals: ExportRecipeBuilderTest 17/17, ErrorRecordTest 16/16, ExportServiceTest 10/10
+(3 disabled, unchanged), PhotoshopHandoffExportTest 3/3, ExportQueueTest 9/9,
+ErrorRecordServiceTest 7/7, AutomationExportE2ETest 3/3.
+
+**Checklist / exit condition:** all HO1 items done.
+
+**LOC note:** `import_export.cpp` has 1578 lines (1458 before HO1). The export run (`StartExportRun`,
+`BuildExportQueue`, `RenderQueuedExport`, `FinishExport`) is a split candidate, recorded in the
+#1642 backlog. `export_recipe_builder.cpp` has 816 lines.
+
+**Remaining gaps:** the source-HDR refusal (`ExifDisplayMetaData::is_hdr_`) has no automated test:
+no CI fixture has an HDR source. It uses the same name list and record as the DRT refusal, which
+`HdrOutputPhotoIsRefusedByNameAndTheOtherPhotoIsWritten` covers. The macOS run of these tests and
+the Photoshop open are HO2 work.
+
 ### HO2: Photoshop locator and launcher
 
 - `PhotoshopLocator` and `PhotoshopLauncher` of section 3.5, with the registry read on Windows and
@@ -270,7 +351,7 @@ application selected by hand (HP11). With no stored choice, the newest installat
 
 ## 8. Phase records
 
-No phase has a record yet.
+- HO1: complete 2026-12-20. The record is under HO1 in section 4.
 
 ---
 

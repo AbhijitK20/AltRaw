@@ -85,6 +85,10 @@ auto ExportOptionProperties() -> QJsonObject {
       {"print_height", number("Print height, more than 0 and at most 100000.")},
       {"print_unit", one_of(ExportRecipeBuilder::PrintUnits(), "Unit of the print size.")},
       {"dpi", integer("Print resolution, 1 to 10000.")},
+      {"output_color",
+       one_of(ExportRecipeBuilder::OutputColors(),
+              "drt: the output encoding of the DRT of each photo. srgb, display_p3, adobe_rgb, "
+              "or prophoto: that SDR encoding and its ICC profile for every SDR photo.")},
       {"file_name_pattern",
        QJsonObject{{"type", "string"},
                    {"description",
