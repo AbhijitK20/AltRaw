@@ -11,6 +11,13 @@ namespace {
 
 constexpr const char* kClosedMessage = "the AI Mask segmentation service is closed";
 
+/// Whether @p task needs the image embedding: Sky reads the encoder outputs, and People and Person
+/// read the People list of the people and sky head.
+auto TaskEncodes(SegmentationTask task) -> bool {
+  return task == SegmentationTask::kSky || task == SegmentationTask::kPeople ||
+         task == SegmentationTask::kPerson;
+}
+
 }  // namespace
 
 AiMaskSegmentationService::AiMaskSegmentationService(
@@ -77,9 +84,36 @@ auto AiMaskSegmentationService::StartSession(const SegmentationRgb8Image& image,
   }
   result = client_->StartSession(image, image_key, timeouts_.start);
   if (result.status.ok) {
-    session_id_ = result.session_id;
+    session_id_    = result.session_id;
+    image_encoded_ = false;
   }
   return result;
+}
+
+auto AiMaskSegmentationService::Timeout(std::chrono::milliseconds call, const UsedModels& needed,
+                                        bool encodes) const -> std::chrono::milliseconds {
+  const bool loads = (needed.encoder && !used_models_.encoder) ||
+                     (needed.decoder && !used_models_.decoder) ||
+                     (needed.head && !used_models_.head) ||
+                     (needed.subject && !used_models_.subject) ||
+                     (needed.sky_head && !used_models_.sky_head);
+  auto timeout = call;
+  if (loads) {
+    timeout += timeouts_.load;
+  }
+  if (encodes && !image_encoded_) {
+    timeout += timeouts_.start;
+  }
+  return timeout;
+}
+
+void AiMaskSegmentationService::MarkUsed(const UsedModels& needed, bool encodes) {
+  used_models_.encoder  = used_models_.encoder || needed.encoder;
+  used_models_.decoder  = used_models_.decoder || needed.decoder;
+  used_models_.head     = used_models_.head || needed.head;
+  used_models_.subject  = used_models_.subject || needed.subject;
+  used_models_.sky_head = used_models_.sky_head || needed.sky_head;
+  image_encoded_        = image_encoded_ || encodes;
 }
 
 auto AiMaskSegmentationService::Decode(const SegmentationPrompt& prompt)
@@ -93,7 +127,12 @@ auto AiMaskSegmentationService::Decode(const SegmentationPrompt& prompt)
     result.status = LocalFailure("no segmentation session: start an image first");
     return result;
   }
-  return client_->Decode(session_id_, prompt, timeouts_.decode);
+  const UsedModels needed{.encoder = true, .decoder = true};
+  result = client_->Decode(session_id_, prompt, Timeout(timeouts_.decode, needed, true));
+  if (result.status.ok) {
+    MarkUsed(needed, true);
+  }
+  return result;
 }
 
 auto AiMaskSegmentationService::RunTask(SegmentationTask        task,
@@ -108,7 +147,18 @@ auto AiMaskSegmentationService::RunTask(SegmentationTask        task,
     result.status = LocalFailure("no segmentation session: start an image first");
     return result;
   }
-  return client_->RunTask(session_id_, task, person_index, timeouts_.task);
+  const bool encodes = TaskEncodes(task);
+  UsedModels needed;
+  needed.encoder  = encodes;
+  needed.head     = task == SegmentationTask::kPeople || task == SegmentationTask::kPerson;
+  needed.subject  = task != SegmentationTask::kSky;
+  needed.sky_head = task == SegmentationTask::kSky;
+  result =
+      client_->RunTask(session_id_, task, person_index, Timeout(timeouts_.task, needed, encodes));
+  if (result.status.ok) {
+    MarkUsed(needed, encodes);
+  }
+  return result;
 }
 
 auto AiMaskSegmentationService::EndImage() -> SegmentationCallStatus {

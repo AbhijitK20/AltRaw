@@ -50,6 +50,14 @@ impl FakeDecoderCall {
 #[derive(Default)]
 pub struct FakeCalls {
     pub loads: AtomicUsize,
+    /// The role of each load call, in call order, failed loads included.
+    pub loaded_roles: Mutex<Vec<SegmentationModelRole>>,
+    /// Number of the next loads of `failing_role` that fail; `usize::MAX` (the default of
+    /// `FakeFactory::new`) for every load.
+    pub load_failures: AtomicUsize,
+    /// When set, each load sends one value on the sender and then waits for one value on the
+    /// receiver, so a test can act while a load runs.
+    pub load_gate: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     pub encoder_runs: AtomicUsize,
     pub decoder_calls: Mutex<Vec<FakeDecoderCall>>,
     pub head_runs: AtomicUsize,
@@ -95,15 +103,28 @@ pub fn empty_head_output() -> HeadOutput {
 
 pub struct FakeFactory {
     pub calls: Arc<FakeCalls>,
+    /// The role whose model file fails to load (see `FakeCalls::load_failures`).
     pub failing_role: Option<SegmentationModelRole>,
+    /// The role whose model file does not exist.
+    pub missing_role: Option<SegmentationModelRole>,
 }
 
 impl FakeFactory {
     pub fn new() -> Self {
+        let calls = FakeCalls::default();
+        calls.load_failures.store(usize::MAX, Ordering::SeqCst);
         Self {
-            calls: Arc::new(FakeCalls::default()),
+            calls: Arc::new(calls),
             failing_role: None,
+            missing_role: None,
         }
+    }
+}
+
+impl FakeCalls {
+    /// The roles of the load calls so far.
+    pub fn loaded_roles(&self) -> Vec<SegmentationModelRole> {
+        self.loaded_roles.lock().expect("loaded roles").clone()
     }
 }
 
@@ -118,6 +139,7 @@ impl SegmentationBackendFactory for FakeFactory {
             device: device.to_string(),
             calls: self.calls.clone(),
             failing_role: self.failing_role,
+            missing_role: self.missing_role,
         }))
     }
 }
@@ -126,12 +148,22 @@ struct FakeBackend {
     device: String,
     calls: Arc<FakeCalls>,
     failing_role: Option<SegmentationModelRole>,
+    missing_role: Option<SegmentationModelRole>,
 }
 
 impl FakeBackend {
     fn count_load(&self, role: SegmentationModelRole) -> Result<()> {
         self.calls.loads.fetch_add(1, Ordering::SeqCst);
-        if self.failing_role == Some(role) {
+        self.calls
+            .loaded_roles
+            .lock()
+            .expect("loaded roles")
+            .push(role);
+        if let Some((started, release)) = self.calls.load_gate.lock().expect("load gate").as_ref() {
+            let _ = started.send(());
+            let _ = release.recv();
+        }
+        if self.failing_role == Some(role) && take_failure(&self.calls.load_failures) {
             bail!("fake {} file is damaged", role.as_str());
         }
         Ok(())
@@ -145,6 +177,17 @@ impl SegmentationBackend for FakeBackend {
 
     fn device_label(&self, _role: SegmentationModelRole) -> String {
         self.device.clone()
+    }
+
+    fn check_model_file(&self, directory: &Path, role: SegmentationModelRole) -> Result<()> {
+        if self.missing_role == Some(role) {
+            bail!(
+                "segmentation {} model {} does not exist",
+                role.as_str(),
+                directory.join(role.as_str()).display()
+            );
+        }
+        Ok(())
     }
 
     fn load_encoder(&self, _directory: &Path) -> Result<Box<dyn SegmentationEncoder>> {

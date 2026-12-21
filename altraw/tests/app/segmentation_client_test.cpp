@@ -97,7 +97,7 @@ class RecordingSegmentationService final : public altraw::ai::SegmentationServic
     }
     SetOkHeader(response->mutable_header());
     response->set_session_id("session-1");
-    response->set_encoder_ms(request->rgb8_pixels().empty() ? 0 : 70);
+    response->set_start_ms(request->rgb8_pixels().empty() ? 0 : 70);
     response->set_from_cache(request->rgb8_pixels().empty());
     // The cached image entry of the key "cached" is 4096 x 2731.
     response->set_image_width(request->rgb8_pixels().empty() ? 4096 : request->width());
@@ -298,7 +298,7 @@ TEST_F(SegmentationClientTest, StartSessionSendsImageLargerThanDefaultLimit) {
 
   ASSERT_TRUE(result.status.ok) << result.status.error;
   EXPECT_EQ(result.session_id, "session-1");
-  EXPECT_EQ(result.encoder_ms, 70);
+  EXPECT_EQ(result.start_ms, 70);
   EXPECT_FALSE(result.from_cache);
   EXPECT_EQ(service_.ReceivedImageKey(), "photo-a");
   EXPECT_EQ(service_.ReceivedPixelBytes(), image.pixels.size());
@@ -324,7 +324,7 @@ TEST_F(SegmentationClientTest, StartSessionSendsImageKeyWithoutPixels) {
   ASSERT_TRUE(result.status.ok) << result.status.error;
   EXPECT_TRUE(result.from_cache);
   EXPECT_FALSE(result.image_not_cached);
-  EXPECT_EQ(result.encoder_ms, 0);
+  EXPECT_EQ(result.start_ms, 0);
   EXPECT_EQ(result.session_id, "session-1");
   EXPECT_EQ(service_.ReceivedImageKey(), "cached");
   EXPECT_EQ(service_.ReceivedPixelBytes(), 0U);

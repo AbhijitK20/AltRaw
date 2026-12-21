@@ -1,19 +1,27 @@
 //! Segmentation engine: the loaded model set, the segmentation sessions, and the image embedding
 //! cache.
 //!
-//! The engine owns the models that a load request loads, one image entry per session
+//! The engine owns the model set that a load request checks, one image entry per session
 //! ([`super::image_entry`]), and the image embedding cache of the SM3.B plan (decisions B1, B2,
 //! B6). It runs the models only through the backend traits ([`super::backend`]), so it is the same
 //! on every platform. Load and unload take the write lock of the model set; start, decode, and
-//! task requests hold its read lock for the whole model run, so an unload waits for running calls
-//! and then ends the sessions and clears the cache. Each model has its own mutex: one call per
-//! model at a time. The engine never holds the session lock and the cache lock at the same time.
+//! task requests hold its read lock for the whole model load and run, so an unload waits for
+//! running calls and then ends the sessions and clears the cache. Each model has its own mutex:
+//! one load or call per model at a time. The engine never holds the session lock and the cache
+//! lock at the same time.
+//!
+//! A load request checks the model set and loads no model. Each model loads at the first request
+//! that needs it (issue #1647): Subject and Background need only S3OD; a point or box prompt
+//! needs the encoder and the decoder; Sky needs the encoder and the sky head; People needs the
+//! encoder, the people and sky head, and S3OD. So the first mask does not wait for models that it
+//! does not use, and these models take no GPU memory.
 //!
 //! The task masks (SM3.C, SM3.D, and SM3.E plans) run the people and sky head, the decoder, S3OD,
 //! and the sky head with the rules of [`super::task_masks`] and keep their results in the image
-//! entry. The people and sky head runs once at the session start; it makes the People list and the
-//! person crops (SM3.D decision E5). The sky head runs at the first Sky request of an image, on
-//! every backend (SM3.E plan; Core ML since issue #538).
+//! entry. The encoder runs at the first request of an image that needs the image embedding; the
+//! people and sky head runs at the first People or Person request and makes the People list and
+//! the person crops (SM3.D decision E5); the sky head runs at the first Sky request, on every
+//! backend (SM3.E plan; Core ML since issue #538).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -24,11 +32,14 @@ use std::time::Instant;
 use tracing::info;
 
 use super::backend::{
-    DecoderPrompt, HeadOutput, ImageFeatures, SegmentationBackendFactory, SegmentationDecoder,
-    SegmentationEncoder, SegmentationHead, SegmentationModelRole, SkyHeadModel, SubjectModel,
+    DecoderPrompt, HeadOutput, ImageFeatures, SegmentationBackend, SegmentationBackendFactory,
+    SegmentationDecoder, SegmentationEncoder, SegmentationHead, SegmentationModelRole,
+    SkyHeadModel, SubjectModel,
 };
 use super::image_embedding_cache::ImageEmbeddingCache;
-use super::image_entry::{ImageEntry, PeopleList, PersonCrop, ResultSlot, SkyResult};
+use super::image_entry::{
+    EncodedImage, ImageEntry, PeopleList, PeopleResult, PersonCrop, ResultSlot, SkyResult,
+};
 use super::model_set::{
     HEAD_THRESHOLDS_FILE, MASK_INPUT_SHAPE, MAX_IMAGE_EDGE, MODEL_SET_FILE, MODEL_SET_ID,
     MODEL_SET_MAXIMUM_VERSION, MODEL_SET_MINIMUM_VERSION, SKY_ALPHA_SIZE,
@@ -117,8 +128,9 @@ pub struct SegmentationStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartedSession {
     pub session_id: String,
-    /// Time of the preprocessing, the encoder, the head, and the person crops; 0 for a cache hit.
-    pub encoder_ms: u64,
+    /// Time of the start in the engine (the copy of the pixels; no model runs); 0 for a cache
+    /// hit.
+    pub start_ms: u64,
     /// True when the session uses a cached image embedding.
     pub from_cache: bool,
     /// Size of the image entry of the session (SM5 decision M14): the size of the pixels for a new
@@ -131,6 +143,8 @@ pub struct StartedSession {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecodeResult {
     pub masks: DecodedMasks,
+    /// Time of the model work of this request: the model loads and the image encoding that it
+    /// needs, and the decoder run.
     pub decoder_ms: u64,
 }
 
@@ -218,21 +232,69 @@ pub struct TaskResult {
     /// Subject, Background, People: the S3OD IoU score of the photo run; Person: of the crop run.
     pub subject_score: f32,
     pub mask_area: u32,
-    /// Time of the model runs of this request; 0 when all results came from the image entry.
+    /// Time of the model work of this request (model loads, the image encoding, and the model
+    /// runs); 0 when all results came from the image entry.
     pub model_ms: u64,
 }
 
+/// A model of the set: empty until the first request that needs it (issue #1647).
+type ModelSlot<T> = Mutex<Option<Box<T>>>;
+
+/// The checked model directory, the backend of its device, and the models that requests have
+/// loaded so far.
 struct LoadedModelSet {
     directory: PathBuf,
     device: String,
-    backend: String,
-    models: Vec<ModelResidency>,
+    backend: Box<dyn SegmentationBackend>,
+    /// The loaded models in load order.
+    models: Mutex<Vec<ModelResidency>>,
     thresholds: HeadThresholds,
-    encoder: Mutex<Box<dyn SegmentationEncoder>>,
-    decoder: Mutex<Box<dyn SegmentationDecoder>>,
-    head: Mutex<Box<dyn SegmentationHead>>,
-    subject: Mutex<Box<dyn SubjectModel>>,
-    sky_head: Mutex<Box<dyn SkyHeadModel>>,
+    encoder: ModelSlot<dyn SegmentationEncoder>,
+    decoder: ModelSlot<dyn SegmentationDecoder>,
+    head: ModelSlot<dyn SegmentationHead>,
+    subject: ModelSlot<dyn SubjectModel>,
+    sky_head: ModelSlot<dyn SkyHeadModel>,
+}
+
+impl LoadedModelSet {
+    /// Runs @p run on the model of @p slot. The first call loads the model with @p load; the
+    /// mutex of the slot stays locked during the load and the run, so one call per model runs at
+    /// a time and two requests load a model once. A failed load keeps the slot empty, so the next
+    /// request loads again, and returns `ModelNotReady` with the backend error.
+    fn with_model<T: ?Sized, R>(
+        &self,
+        slot: &ModelSlot<T>,
+        role: SegmentationModelRole,
+        load: impl FnOnce(&dyn SegmentationBackend, &Path) -> anyhow::Result<Box<T>>,
+        run: impl FnOnce(&mut T) -> Result<R, SegmentationError>,
+    ) -> Result<R, SegmentationError> {
+        let mut model = slot.lock().map_err(|_| poisoned(role.as_str()))?;
+        if model.is_none() {
+            let started = Instant::now();
+            let loaded = load(self.backend.as_ref(), &self.directory)
+                .map_err(|err| SegmentationError::ModelNotReady(format!("{err:#}")))?;
+            let residency = ModelResidency {
+                role,
+                device: self.backend.device_label(role),
+                load_ms: elapsed_ms(started),
+            };
+            info!(
+                "loaded segmentation {} on {} in {} ms",
+                role.as_str(),
+                residency.device,
+                residency.load_ms
+            );
+            self.models
+                .lock()
+                .map_err(|_| poisoned("model list"))?
+                .push(residency);
+            *model = Some(loaded);
+        }
+        match model.as_mut() {
+            Some(model) => run(model.as_mut()),
+            None => unreachable!("the model is loaded above"),
+        }
+    }
 }
 
 /// See the module documentation.
@@ -474,13 +536,15 @@ impl SegmentationEngine {
         Ok(())
     }
 
-    /// Loads the encoder, the decoder, the people and sky head, S3OD, the sky head, and the head
-    /// thresholds from @p directory on @p device (SM3.C plan, decision C6; SM3.E plan). The
-    /// directory must hold a `model_set.json` of a supported version (AI Models plan, AM5).
+    /// Checks the model set in @p directory for @p device and makes it the loaded set (SM3.C plan,
+    /// decision C6; SM3.E plan; issue #1647). The directory must hold a `model_set.json` of a
+    /// supported version (AI Models plan, AM5), the head thresholds, and the files of the
+    /// encoder, the decoder, the people and sky head, S3OD, and the sky head. No model loads here:
+    /// each model loads at the first request that needs it.
     ///
     /// The same directory and device again keep the loaded models, the sessions, and the cache.
     /// Another directory or device ends all sessions, clears the cache, and unloads the old models
-    /// before it loads. A failure leaves no model loaded and returns the backend error.
+    /// before it checks. A failed check leaves no model set and returns the error.
     pub fn load(&self, directory: &Path, device: &str) -> Result<(), SegmentationError> {
         if directory.as_os_str().is_empty() || !directory.is_absolute() {
             return Err(SegmentationError::InvalidInput(format!(
@@ -497,68 +561,43 @@ impl SegmentationEngine {
         if let Some(loaded) = models.as_ref()
             && loaded.directory == directory
             && loaded.device == device_label
-            && loaded.backend == backend.backend_name()
+            && loaded.backend.backend_name() == backend.backend_name()
         {
             return Ok(());
         }
         self.clear_embeddings()?;
-        *models = None;
+        if models.take().is_some() {
+            info!("unloaded segmentation models");
+        }
 
-        let not_ready = |err: anyhow::Error| SegmentationError::ModelNotReady(format!("{err:#}"));
-        let residency = |role: SegmentationModelRole, started: Instant| {
-            let residency = ModelResidency {
-                role,
-                device: backend.device_label(role),
-                load_ms: elapsed_ms(started),
-            };
-            info!(
-                "loaded segmentation {} on {} in {} ms",
-                role.as_str(),
-                residency.device,
-                residency.load_ms
-            );
-            residency
-        };
         check_model_set_version(directory)?;
         let thresholds = read_head_thresholds(directory)?;
-        let started = Instant::now();
-        let encoder = backend.load_encoder(directory).map_err(not_ready)?;
-        let encoder_residency = residency(SegmentationModelRole::Encoder, started);
-        let started = Instant::now();
-        let decoder = backend.load_decoder(directory).map_err(not_ready)?;
-        let decoder_residency = residency(SegmentationModelRole::Decoder, started);
-        let started = Instant::now();
-        let head = backend.load_head(directory).map_err(not_ready)?;
-        let head_residency = residency(SegmentationModelRole::Head, started);
-        let started = Instant::now();
-        let subject = backend.load_subject_model(directory).map_err(not_ready)?;
-        let subject_residency = residency(SegmentationModelRole::Subject, started);
-        let started = Instant::now();
-        let sky_head = backend.load_sky_head(directory).map_err(not_ready)?;
-        let sky_head_residency = residency(SegmentationModelRole::SkyHead, started);
+        for role in SegmentationModelRole::ALL {
+            backend
+                .check_model_file(directory, role)
+                .map_err(|err| SegmentationError::ModelNotReady(format!("{err:#}")))?;
+        }
+        info!(
+            "checked the segmentation model set {} for {device_label}; each model loads at its first use",
+            directory.display()
+        );
         *models = Some(LoadedModelSet {
             directory: directory.to_path_buf(),
             device: device_label,
-            backend: backend.backend_name().to_string(),
-            models: vec![
-                encoder_residency,
-                decoder_residency,
-                head_residency,
-                subject_residency,
-                sky_head_residency,
-            ],
+            backend,
+            models: Mutex::new(Vec::new()),
             thresholds,
-            encoder: Mutex::new(encoder),
-            decoder: Mutex::new(decoder),
-            head: Mutex::new(head),
-            subject: Mutex::new(subject),
-            sky_head: Mutex::new(sky_head),
+            encoder: Mutex::new(None),
+            decoder: Mutex::new(None),
+            head: Mutex::new(None),
+            subject: Mutex::new(None),
+            sky_head: Mutex::new(None),
         });
         Ok(())
     }
 
     /// Ends all sessions, clears the cache, and unloads the models. Waits for running model
-    /// calls. Idempotent.
+    /// loads and calls. Idempotent.
     pub fn unload(&self) -> Result<(), SegmentationError> {
         let mut models = self.models.write().map_err(|_| poisoned("model set"))?;
         self.clear_embeddings()?;
@@ -568,6 +607,7 @@ impl SegmentationEngine {
         Ok(())
     }
 
+    /// The load state. `models` lists the models that requests have loaded, in load order.
     pub fn status(&self) -> Result<SegmentationStatus, SegmentationError> {
         let models = self.models.read().map_err(|_| poisoned("model set"))?;
         let session_count = self.sessions.lock().map_err(|_| poisoned("session"))?.len();
@@ -578,8 +618,12 @@ impl SegmentationEngine {
                 model_set_id: MODEL_SET_ID,
                 model_directory: loaded.directory.display().to_string(),
                 device: loaded.device.clone(),
-                backend: loaded.backend.clone(),
-                models: loaded.models.clone(),
+                backend: loaded.backend.backend_name().to_string(),
+                models: loaded
+                    .models
+                    .lock()
+                    .map_err(|_| poisoned("model list"))?
+                    .clone(),
                 session_count,
                 cached_image_count,
             },
@@ -628,23 +672,21 @@ impl SegmentationEngine {
             })
     }
 
-    /// Starts a session (SM3.B plan section 2.1).
+    /// Starts a session (SM3.B plan section 2.1; issue #1647).
     ///
-    /// A cached image key starts the session with the cached image entry and does not run the
-    /// encoder. Otherwise the encoder runs once on the pixels, the S3OD input image is made from
-    /// them (SM3.C plan, decision C8), the head runs on the encoder output, and the People list
-    /// and the person crops are made from the head output and the pixels (SM3.D decisions E4 and
-    /// E5); the entry keeps the encoder input for the sky head (SM3.E plan). A non-empty
-    /// key stores the new image entry in the cache. A request without pixels and
-    /// with an unknown key fails with `ImageNotCached`. A failure of a model run is an `Inference`
-    /// error. No session and no cache entry is kept after a failure.
+    /// A cached image key starts the session with the cached image entry and its results.
+    /// Otherwise the start keeps a copy of the pixels in a new image entry and runs no model: the
+    /// encoder, the people and sky head, and S3OD run at the first request that needs them. A
+    /// non-empty key stores the new image entry in the cache. A request without pixels and with
+    /// an unknown key fails with `ImageNotCached`. No session and no cache entry is kept after a
+    /// failure.
     pub fn start_session(
         &self,
         request: StartSessionRequest<'_>,
     ) -> Result<StartedSession, SegmentationError> {
         validate_start_request(&request)?;
         let models = self.models.read().map_err(|_| poisoned("model set"))?;
-        let loaded = models.as_ref().ok_or_else(not_loaded)?;
+        models.as_ref().ok_or_else(not_loaded)?;
         self.check_session_capacity()?;
 
         let key = request.image_key;
@@ -656,7 +698,7 @@ impl SegmentationEngine {
                 info!("started segmentation session {session_id} from the cached image {key:?}");
                 return Ok(StartedSession {
                     session_id,
-                    encoder_ms: 0,
+                    start_ms: 0,
                     from_cache: true,
                     image_width,
                     image_height,
@@ -671,42 +713,12 @@ impl SegmentationEngine {
 
         let started = Instant::now();
         let (width, height) = (image.width, image.height);
-        let invalid = |err: anyhow::Error| SegmentationError::InvalidInput(format!("{err:#}"));
-        let pixels =
-            sam2::preprocess_image(image.rgb8, width as usize, height as usize).map_err(invalid)?;
-        let subject_input =
-            task_masks::subject_input_image(image.rgb8, width as usize, height as usize)
-                .map_err(invalid)?;
-        let features = loaded
-            .encoder
-            .lock()
-            .map_err(|_| poisoned("encoder"))?
-            .encode(&pixels)
-            .map_err(inference)?;
-        let head = loaded
-            .head
-            .lock()
-            .map_err(|_| poisoned("head"))?
-            .run(&features)
-            .map_err(inference)?;
-        let people = people_list_of(
-            &loaded.thresholds,
-            &head,
-            image.rgb8,
-            width as usize,
-            height as usize,
-        )
-        .map_err(inference)?;
-        let encoder_ms = elapsed_ms(started);
         let entry = Arc::new(ImageEntry::new(
             width as usize,
             height as usize,
-            features,
-            pixels,
-            subject_input,
-            head,
-            people,
+            image.rgb8.to_vec(),
         ));
+        let start_ms = elapsed_ms(started);
 
         self.check_session_capacity()?;
         if !key.is_empty() {
@@ -716,18 +728,84 @@ impl SegmentationEngine {
                 .insert(key.to_string(), entry.clone());
         }
         let session_id = self.insert_session(entry)?;
-        info!("started segmentation session {session_id} ({width}x{height}) in {encoder_ms} ms");
+        info!("started segmentation session {session_id} ({width}x{height}) in {start_ms} ms");
         Ok(StartedSession {
             session_id,
-            encoder_ms,
+            start_ms,
             from_cache: false,
             image_width: width,
             image_height: height,
         })
     }
 
+    /// The encoder input and the image embedding of @p entry, computed once (SM3.B). The flag is
+    /// true when this call ran the encoder.
+    fn encoded_image(
+        loaded: &LoadedModelSet,
+        entry: &ImageEntry,
+    ) -> Result<(Arc<EncodedImage>, bool), SegmentationError> {
+        result_of(&entry.encoded, || {
+            let started = Instant::now();
+            let encoder_input = sam2::preprocess_image(&entry.rgb8, entry.width, entry.height)
+                .map_err(inference)?;
+            let prepare_ms = elapsed_ms(started);
+            let features = loaded.with_model(
+                &loaded.encoder,
+                SegmentationModelRole::Encoder,
+                |backend, directory| backend.load_encoder(directory),
+                |encoder| {
+                    let started = Instant::now();
+                    let features = encoder.encode(&encoder_input).map_err(inference)?;
+                    info!(
+                        "encoded the segmentation image ({}x{}) in {} ms (input {prepare_ms} ms)",
+                        entry.width,
+                        entry.height,
+                        elapsed_ms(started)
+                    );
+                    Ok(features)
+                },
+            )?;
+            Ok(EncodedImage {
+                encoder_input,
+                features,
+            })
+        })
+    }
+
+    /// The People list of @p entry and its person crops, computed once (SM3.D plan, section 2.3,
+    /// steps 1 and 2). The flag is true when this call ran the head.
+    fn people_of(
+        loaded: &LoadedModelSet,
+        entry: &ImageEntry,
+    ) -> Result<(Arc<PeopleResult>, bool), SegmentationError> {
+        result_of(&entry.people, || {
+            let (encoded, _) = Self::encoded_image(loaded, entry)?;
+            let head = loaded.with_model(
+                &loaded.head,
+                SegmentationModelRole::Head,
+                |backend, directory| backend.load_head(directory),
+                |head| head.run(&encoded.features).map_err(inference),
+            )?;
+            let started = Instant::now();
+            let list = people_list_of(
+                &loaded.thresholds,
+                &head,
+                &entry.rgb8,
+                entry.width,
+                entry.height,
+            )
+            .map_err(inference)?;
+            info!(
+                "made the People list ({} people) in {} ms",
+                list.persons.len(),
+                elapsed_ms(started)
+            );
+            Ok(PeopleResult::new(list))
+        })
+    }
+
     /// Runs the decoder once with @p prompt on the embedding of @p session_id and selects the
-    /// masks (section 2.4 of the SM3.A plan).
+    /// masks (section 2.4 of the SM3.A plan). The first request of an image runs the encoder.
     pub fn decode(
         &self,
         session_id: &str,
@@ -739,7 +817,8 @@ impl SegmentationEngine {
         let entry = self.session_entry(session_id)?;
 
         let started = Instant::now();
-        let masks = Self::decode_features(loaded, &entry.features, prompt)?;
+        let (encoded, _) = Self::encoded_image(loaded, &entry)?;
+        let masks = Self::decode_features(loaded, &encoded.features, prompt)?;
         Ok(DecodeResult {
             masks,
             decoder_ms: elapsed_ms(started),
@@ -768,22 +847,24 @@ impl SegmentationEngine {
             },
             has_mask_input: tensor(vec![1], vec![if has_mask_input { 1.0 } else { 0.0 }])?,
         };
-        let output = loaded
-            .decoder
-            .lock()
-            .map_err(|_| poisoned("decoder"))?
-            .decode(features, &decoder_prompt)
-            .map_err(inference)?;
+        let output = loaded.with_model(
+            &loaded.decoder,
+            SegmentationModelRole::Decoder,
+            |backend, directory| backend.load_decoder(directory),
+            |decoder| decoder.decode(features, &decoder_prompt).map_err(inference),
+        )?;
         sam2::select_masks(&output.mask_logits, &output.iou_scores, is_click).map_err(inference)
     }
 
     /// Runs the task mask @p request on the image of @p session_id (SM3.C plan, section 2; SM3.D
     /// plan, sections 2.1 to 2.4).
     ///
-    /// The Sky result, the Subject alpha, and the alpha of each person crop are computed once per
-    /// image entry; later requests read them from the entry. A task that finds nothing is a
+    /// Each result is computed once per image entry with the models that it needs (issue #1647):
+    /// Subject and Background run S3OD on the pixels; Sky runs the encoder and the sky head;
+    /// People runs the encoder, the people and sky head, and S3OD; Person runs S3OD on a person
+    /// crop. Later requests read the results from the entry. A task that finds nothing is a
     /// successful result without a mask. An invalid task, person index, or session fails before
-    /// any model run.
+    /// any model work.
     pub fn run_task(
         &self,
         session_id: &str,
@@ -817,9 +898,7 @@ impl SegmentationEngine {
         loaded: &LoadedModelSet,
         entry: &ImageEntry,
     ) -> Result<(TaskResult, bool), SegmentationError> {
-        let (sky, computed) = result_of(&entry.sky, || {
-            Self::compute_sky_alpha(&loaded.sky_head, entry)
-        })?;
+        let (sky, computed) = result_of(&entry.sky, || Self::compute_sky_alpha(loaded, entry))?;
         let mut result = TaskResult {
             presence: sky.presence,
             presence_threshold: sky.presence_threshold,
@@ -840,20 +919,29 @@ impl SegmentationEngine {
         Ok((result, computed))
     }
 
-    /// Sky rule of the SM3.E plan: one sky head run on the stored encoder outputs and encoder
-    /// input; found when the sky share of the alpha is at least `task_masks::SKY_FOUND_SHARE`.
+    /// Sky rule of the SM3.E plan: one sky head run on the encoder outputs and the encoder input
+    /// of the image; found when the sky share of the alpha is at least
+    /// `task_masks::SKY_FOUND_SHARE`.
     fn compute_sky_alpha(
-        sky_head: &Mutex<Box<dyn SkyHeadModel>>,
+        loaded: &LoadedModelSet,
         entry: &ImageEntry,
     ) -> Result<SkyResult, SegmentationError> {
-        let started = Instant::now();
-        let alpha = sky_head
-            .lock()
-            .map_err(|_| poisoned("sky head"))?
-            .run(&entry.features, &entry.encoder_input)
-            .map_err(inference)?
+        let (encoded, _) = Self::encoded_image(loaded, entry)?;
+        let alpha = loaded
+            .with_model(
+                &loaded.sky_head,
+                SegmentationModelRole::SkyHead,
+                |backend, directory| backend.load_sky_head(directory),
+                |sky_head| {
+                    let started = Instant::now();
+                    let alpha = sky_head
+                        .run(&encoded.features, &encoded.encoder_input)
+                        .map_err(inference)?;
+                    info!("ran the sky head in {} ms", elapsed_ms(started));
+                    Ok(alpha)
+                },
+            )?
             .into_data();
-        info!("ran the sky head in {} ms", elapsed_ms(started));
         let share = task_masks::sky_share(&alpha);
         let threshold = task_masks::SKY_FOUND_SHARE;
         let mut sky = SkyResult {
@@ -883,32 +971,38 @@ impl SegmentationEngine {
     ) -> Result<SubjectAlpha, SegmentationError> {
         let started = Instant::now();
         let pixel_values = task_masks::subject_pixel_values(input).map_err(inference)?;
-        let run_started = Instant::now();
-        let output = loaded
-            .subject
-            .lock()
-            .map_err(|_| poisoned("subject model"))?
-            .run(&pixel_values)
-            .map_err(inference)?;
-        let run_ms = elapsed_ms(run_started);
+        let prepare_ms = elapsed_ms(started);
+        let (output, run_ms) = loaded.with_model(
+            &loaded.subject,
+            SegmentationModelRole::Subject,
+            |backend, directory| backend.load_subject_model(directory),
+            |subject| {
+                let started = Instant::now();
+                let output = subject.run(&pixel_values).map_err(inference)?;
+                Ok((output, elapsed_ms(started)))
+            },
+        )?;
+        let started = Instant::now();
         let alpha = task_masks::select_subject_alpha(&output, input).map_err(inference)?;
         // A model run far above the measured 200 ms on DirectML shows that the GPU memory of the
         // sidecar does not fit next to the other processes (issue #530).
         info!(
             "ran S3OD in {} ms (model run {run_ms} ms)",
-            elapsed_ms(started)
+            prepare_ms + run_ms + elapsed_ms(started)
         );
         Ok(alpha)
     }
 
-    /// The Subject alpha of @p entry, computed once (SM3.C plan, section 2.5). The flag is true when
-    /// this call ran S3OD.
+    /// The Subject alpha of @p entry, computed once from the pixels (SM3.C plan, section 2.5 and
+    /// decision C8). The flag is true when this call ran S3OD.
     fn photo_subject_alpha(
         loaded: &LoadedModelSet,
         entry: &ImageEntry,
     ) -> Result<(Arc<SubjectAlpha>, bool), SegmentationError> {
         result_of(&entry.subject, || {
-            Self::subject_alpha_of(loaded, &entry.subject_input)
+            let input = task_masks::subject_input_image(&entry.rgb8, entry.width, entry.height)
+                .map_err(inference)?;
+            Self::subject_alpha_of(loaded, &input)
         })
     }
 
@@ -919,7 +1013,8 @@ impl SegmentationEngine {
         loaded: &LoadedModelSet,
         entry: &ImageEntry,
     ) -> Result<(TaskResult, bool), SegmentationError> {
-        let people = &entry.people;
+        let (people, listed) = Self::people_of(loaded, entry)?;
+        let people = &people.list;
         let mut result = TaskResult {
             presence: people.presence,
             presence_threshold: people.presence_threshold,
@@ -927,7 +1022,7 @@ impl SegmentationEngine {
             ..Default::default()
         };
         if people.persons.is_empty() {
-            return Ok((result, false));
+            return Ok((result, listed));
         }
         let (alpha, computed) = Self::photo_subject_alpha(loaded, entry)?;
         result.people = person_list_entries(people, Some(&alpha));
@@ -938,7 +1033,7 @@ impl SegmentationEngine {
             alpha.values.clone(),
             MaskBox::FULL_IMAGE,
         ));
-        Ok((result, computed))
+        Ok((result, listed || computed))
     }
 
     /// Person rule of the SM3.D plan, section 2.4: the S3OD alpha of the stored crop of person
@@ -949,10 +1044,11 @@ impl SegmentationEngine {
         entry: &ImageEntry,
         index: u32,
     ) -> Result<(TaskResult, bool), SegmentationError> {
-        let people = &entry.people;
+        let (people_result, listed) = Self::people_of(loaded, entry)?;
+        let people = &people_result.list;
         let (Some(crop), Some(slot)) = (
             people.persons.get(index as usize),
-            entry.person_alphas.get(index as usize),
+            people_result.person_alphas.get(index as usize),
         ) else {
             return Err(SegmentationError::InvalidInput(format!(
                 "person index {index} is outside the People list of {} people",
@@ -968,6 +1064,7 @@ impl SegmentationEngine {
             .map_err(inference)?;
             Self::subject_alpha_of(loaded, &input)
         })?;
+        let computed = listed || computed;
         let subject = entry
             .subject
             .lock()
@@ -1128,19 +1225,79 @@ mod tests {
         assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 0);
     }
 
+    fn resident_roles(engine: &SegmentationEngine) -> Vec<SegmentationModelRole> {
+        engine
+            .status()
+            .expect("status")
+            .models
+            .iter()
+            .map(|model| model.role)
+            .collect()
+    }
+
     #[test]
-    fn load_failure_leaves_no_models_and_reports_backend_error() {
+    fn model_load_failure_fails_the_request_and_the_next_request_loads_again() {
         let mut factory = FakeFactory::new();
         factory.failing_role = Some(SegmentationModelRole::Decoder);
-        let (engine, _calls) = engine_with(factory);
-        let err = engine
+        let (engine, calls) = engine_with(factory);
+        calls.load_failures.store(1, Ordering::SeqCst);
+        engine
             .load(&model_directory("a"), "fake")
+            .expect("the check loads no model");
+        let session = start_keyed(&engine, "photo-a").expect("start");
+        let err = engine
+            .decode(&session.session_id, click(0.5, 0.5))
             .expect_err("decoder load fails");
         assert!(
             matches!(&err, SegmentationError::ModelNotReady(message) if message.contains("fake decoder file is damaged")),
             "{err}"
         );
-        assert!(!engine.status().expect("status").loaded);
+        // The encoder loaded and ran; the decoder is not resident, and the session stays.
+        assert_eq!(
+            resident_roles(&engine),
+            vec![SegmentationModelRole::Encoder]
+        );
+        let status = engine.status().expect("status");
+        assert!(status.loaded);
+        assert_eq!(status.session_count, 1);
+
+        engine
+            .decode(&session.session_id, click(0.5, 0.5))
+            .expect("the next request loads the decoder again");
+        assert_eq!(
+            calls.loaded_roles(),
+            vec![
+                SegmentationModelRole::Encoder,
+                SegmentationModelRole::Decoder,
+                SegmentationModelRole::Decoder,
+            ]
+        );
+        assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            resident_roles(&engine),
+            vec![
+                SegmentationModelRole::Encoder,
+                SegmentationModelRole::Decoder
+            ]
+        );
+    }
+
+    #[test]
+    fn load_rejects_a_missing_model_file_and_loads_no_model() {
+        for role in SegmentationModelRole::ALL {
+            let mut factory = FakeFactory::new();
+            factory.missing_role = Some(role);
+            let (engine, calls) = engine_with(factory);
+            let err = engine
+                .load(&model_directory("a"), "fake")
+                .expect_err("missing model file");
+            assert!(
+                matches!(&err, SegmentationError::ModelNotReady(message) if message.contains(role.as_str()) && message.contains("does not exist")),
+                "{err}"
+            );
+            assert!(!engine.status().expect("status").loaded);
+            assert_eq!(calls.loads.load(Ordering::SeqCst), 0);
+        }
     }
 
     #[test]
@@ -1158,31 +1315,216 @@ mod tests {
     }
 
     #[test]
-    fn start_session_runs_encoder_once_and_keeps_its_outputs() {
+    fn start_session_runs_no_model_and_the_first_decode_encodes_once() {
         let (engine, calls) = loaded_engine();
         let session = start(&engine).expect("start");
         assert!(!session.from_cache);
-        assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.loads.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.head_runs.load(Ordering::SeqCst), 0);
         let status = engine.status().expect("status");
         assert!(status.loaded);
         assert_eq!(status.session_count, 1);
         assert_eq!(status.cached_image_count, 0);
-        assert_eq!(
-            status
-                .models
-                .iter()
-                .map(|model| model.role)
-                .collect::<Vec<_>>(),
-            SegmentationModelRole::ALL.to_vec()
-        );
+        assert!(status.models.is_empty());
         assert_eq!(status.model_set_id, MODEL_SET_ID);
 
-        engine
-            .decode(&session.session_id, click(0.5, 0.5))
-            .expect("decode");
+        for _ in 0..2 {
+            engine
+                .decode(&session.session_id, click(0.5, 0.5))
+                .expect("decode");
+        }
+        assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            resident_roles(&engine),
+            vec![
+                SegmentationModelRole::Encoder,
+                SegmentationModelRole::Decoder
+            ]
+        );
         let decoder_calls = calls.decoder_calls.lock().expect("decoder calls");
-        assert_eq!(decoder_calls.len(), 1);
-        assert_eq!(decoder_calls[0].encoder_run(), 1);
+        assert_eq!(decoder_calls.len(), 2);
+        assert!(decoder_calls.iter().all(|call| call.encoder_run() == 1));
+    }
+
+    #[test]
+    fn subject_and_background_load_and_run_only_s3od() {
+        let (engine, calls) = loaded_engine();
+        *calls.subject_alpha.lock().expect("alpha") = 0.8;
+        let session = start(&engine).expect("start");
+        let subject = engine
+            .run_task(&session.session_id, task(SegmentationTask::Subject))
+            .expect("subject");
+        assert!(subject.mask.is_some());
+        let background = engine
+            .run_task(&session.session_id, task(SegmentationTask::Background))
+            .expect("background");
+        assert!(
+            background.mask.is_none(),
+            "alpha 0.8 everywhere: no background"
+        );
+        assert_eq!(background.model_ms, 0);
+        assert_eq!(calls.loaded_roles(), vec![SegmentationModelRole::Subject]);
+        assert_eq!(
+            resident_roles(&engine),
+            vec![SegmentationModelRole::Subject]
+        );
+        assert_eq!(calls.subject_runs.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.head_runs.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.sky_head_runs.load(Ordering::SeqCst), 0);
+        assert!(calls.decoder_calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn each_request_loads_the_models_that_it_needs() {
+        let people_task = task(SegmentationTask::People);
+        let cases: [(&str, Vec<SegmentationModelRole>); 4] = [
+            (
+                "decode",
+                vec![
+                    SegmentationModelRole::Encoder,
+                    SegmentationModelRole::Decoder,
+                ],
+            ),
+            (
+                "sky",
+                vec![
+                    SegmentationModelRole::Encoder,
+                    SegmentationModelRole::SkyHead,
+                ],
+            ),
+            (
+                "people",
+                vec![
+                    SegmentationModelRole::Encoder,
+                    SegmentationModelRole::Head,
+                    SegmentationModelRole::Subject,
+                ],
+            ),
+            (
+                "person",
+                vec![
+                    SegmentationModelRole::Encoder,
+                    SegmentationModelRole::Head,
+                    SegmentationModelRole::Subject,
+                ],
+            ),
+        ];
+        for (request, roles) in cases {
+            let (engine, calls) = loaded_engine();
+            set_head(&calls, two_people_head());
+            *calls.subject_alpha.lock().expect("alpha") = 0.8;
+            let session = start_pattern(&engine, "").expect("start");
+            let id = &session.session_id;
+            match request {
+                "decode" => drop(engine.decode(id, click(0.5, 0.5)).expect("decode")),
+                "sky" => drop(
+                    engine
+                        .run_task(id, task(SegmentationTask::Sky))
+                        .expect("sky"),
+                ),
+                "people" => drop(engine.run_task(id, people_task.clone()).expect("people")),
+                _ => drop(engine.run_task(id, person(0)).expect("person")),
+            }
+            assert_eq!(calls.loaded_roles(), roles, "{request}");
+            assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 1, "{request}");
+        }
+    }
+
+    #[test]
+    fn switching_tools_reuses_the_embedding_and_the_loaded_models() {
+        let (engine, calls) = loaded_engine();
+        set_head(&calls, two_people_head());
+        *calls.subject_alpha.lock().expect("alpha") = 0.8;
+        let session = start_pattern(&engine, "photo-a").expect("start");
+        let id = session.session_id.clone();
+        engine
+            .run_task(&id, task(SegmentationTask::Subject))
+            .expect("subject");
+        engine.decode(&id, click(0.25, 0.5)).expect("click");
+        engine
+            .decode(
+                &id,
+                SegmentationPrompt {
+                    prompt_box: Some(PromptBox {
+                        x0: 0.1,
+                        y0: 0.2,
+                        x1: 0.9,
+                        y1: 0.8,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("box");
+        engine
+            .run_task(&id, task(SegmentationTask::Sky))
+            .expect("sky");
+        let people = engine
+            .run_task(&id, task(SegmentationTask::People))
+            .expect("people");
+        assert_eq!(people.people.len(), 2);
+        engine.run_task(&id, person(1)).expect("person 1");
+        engine.end_session(&id).expect("end");
+        let reopened = start_key_only(&engine, "photo-a").expect("reopen");
+        let subject = engine
+            .run_task(&reopened.session_id, task(SegmentationTask::Subject))
+            .expect("subject after reopen");
+        assert_eq!(subject.model_ms, 0);
+        engine
+            .decode(&reopened.session_id, click(0.75, 0.5))
+            .expect("click after reopen");
+
+        assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.head_runs.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.sky_head_runs.load(Ordering::SeqCst), 1);
+        // The photo and the crop of person 1.
+        assert_eq!(calls.subject_runs.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            calls.loaded_roles(),
+            vec![
+                SegmentationModelRole::Subject,
+                SegmentationModelRole::Encoder,
+                SegmentationModelRole::Decoder,
+                SegmentationModelRole::SkyHead,
+                SegmentationModelRole::Head,
+            ]
+        );
+    }
+
+    #[test]
+    fn unload_waits_for_a_running_model_load() {
+        let (engine, calls) = loaded_engine();
+        *calls.subject_alpha.lock().expect("alpha") = 0.8;
+        let session = start(&engine).expect("start");
+        let (started_sender, started) = std::sync::mpsc::channel();
+        let (release, release_receiver) = std::sync::mpsc::channel();
+        *calls.load_gate.lock().expect("load gate") = Some((started_sender, release_receiver));
+        let engine = Arc::new(engine);
+        let subject = {
+            let engine = engine.clone();
+            let id = session.session_id.clone();
+            std::thread::spawn(move || engine.run_task(&id, task(SegmentationTask::Subject)))
+        };
+        started.recv().expect("the S3OD load started");
+        let unload = {
+            let engine = engine.clone();
+            std::thread::spawn(move || engine.unload())
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!unload.is_finished(), "the unload waits for the load");
+        release.send(()).expect("release the load");
+        let result = subject.join().expect("subject thread").expect("subject");
+        assert!(result.mask.is_some());
+        unload.join().expect("unload thread").expect("unload");
+        let status = engine.status().expect("status");
+        assert!(!status.loaded);
+        assert!(status.models.is_empty());
+        assert_eq!(status.session_count, 0);
+        assert!(matches!(
+            engine.run_task(&session.session_id, task(SegmentationTask::Subject)),
+            Err(SegmentationError::ModelNotReady(_))
+        ));
     }
 
     #[test]
@@ -1257,8 +1599,8 @@ mod tests {
         let second = start_keyed(&engine, "photo-a").expect("second start");
         assert!(!first.from_cache);
         assert!(second.from_cache);
-        assert_eq!(second.encoder_ms, 0);
-        assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 1);
+        assert_eq!(second.start_ms, 0);
+        assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 0);
         let status = engine.status().expect("status");
         assert_eq!(status.session_count, 2);
         assert_eq!(status.cached_image_count, 1);
@@ -1269,6 +1611,7 @@ mod tests {
         engine
             .decode(&second.session_id, click(0.5, 0.5))
             .expect("decode second");
+        assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 1);
         let decoder_calls = calls.decoder_calls.lock().expect("decoder calls");
         assert!(Arc::ptr_eq(
             &decoder_calls[0].features,
@@ -1296,7 +1639,7 @@ mod tests {
         assert!(cached.from_cache);
         assert_eq!((first.image_width, first.image_height), (64, 48));
         assert_eq!((cached.image_width, cached.image_height), (64, 48));
-        assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 0);
         engine
             .decode(&cached.session_id, click(0.5, 0.5))
             .expect("decode");
@@ -1326,10 +1669,8 @@ mod tests {
             assert!(session.from_cache);
             engine.end_session(&session.session_id).expect("end");
         }
-        assert_eq!(
-            calls.encoder_runs.load(Ordering::SeqCst),
-            IMAGE_EMBEDDING_CACHE_CAPACITY + 1
-        );
+        // A start runs no model.
+        assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -1377,27 +1718,47 @@ mod tests {
     #[test]
     fn same_load_request_keeps_models_and_sessions() {
         let (engine, calls) = loaded_engine();
-        start(&engine).expect("start");
+        let session = start(&engine).expect("start");
+        engine
+            .decode(&session.session_id, click(0.5, 0.5))
+            .expect("decode");
         engine
             .load(&model_directory("a"), "fake")
             .expect("same load");
-        assert_eq!(calls.loads.load(Ordering::SeqCst), 5);
+        assert_eq!(calls.loads.load(Ordering::SeqCst), 2);
+        assert_eq!(resident_roles(&engine).len(), 2);
         assert_eq!(engine.status().expect("status").session_count, 1);
+        engine
+            .decode(&session.session_id, click(0.5, 0.5))
+            .expect("decode after the same load");
+        assert_eq!(calls.loads.load(Ordering::SeqCst), 2);
+        assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 1);
     }
 
     #[test]
-    fn load_with_other_directory_ends_sessions() {
+    fn load_with_other_directory_ends_sessions_and_unloads_the_models() {
         let (engine, calls) = loaded_engine();
-        start(&engine).expect("start");
+        let session = start(&engine).expect("start");
+        engine
+            .decode(&session.session_id, click(0.5, 0.5))
+            .expect("decode");
         engine
             .load(&model_directory("b"), "fake")
             .expect("other directory");
-        assert_eq!(calls.loads.load(Ordering::SeqCst), 10);
-        assert_eq!(engine.status().expect("status").session_count, 0);
+        let status = engine.status().expect("status");
+        assert_eq!(status.session_count, 0);
+        assert!(status.models.is_empty());
+        let session = start(&engine).expect("start");
+        engine
+            .decode(&session.session_id, click(0.5, 0.5))
+            .expect("decode with the other directory");
+        assert_eq!(calls.loads.load(Ordering::SeqCst), 4);
         engine
             .load(&model_directory("b"), "fake:other")
             .expect("other device");
-        assert_eq!(calls.loads.load(Ordering::SeqCst), 15);
+        assert!(resident_roles(&engine).is_empty());
+        assert_eq!(engine.status().expect("status").device, "fake:other");
+        assert_eq!(calls.loads.load(Ordering::SeqCst), 4);
     }
 
     #[test]
@@ -1684,16 +2045,10 @@ mod tests {
     }
 
     #[test]
-    fn load_reports_all_five_models_and_fails_without_thresholds() {
-        let (engine, _calls) = loaded_engine();
-        let roles: Vec<SegmentationModelRole> = engine
-            .status()
-            .expect("status")
-            .models
-            .iter()
-            .map(|model| model.role)
-            .collect();
-        assert_eq!(roles, SegmentationModelRole::ALL.to_vec());
+    fn load_reports_no_resident_model_and_fails_without_thresholds() {
+        let (engine, calls) = loaded_engine();
+        assert!(resident_roles(&engine).is_empty());
+        assert_eq!(calls.loads.load(Ordering::SeqCst), 0);
 
         let empty = std::env::temp_dir().join(format!(
             "alcedo-segmentation-no-thresholds-{}",
@@ -1708,37 +2063,37 @@ mod tests {
         );
         assert!(!engine.status().expect("status").loaded);
         std::fs::remove_dir_all(&empty).expect("remove directory");
+    }
 
-        for role in [
-            SegmentationModelRole::Head,
-            SegmentationModelRole::Subject,
-            SegmentationModelRole::SkyHead,
-        ] {
-            let mut factory = FakeFactory::new();
-            factory.failing_role = Some(role);
-            let (engine, _calls) = engine_with(factory);
-            assert!(matches!(
-                engine.load(&model_directory("a"), "fake"),
-                Err(SegmentationError::ModelNotReady(_))
-            ));
-            assert!(!engine.status().expect("status").loaded);
-        }
+    fn people_of(entry: &ImageEntry) -> Arc<PeopleResult> {
+        entry
+            .people
+            .lock()
+            .expect("people slot")
+            .clone()
+            .expect("People list")
     }
 
     #[test]
-    fn start_session_runs_head_and_cuts_person_crops() {
+    fn people_request_runs_head_and_cuts_person_crops() {
         let (engine, calls) = loaded_engine();
         set_head(&calls, two_people_head());
         let session = start_pattern(&engine, "").expect("start");
-        assert_eq!(calls.head_runs.load(Ordering::SeqCst), 1);
-        assert_eq!(calls.subject_runs.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.head_runs.load(Ordering::SeqCst), 0);
         let entry = entry_of(&engine, &session.session_id);
-        let people = &entry.people;
+        assert!(entry.people.lock().expect("people slot").is_none());
+        engine
+            .run_task(&session.session_id, task(SegmentationTask::People))
+            .expect("people");
+        assert_eq!(calls.head_runs.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.subject_runs.load(Ordering::SeqCst), 1);
+        let result = people_of(&entry);
+        let people = &result.list;
         assert!(people.message.is_empty());
         // Left to right: person 0 (column 10) before person 1 (column 20).
         let rects: Vec<PixelRect> = people.persons.iter().map(|crop| crop.rect).collect();
         assert_eq!(rects, PERSON_RECTS.to_vec());
-        assert_eq!(entry.person_alphas.len(), 2);
+        assert_eq!(result.person_alphas.len(), 2);
         let pixels = pattern_image();
         for crop in &people.persons {
             // Crops of at most 1024 px keep their pixels.
@@ -1749,15 +2104,15 @@ mod tests {
     }
 
     #[test]
-    fn start_session_without_people_keeps_no_crops() {
+    fn people_request_without_people_keeps_no_crops() {
         let (engine, calls) = loaded_engine();
         let session = start(&engine).expect("start");
-        let entry = entry_of(&engine, &session.session_id);
-        assert!(entry.people.persons.is_empty());
-        assert!(entry.person_alphas.is_empty());
         let result = engine
             .run_task(&session.session_id, task(SegmentationTask::People))
             .expect("people");
+        let entry = entry_of(&engine, &session.session_id);
+        assert!(people_of(&entry).list.persons.is_empty());
+        assert!(people_of(&entry).person_alphas.is_empty());
         assert!(result.mask.is_none());
         assert!(result.people.is_empty());
         assert!(
@@ -1773,20 +2128,24 @@ mod tests {
     }
 
     #[test]
-    fn head_failure_at_start_fails_start_and_caches_nothing() {
+    fn head_failure_fails_people_and_keeps_no_people_list() {
         let (engine, calls) = loaded_engine();
+        set_head(&calls, two_people_head());
         calls.head_failures.store(1, Ordering::SeqCst);
+        let session = start_pattern(&engine, "photo-a").expect("start");
         assert!(matches!(
-            start_keyed(&engine, "photo-a"),
+            engine.run_task(&session.session_id, task(SegmentationTask::People)),
             Err(SegmentationError::Inference(message)) if message.contains("fake head run failed")
         ));
-        let status = engine.status().expect("status");
-        assert_eq!(status.session_count, 0);
-        assert_eq!(status.cached_image_count, 0);
-        assert!(matches!(
-            start_key_only(&engine, "photo-a"),
-            Err(SegmentationError::ImageNotCached(_))
-        ));
+        let entry = entry_of(&engine, &session.session_id);
+        assert!(entry.people.lock().expect("people slot").is_none());
+        assert_eq!(engine.status().expect("status").cached_image_count, 1);
+        let result = engine
+            .run_task(&session.session_id, task(SegmentationTask::People))
+            .expect("people after the failure");
+        assert_eq!(result.people.len(), 2);
+        assert_eq!(calls.head_runs.load(Ordering::SeqCst), 2);
+        assert_eq!(calls.encoder_runs.load(Ordering::SeqCst), 1);
     }
 
     /// A sky alpha of the fake sky head whose first @p inside values are 0.9; the others are 0.2.
@@ -1913,9 +2272,19 @@ mod tests {
         let (engine, _calls) = loaded_engine();
         let session = start(&engine).expect("start");
         let entry = entry_of(&engine, &session.session_id);
+        assert!(entry.encoded.lock().expect("encoded slot").is_none());
+        engine
+            .run_task(&session.session_id, task(SegmentationTask::Sky))
+            .expect("sky");
+        let encoded = entry
+            .encoded
+            .lock()
+            .expect("encoded slot")
+            .clone()
+            .expect("encoded image");
         let pixels = gray_image(64, 48);
         assert_eq!(
-            entry.encoder_input,
+            encoded.encoder_input,
             sam2::preprocess_image(&pixels, 64, 48).expect("input")
         );
     }
@@ -1971,7 +2340,8 @@ mod tests {
             .run_task(&session.session_id, task(SegmentationTask::People))
             .expect("people");
         assert_eq!(calls.subject_runs.load(Ordering::SeqCst), 1);
-        assert_eq!(people.model_ms, 0);
+        // People runs the head for its list and reuses the Subject alpha.
+        assert_eq!(calls.head_runs.load(Ordering::SeqCst), 1);
         assert_eq!(alpha_of(&people), alpha_of(&subject));
     }
 
@@ -2012,7 +2382,10 @@ mod tests {
         assert!((result.people[0].score - task_masks::sigmoid(-0.8)).abs() < 1e-6);
         assert!(result.mask.is_some());
         assert_eq!(
-            entry_of(&engine, &session.session_id).people.persons.len(),
+            people_of(&entry_of(&engine, &session.session_id))
+                .list
+                .persons
+                .len(),
             1
         );
     }

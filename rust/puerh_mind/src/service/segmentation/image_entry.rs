@@ -1,24 +1,39 @@
-//! The image entry of the segmentation engine (SM3.C plan, decision C7; SM3.D plan, section 5.1).
+//! The image entry of the segmentation engine (SM3.C plan, decision C7; SM3.D plan, section 5.1;
+//! issue #1647).
 //!
-//! An image entry holds what the engine knows about one image: the image size, the image embedding
-//! (SM3.B), the encoder input for the sky head (SM3.E), the S3OD input image (C8), the head output
-//! and the People list with one crop image per listed person (SM3.D decisions E4 and E5), and the
-//! task results. The sessions and the cache
-//! entry of one image share one entry through `Arc`. The head output and the People list are
-//! written once when the entry is made, at the session start, and are read only after that. Each
-//! task result is computed once, at the first request that needs it, and stays until the entry is
-//! dropped; the entry lifetime ends at the latest with an unload or a model change, so a result
-//! never outlives the image or the model set that made it.
+//! An image entry holds what the engine knows about one image: the image size and pixels, and the
+//! results that the engine computes from them. The sessions and the cache entry of one image
+//! share one entry through `Arc`. The session start stores only the pixels. Each result is
+//! computed at the first request that needs it and stays until the entry is dropped:
 //!
-//! Each task result has its own mutex. The engine holds that mutex while it computes the result, so
-//! two requests on one image compute it once. A failed computation stores nothing. The engine
-//! never holds two result mutexes at the same time.
+//! - the encoded image: the encoder input and the image embedding (SM3.B), for the decoder, the
+//!   people and sky head, and the sky head;
+//! - the People list: the head output and one crop image per listed person (SM3.D decisions E4
+//!   and E5), with one alpha slot per person;
+//! - the Sky result (SM3.E) and the Subject alpha (C8).
+//!
+//! So Subject and Background run S3OD on the pixels without the encoder, and a cached image keeps
+//! every result for a later session of the same key. The entry lifetime ends at the latest with an
+//! unload or a model change, so a result never outlives the image or the model set that made it.
+//!
+//! Each result has its own mutex. The engine holds that mutex while it computes the result, so
+//! two requests on one image compute it once. A failed computation stores nothing. The People list
+//! and the Sky result read the encoded image while they hold their own mutex; no other result
+//! mutex is taken while another one is held, so the order People or Sky, then encoded image, has
+//! no cycle.
 
 use std::sync::{Arc, Mutex};
 
-use super::backend::{HeadOutput, ImageFeatures};
+use super::backend::ImageFeatures;
 use super::task_masks::{PersonBox, PixelRect, SubjectAlpha, SubjectInputImage};
 use super::tensor::TensorF32;
+
+/// The encoder input and output of one image.
+pub struct EncodedImage {
+    /// The encoder input ([1, 3, 1024, 1024], 12 MB), the second input of the sky head.
+    pub encoder_input: TensorF32,
+    pub features: Arc<dyn ImageFeatures>,
+}
 
 /// Sky result of one image (SM3.E plan).
 #[derive(Debug, Clone, PartialEq)]
@@ -43,8 +58,7 @@ pub struct PersonCrop {
     pub image: SubjectInputImage,
 }
 
-/// The People list of one image, made at the session start (SM3.D plan, section 2.3, steps 1 and
-/// 2).
+/// The People list of one image (SM3.D plan, section 2.3, steps 1 and 2).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeopleList {
     pub presence: f32,
@@ -55,8 +69,25 @@ pub struct PeopleList {
     pub message: String,
 }
 
-/// A task result slot of an image entry: empty until the first successful computation.
+/// A result slot of an image entry: empty until the first successful computation.
 pub type ResultSlot<T> = Mutex<Option<Arc<T>>>;
+
+/// The People list of an image and the S3OD alpha slot of each listed person, in the order of
+/// `list.persons`.
+pub struct PeopleResult {
+    pub list: PeopleList,
+    pub person_alphas: Vec<ResultSlot<SubjectAlpha>>,
+}
+
+impl PeopleResult {
+    pub fn new(list: PeopleList) -> Self {
+        let person_alphas = list.persons.iter().map(|_| Mutex::new(None)).collect();
+        Self {
+            list,
+            person_alphas,
+        }
+    }
+}
 
 /// See the module documentation.
 pub struct ImageEntry {
@@ -64,41 +95,25 @@ pub struct ImageEntry {
     /// refer to.
     pub width: usize,
     pub height: usize,
-    pub features: Arc<dyn ImageFeatures>,
-    /// The encoder input of the image ([1, 3, 1024, 1024], 12 MB), the second input of the sky
-    /// head.
-    pub encoder_input: TensorF32,
-    pub subject_input: SubjectInputImage,
-    pub head: HeadOutput,
-    pub people: PeopleList,
+    /// The session image, row-major RGB8. The encoder input, the S3OD input, and the person crops
+    /// are made from it.
+    pub rgb8: Vec<u8>,
+    pub encoded: ResultSlot<EncodedImage>,
+    pub people: ResultSlot<PeopleResult>,
     pub sky: ResultSlot<SkyResult>,
     pub subject: ResultSlot<SubjectAlpha>,
-    /// The S3OD alpha of each person crop, in the order of `people.persons`.
-    pub person_alphas: Vec<ResultSlot<SubjectAlpha>>,
 }
 
 impl ImageEntry {
-    pub fn new(
-        width: usize,
-        height: usize,
-        features: Arc<dyn ImageFeatures>,
-        encoder_input: TensorF32,
-        subject_input: SubjectInputImage,
-        head: HeadOutput,
-        people: PeopleList,
-    ) -> Self {
-        let person_alphas = people.persons.iter().map(|_| Mutex::new(None)).collect();
+    pub fn new(width: usize, height: usize, rgb8: Vec<u8>) -> Self {
         Self {
             width,
             height,
-            features,
-            encoder_input,
-            subject_input,
-            head,
-            people,
+            rgb8,
+            encoded: Mutex::new(None),
+            people: Mutex::new(None),
             sky: Mutex::new(None),
             subject: Mutex::new(None),
-            person_alphas,
         }
     }
 }

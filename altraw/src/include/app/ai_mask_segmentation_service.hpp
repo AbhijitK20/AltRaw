@@ -16,14 +16,18 @@
 
 namespace altraw {
 
-/// Timeouts of the segmentation calls. A cold DirectML encoder load takes about 3 s; the Core ML
-/// models can need longer on the first load after an operating system update.
+/// Timeouts of the segmentation calls. The sidecar loads each model at the first call that needs
+/// it (issue #1647): a call that can load a model also gets `load`, and a call that can encode the
+/// image also gets `start`. A cold DirectML encoder load takes about 2 s; the Core ML models can
+/// need longer on the first load after an operating system update.
 struct AiMaskSegmentationTimeouts {
+  /// The models of one call. LoadModels() itself only checks the model set.
   std::chrono::milliseconds load{120000};
+  /// The session start, and the image encoding of the first call that needs the embedding.
   std::chrono::milliseconds start{30000};
   std::chrono::milliseconds decode{10000};
-  /// The first Subject request runs S3OD (about 0.2 s on DirectML, 0.5 s on Core ML; the first
-  /// DirectML run of a process takes longer).
+  /// A task run: S3OD takes about 0.2 s on DirectML and 0.5 s on Core ML; the first DirectML run
+  /// of a process takes longer.
   std::chrono::milliseconds task{30000};
   std::chrono::milliseconds control{5000};
 };
@@ -74,7 +78,8 @@ class AiMaskSegmentationService final : public IAiMaskSegmentationRunner {
   AiMaskSegmentationService(const AiMaskSegmentationService&)                    = delete;
   auto operator=(const AiMaskSegmentationService&) -> AiMaskSegmentationService& = delete;
 
-  /// Loads the model set from @p model_directory on @p device ("" for the platform default).
+  /// Selects the model set in @p model_directory on @p device ("" for the platform default). The
+  /// sidecar checks the set and loads each model at the first call that needs it.
   auto LoadModels(const std::filesystem::path& model_directory, const std::string& device = {})
       -> SegmentationCallStatus;
   /// The load state of the sidecar: the model set identity, the directory, the device, and the
@@ -109,15 +114,33 @@ class AiMaskSegmentationService final : public IAiMaskSegmentationRunner {
   [[nodiscard]] auto IsClosed() const -> bool { return closed_; }
 
  private:
+  /// The models of the sidecar that a call of this service has used: the sidecar keeps them
+  /// loaded until Close() unloads them.
+  struct UsedModels {
+    bool encoder  = false;
+    bool decoder  = false;
+    bool head     = false;
+    bool subject  = false;
+    bool sky_head = false;
+  };
+
   [[nodiscard]] static auto LocalFailure(std::string message) -> SegmentationCallStatus;
   auto StartSession(const SegmentationRgb8Image& image, const std::string& image_key)
       -> SegmentationSessionResult;
+  /// @p call plus `load` when a model of @p needed has not been used, plus `start` when
+  /// @p encodes and the session image has no embedding from an earlier call.
+  [[nodiscard]] auto Timeout(std::chrono::milliseconds call, const UsedModels& needed,
+                             bool encodes) const -> std::chrono::milliseconds;
+  void               MarkUsed(const UsedModels& needed, bool encodes);
 
   std::shared_ptr<void>     sidecar_lease_;
   std::unique_ptr<sidecar_client::SegmentationClient> client_;
   AiMaskSegmentationTimeouts                          timeouts_;
   std::string                                         session_id_;
-  bool                                                closed_ = false;
+  UsedModels                                          used_models_;
+  /// True when a call has encoded the image of the current session.
+  bool                                                image_encoded_ = false;
+  bool                                                closed_        = false;
 };
 
 }  // namespace altraw

@@ -159,7 +159,7 @@ class GrpcSegmentationClient final : public SegmentationClient {
     }
     result.status     = FromHeader(response.header());
     result.session_id = response.session_id();
-    result.encoder_ms = response.encoder_ms();
+    result.start_ms = response.start_ms();
     result.from_cache = response.from_cache();
     result.image_width  = response.image_width();
     result.image_height = response.image_height();

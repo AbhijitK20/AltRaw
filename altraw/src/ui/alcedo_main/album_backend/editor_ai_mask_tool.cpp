@@ -419,7 +419,8 @@ void EditorAiMaskTool::StartOnWorker(EditorAiMaskAnalysisResult analysis, StartR
   qCInfo(altraw::diag::maskLog).noquote()
       << QStringLiteral(
              "[AI Mask] session started: %1 x %2, %3 on %4 (%5), sidecar %6 ms, "
-             "load %7 ms, image %8 ms (encoder %9 ms%10)")
+             "model set check %7 ms, image %8 ms (%9 ms in the sidecar%10); the models load at "
+             "their first use")
              .arg(started.image_width)
              .arg(started.image_height)
              .arg(ToQString(models.model_set_id), ToQString(models.backend),
@@ -427,7 +428,7 @@ void EditorAiMaskTool::StartOnWorker(EditorAiMaskAnalysisResult analysis, StartR
              .arg(sidecar_ms)
              .arg(load_ms)
              .arg(image_ms)
-             .arg(started.encoder_ms)
+             .arg(started.start_ms)
              .arg(started.from_cache ? QStringLiteral(", cached") : QString{});
   auto view = ReadView(*worker_.session);
   QMetaObject::invokeMethod(

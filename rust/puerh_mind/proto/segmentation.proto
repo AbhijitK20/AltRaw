@@ -6,21 +6,29 @@ import "ai_common.proto";
 
 // Local AI Mask segmentation (master plan section 9.2, SM3.A, SM3.B, SM3.C, SM3.D, and SM3.E).
 //
-// The sidecar loads the SAM 2.1 tiny encoder and decoder, the people and sky head, S3OD, and the
+// The sidecar runs the SAM 2.1 tiny encoder and decoder, the people and sky head, S3OD, and the
 // sky head from a model directory that the host names in LoadSegmentationModels. Windows runs
-// ONNX Runtime with DirectML; macOS runs compiled Core ML models and has no sky head yet (issue
-// #538). A segmentation session holds the image embedding of one image. The host keeps
-// the selection (points, box, previous logits) and sends all of it with each decode request.
+// ONNX Runtime with DirectML; macOS runs compiled Core ML models (sky head since issue #538). The
+// load request checks the model set; each model loads at the first request that needs it (issue
+// #1647): Subject and Background need only S3OD, a decode request needs the encoder and the
+// decoder, Sky needs the encoder and the sky head, and People needs the encoder, the people and
+// sky head, and S3OD. A request that loads a model takes that much longer. A model that fails to
+// load fails the request with AI_ERROR_MODEL_NOT_READY and the load error; the next request that
+// needs it loads it again.
 //
-// The sidecar caches the image embeddings of the 4 most recently used image keys (SM3.B). The
-// image key is an opaque host value that names the image content. Unload and a model change clear
-// the cache.
+// A segmentation session holds one image. The host keeps the selection (points, box, previous
+// logits) and sends all of it with each decode request.
+//
+// The sidecar caches the images and their results of the 4 most recently used image keys (SM3.B).
+// The image key is an opaque host value that names the image content. Unload and a model change
+// clear the cache.
 //
 // The task masks Subject, Background, Sky, People, and Person (SM3.C, SM3.D, SM3.E) run on the
-// image of a session. The sidecar computes each model result once per image and keeps it with the
-// cached image; the sky head runs at the first Sky request of an image. The session start runs the people and sky head and keeps one crop of each listed person
-// (the person box plus 10 % per side), so a Person request works also after a start without
-// pixels.
+// image of a session. The sidecar computes each result once per image, at the first request that
+// needs it, and keeps it with the cached image: the image embedding (encoder), the People list
+// with one crop of each listed person (the person box plus 10 % per side), the Sky alpha, the
+// Subject alpha, and the alpha of each person crop. The cached image keeps its pixels, so every
+// task works also after a start without pixels.
 //
 // Each response carries an AiResponseHeader. The gRPC status is OK unless the transport fails;
 // a failed operation sets the header status, the error code, and the real error message.
@@ -28,16 +36,19 @@ import "ai_common.proto";
 // Coordinates are normalized to [0, 1] on each axis of the image of the session.
 
 service SegmentationService {
-  // Loads the models now (five with the sky head, four without it). A request with the loaded directory and device does
-  // nothing. A request with another directory or device ends all sessions and loads again.
+  // Checks the model set: model_set.json, the head thresholds, and the five model files. Loads no
+  // model; each model loads at its first use. A request with the loaded directory and device does
+  // nothing. A request with another directory or device ends all sessions, unloads the models,
+  // and checks again.
   rpc LoadSegmentationModels(LoadSegmentationModelsRequest) returns (LoadSegmentationModelsResponse);
   // Ends all sessions and unloads the models. Idempotent.
   rpc UnloadSegmentationModels(UnloadSegmentationModelsRequest) returns (UnloadSegmentationModelsResponse);
   rpc GetSegmentationStatus(GetSegmentationStatusRequest) returns (GetSegmentationStatusResponse);
-  // Starts a session. A cached image key uses the cached embedding; otherwise the encoder and the
-  // head run once on the RGB8 image, and a non-empty image key caches the embedding.
+  // Starts a session. A cached image key uses the cached image and its results; otherwise the
+  // session keeps the RGB8 image and runs no model, and a non-empty image key caches the image.
   rpc StartSegmentationSession(StartSegmentationSessionRequest) returns (StartSegmentationSessionResponse);
-  // Runs the decoder once on the embedding of a session.
+  // Runs the decoder once on the embedding of a session. The first request of an image runs the
+  // encoder.
   rpc DecodeSegmentationPrompt(DecodeSegmentationPromptRequest) returns (DecodeSegmentationPromptResponse);
   rpc EndSegmentationSession(EndSegmentationSessionRequest) returns (EndSegmentationSessionResponse);
   // Runs a task mask on the image of a session. A task that finds nothing is a success with
@@ -70,6 +81,7 @@ message GetSegmentationStatusRequest {
   AiRequestHeader header = 1;
 }
 
+// A model that a request loaded.
 message SegmentationModelResidency {
   string role = 1;    // "encoder", "decoder", "head", "subject", or "sky_head"
   string device = 2;  // device label, for example "directml:0" or "coreml-native:cpuonly"
@@ -78,12 +90,12 @@ message SegmentationModelResidency {
 
 message GetSegmentationStatusResponse {
   AiResponseHeader header = 1;
-  bool loaded = 2;
+  bool loaded = 2;  // the model set is checked; the models load at their first use
   string model_set_id = 3;
   string model_directory = 4;
   string device = 5;
   string backend = 6;  // "onnxruntime-directml", "onnxruntime-cpu", or "coreml-native"
-  repeated SegmentationModelResidency models = 7;
+  repeated SegmentationModelResidency models = 7;  // the loaded models, in load order
   uint32 session_count = 8;
   uint32 cached_image_count = 9;
 }
@@ -103,7 +115,7 @@ message StartSegmentationSessionRequest {
 message StartSegmentationSessionResponse {
   AiResponseHeader header = 1;
   string session_id = 2;
-  int64 encoder_ms = 3;  // encoder, head, and person crops; 0 for a cached image
+  int64 start_ms = 3;  // the start in the sidecar (no model runs); 0 for a cached image
   bool from_cache = 4;
   // Size of the image entry of the session: the request size for new pixels, the cached size for
   // a start from the cache. 0 when the start fails.
@@ -151,6 +163,7 @@ message DecodeSegmentationPromptResponse {
   repeated SegmentationMaskLevel masks = 2;
   uint32 selected_index = 3;
   uint32 logit_size = 4;
+  // Model loads, the image encoding, and the decoder run of this request.
   int64 decoder_ms = 5;
 }
 
@@ -232,5 +245,7 @@ message RunSegmentationTaskResponse {
   // Subject, Background, and People: the S3OD IoU score of the image; Person: of the crop.
   float subject_score = 12;
   uint32 mask_area = 13;     // number of mask values inside
-  int64 model_ms = 14;       // 0 when all results come from the stored image results
+  // Model loads, the image encoding, and the model runs of this request; 0 when all results come
+  // from the stored image results.
+  int64 model_ms = 14;
 }
