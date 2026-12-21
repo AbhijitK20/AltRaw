@@ -5,7 +5,8 @@
 //! preprocessing, ONNX Runtime 1.31 CPU, the lab MVP selection rules). For every prompt, the
 //! number of masks, the token of each mask, and the selected index must be equal, and the IoU of
 //! each mask (logits > 0 after bilinear upsampling to the photo size) must be at least 0.999. The
-//! test also prints the model load, encoder, and decoder times.
+//! test also prints the model load, encoder, and decoder times; each model loads at its first
+//! use (issue #1647).
 //!
 //! Image embedding cache (SM3.B): every photo starts with its name as the image key. After all
 //! photos, the photos that the cache keeps (the last 4) start again with the key only and decode
@@ -695,24 +696,15 @@ fn segmentation_port_check_matches_reference_masks() {
     engine.load(&model_dir, &device).expect("load models");
     let load_ms = load_started.elapsed().as_millis();
     let status = engine.status().expect("status");
+    // The load checks the model set; each model loads at its first use (issue #1647).
     println!(
-        "backend {} device {} load ms {load_ms} {:?}",
-        status.backend,
-        status.device,
-        status
-            .models
-            .iter()
-            .map(|model| (model.role.as_str(), model.load_ms))
-            .collect::<Vec<_>>()
+        "backend {} device {} check ms {load_ms}",
+        status.backend, status.device
     );
 
     let photos = manifest["photos"].as_array().expect("photos");
-    let subject_device = status
-        .models
-        .iter()
-        .find(|model| model.role.as_str() == "subject")
-        .map(|model| model.device.clone())
-        .unwrap_or_default();
+    // S3OD runs on the device of the encoder on every backend.
+    let subject_device = status.device.clone();
     let float16_device =
         subject_device.starts_with("directml") || subject_device == "coreml-native:all";
     let mut comparison = Comparison {
@@ -738,7 +730,7 @@ fn segmentation_port_check_matches_reference_masks() {
         comparison.minimum_person_iou,
         comparison.maximum_person_different_share * 100.0
     );
-    let mut encoder_ms = Vec::new();
+    let mut encode_ms = Vec::new();
     let mut decode_us: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
     let mut first_decode_us = None;
     let mut task_times = TaskTimes::default();
@@ -762,8 +754,19 @@ fn segmentation_port_check_matches_reference_masks() {
             !session.from_cache,
             "{name}: the first start must run the encoder"
         );
-        encoder_ms.push(session.encoder_ms);
-        for record in photo["prompts"].as_array().expect("prompts") {
+        // The first decode of an image runs the encoder (issue #1647): time it apart from the
+        // decodes that the reference compares; the first image also loads the encoder and the
+        // decoder.
+        let prompts = photo["prompts"].as_array().expect("prompts");
+        let started = Instant::now();
+        engine
+            .decode(
+                &session.session_id,
+                prompt_from(&prompts[0], &reference_dir),
+            )
+            .expect("first decode");
+        encode_ms.push(started.elapsed().as_millis() as u64);
+        for record in prompts {
             let label = format!("{name} {}", record["name"].as_str().expect("prompt name"));
             let (microseconds, point_count) = decode_and_compare(
                 &engine,
@@ -887,11 +890,11 @@ fn segmentation_port_check_matches_reference_masks() {
     }
 
     println!(
-        "compared masks {}, minimum photo IoU {:.6}, encoder ms p50 {} (first {}), first decode us {}",
+        "compared masks {}, minimum photo IoU {:.6}, encoder and first decode ms p50 {} (first, with the loads, {}), first decode us {}",
         comparison.compared,
         comparison.minimum_iou,
-        median(&mut encoder_ms.clone()),
-        encoder_ms[0],
+        median(&mut encode_ms.clone()),
+        encode_ms[0],
         first_decode_us.unwrap_or_default()
     );
     for (points, values) in &mut decode_us {
@@ -951,6 +954,16 @@ fn segmentation_port_check_matches_reference_masks() {
         comparison.sky_alphas_compared,
         comparison.minimum_sky_iou,
         comparison.maximum_sky_alpha_difference
+    );
+    println!(
+        "model loads (role, device, ms): {:?}",
+        engine
+            .status()
+            .expect("status")
+            .models
+            .iter()
+            .map(|model| (model.role.as_str(), model.device.clone(), model.load_ms))
+            .collect::<Vec<_>>()
     );
     engine.unload().expect("unload");
     assert!(

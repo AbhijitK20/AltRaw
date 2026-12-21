@@ -78,9 +78,9 @@ struct SegmentationDecodeResult {
 struct SegmentationSessionResult {
   SegmentationCallStatus status;
   std::string            session_id;
-  /// Time of the preprocessing, the encoder, the head, and the person crops; 0 for a cached
+  /// Time of the start in the sidecar, which runs no model (issue #1647); 0 for a cached
   /// image.
-  int64_t                encoder_ms       = 0;
+  int64_t                start_ms         = 0;
   /// True when the session uses the cached image embedding of the image key.
   bool                   from_cache       = false;
   /// True when a start without pixels names an image key that the sidecar does not cache

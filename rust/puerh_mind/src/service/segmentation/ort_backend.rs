@@ -43,7 +43,7 @@ use super::model_set::{
     CENTER_LOGITS_SHAPE, CENTER_OFFSET_SHAPE, DECODER, ENCODER, HEAD, HIGH_RES_FEATS_0_SHAPE,
     HIGH_RES_FEATS_1_SHAPE, IMAGE_EMBED_SHAPE, LOG_SIZE_SHAPE, ModelSpec, PIXEL_VALUES_SHAPE,
     PRESENCE_LOGITS_SHAPE, SKY_ALPHA_SHAPE, SKY_HEAD, SKY_LOGITS_SHAPE, SUBJECT,
-    SUBJECT_MASKS_SHAPE, SUBJECT_SCORES_SHAPE,
+    SUBJECT_MASKS_SHAPE, SUBJECT_SCORES_SHAPE, spec,
 };
 use super::ort_decoder::OrtDecoder;
 use super::tensor::TensorF32;
@@ -193,13 +193,8 @@ pub fn model_path(directory: &Path, spec: &ModelSpec) -> PathBuf {
     directory.join(spec.onnx_file)
 }
 
-/// Loads the ONNX file of @p spec from @p directory into a new session on @p device and checks
-/// the input and output names of the specification.
-pub(super) fn load_session(
-    directory: &Path,
-    spec: &ModelSpec,
-    device: OrtSegmentationDevice,
-) -> Result<Session> {
+/// The path of the ONNX file of @p spec in @p directory; an error when the file does not exist.
+fn check_model_file(directory: &Path, spec: &ModelSpec) -> Result<PathBuf> {
     let path = model_path(directory, spec);
     if !path.is_file() {
         bail!(
@@ -208,6 +203,17 @@ pub(super) fn load_session(
             path.display()
         );
     }
+    Ok(path)
+}
+
+/// Loads the ONNX file of @p spec from @p directory into a new session on @p device and checks
+/// the input and output names of the specification.
+pub(super) fn load_session(
+    directory: &Path,
+    spec: &ModelSpec,
+    device: OrtSegmentationDevice,
+) -> Result<Session> {
+    let path = check_model_file(directory, spec)?;
     let session = session_builder(device, spec.role)?
         .commit_from_file(&path)
         .map_err(|e| {
@@ -257,6 +263,10 @@ impl SegmentationBackend for OrtSegmentationBackend {
 
     fn device_label(&self, _role: SegmentationModelRole) -> String {
         self.device.label()
+    }
+
+    fn check_model_file(&self, directory: &Path, role: SegmentationModelRole) -> Result<()> {
+        check_model_file(directory, spec(role)).map(|_| ())
     }
 
     fn load_encoder(&self, directory: &Path) -> Result<Box<dyn SegmentationEncoder>> {

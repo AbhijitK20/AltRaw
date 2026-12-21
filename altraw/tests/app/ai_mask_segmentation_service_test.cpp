@@ -76,9 +76,10 @@ class FakeSegmentationClient final : public sidecar_client::SegmentationClient {
     return result;
   }
   auto Decode(const std::string& session_id, const SegmentationPrompt& prompt,
-              std::chrono::milliseconds /*timeout*/) -> SegmentationDecodeResult override {
+              std::chrono::milliseconds timeout) -> SegmentationDecodeResult override {
     log_->push_back("decode " + session_id + " " + std::to_string(prompt.points.size()));
-    return SegmentationDecodeResult{.status = Ok()};
+    timeouts_.push_back(timeout);
+    return SegmentationDecodeResult{.status = fail_model_calls_ ? Failed("load failed") : Ok()};
   }
   auto EndSession(const std::string& session_id, std::chrono::milliseconds /*timeout*/)
       -> SegmentationCallStatus override {
@@ -86,8 +87,12 @@ class FakeSegmentationClient final : public sidecar_client::SegmentationClient {
     return fail_end_ ? Failed("transport closed") : Ok();
   }
   auto RunTask(const std::string& session_id, SegmentationTask task,
-               std::optional<uint32_t> person_index, std::chrono::milliseconds /*timeout*/)
+               std::optional<uint32_t> person_index, std::chrono::milliseconds timeout)
       -> SegmentationTaskResult override {
+    timeouts_.push_back(timeout);
+    if (fail_model_calls_) {
+      return SegmentationTaskResult{.status = Failed("load failed")};
+    }
     std::string entry = "task " + session_id + " " + std::to_string(static_cast<int>(task));
     if (person_index.has_value()) {
       entry += " person " + std::to_string(*person_index);
@@ -96,8 +101,12 @@ class FakeSegmentationClient final : public sidecar_client::SegmentationClient {
     return SegmentationTaskResult{.status = Ok(), .found = true};
   }
 
-  bool        fail_start_ = false;
-  bool        fail_end_   = false;
+  bool        fail_start_       = false;
+  bool        fail_end_         = false;
+  /// Decode and RunTask fail, as after a failed model load in the sidecar.
+  bool        fail_model_calls_ = false;
+  /// The timeout of each Decode and RunTask call, in call order.
+  std::vector<std::chrono::milliseconds> timeouts_;
   /// The image key that a key-only start finds in the cache.
   std::string cached_key_ = "cached";
 
@@ -297,6 +306,55 @@ TEST(AiMaskSegmentationServiceTest, RunTaskUsesCurrentSession) {
 
   EXPECT_EQ(*under_test.log, (CallLog{"start s1 8 96", "end s1", "start s2 16 192",
                                       "task s2 5 person 2", "task s2 1"}));
+}
+
+// Issue #1647: the sidecar loads each model at the first call that needs it and encodes the image
+// at the first call that needs the embedding, so those calls get the load and start budgets.
+TEST(AiMaskSegmentationServiceTest, FirstCallOfEachModelHasTheLoadBudget) {
+  using std::chrono::milliseconds;
+  ServiceUnderTest under_test;
+  ASSERT_TRUE(under_test.service->StartImage(Image(8)).status.ok);
+  auto& service = *under_test.service;
+  ASSERT_TRUE(service.RunTask(SegmentationTask::kSubject, std::nullopt).status.ok);
+  ASSERT_TRUE(service.RunTask(SegmentationTask::kBackground, std::nullopt).status.ok);
+  ASSERT_TRUE(service.Decode(SegmentationPrompt{}).status.ok);
+  ASSERT_TRUE(service.Decode(SegmentationPrompt{}).status.ok);
+  ASSERT_TRUE(service.RunTask(SegmentationTask::kSky, std::nullopt).status.ok);
+  ASSERT_TRUE(service.RunTask(SegmentationTask::kPeople, std::nullopt).status.ok);
+  ASSERT_TRUE(service.RunTask(SegmentationTask::kPerson, 0U).status.ok);
+  // A new image keeps the loaded models and needs its own embedding.
+  ASSERT_TRUE(service.StartImage(Image(16)).status.ok);
+  ASSERT_TRUE(service.RunTask(SegmentationTask::kSky, std::nullopt).status.ok);
+  ASSERT_TRUE(service.Decode(SegmentationPrompt{}).status.ok);
+
+  EXPECT_EQ(under_test.client->timeouts_,
+            (std::vector<milliseconds>{
+                milliseconds{150000},  // Subject: loads S3OD
+                milliseconds{30000},   // Background: S3OD is loaded
+                milliseconds{160000},  // decode: loads the encoder and decoder, encodes
+                milliseconds{10000},   // decode
+                milliseconds{150000},  // Sky: loads the sky head; the image is encoded
+                milliseconds{150000},  // People: loads the people head
+                milliseconds{30000},   // Person
+                milliseconds{60000},   // Sky on the new image: encodes
+                milliseconds{10000},   // decode on the new image
+            }));
+}
+
+TEST(AiMaskSegmentationServiceTest, FailedCallKeepsTheLoadBudgetForTheNextCall) {
+  using std::chrono::milliseconds;
+  ServiceUnderTest under_test;
+  ASSERT_TRUE(under_test.service->StartImage(Image(8)).status.ok);
+  under_test.client->fail_model_calls_ = true;
+  EXPECT_FALSE(under_test.service->RunTask(SegmentationTask::kSubject, std::nullopt).status.ok);
+  EXPECT_FALSE(under_test.service->Decode(SegmentationPrompt{}).status.ok);
+  under_test.client->fail_model_calls_ = false;
+  EXPECT_TRUE(under_test.service->RunTask(SegmentationTask::kSubject, std::nullopt).status.ok);
+  EXPECT_TRUE(under_test.service->Decode(SegmentationPrompt{}).status.ok);
+
+  EXPECT_EQ(under_test.client->timeouts_,
+            (std::vector<milliseconds>{milliseconds{150000}, milliseconds{160000},
+                                       milliseconds{150000}, milliseconds{160000}}));
 }
 
 }  // namespace

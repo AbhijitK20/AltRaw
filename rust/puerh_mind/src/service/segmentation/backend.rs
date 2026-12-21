@@ -175,6 +175,9 @@ pub trait SegmentationBackend: Send + Sync {
     fn backend_name(&self) -> &str;
     /// Device label of @p role for status reports, for example `coreml-native:cpuonly`.
     fn device_label(&self, role: SegmentationModelRole) -> String;
+    /// Checks that the model file of @p role exists in @p directory, without loading it. The
+    /// error names the file, with the text of the load error for a missing file.
+    fn check_model_file(&self, directory: &Path, role: SegmentationModelRole) -> Result<()>;
     /// Loads the encoder from @p directory. The error names the file and carries the runtime
     /// message. The backend never loads a model on another device after an error.
     fn load_encoder(&self, directory: &Path) -> Result<Box<dyn SegmentationEncoder>>;

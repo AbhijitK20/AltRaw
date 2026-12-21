@@ -103,16 +103,23 @@ pub fn model_path(directory: &Path, spec: &ModelSpec) -> PathBuf {
     directory.join(spec.coreml_directory)
 }
 
+/// The path of the compiled model directory of @p role in @p directory; an error when it does not
+/// exist.
+fn check_model_file(directory: &Path, role: SegmentationModelRole) -> Result<PathBuf> {
+    let path = model_path(directory, spec(role));
+    if !path.is_dir() {
+        bail!(
+            "segmentation {} model {} does not exist",
+            role.as_str(),
+            path.display()
+        );
+    }
+    Ok(path)
+}
+
 impl CoreMlSegmentationBackend {
     fn load_model(&self, directory: &Path, role: SegmentationModelRole) -> Result<Model> {
-        let path = model_path(directory, spec(role));
-        if !path.is_dir() {
-            bail!(
-                "segmentation {} model {} does not exist",
-                role.as_str(),
-                path.display()
-            );
-        }
+        let path = check_model_file(directory, role)?;
         let configuration =
             ModelConfiguration::new().with_compute_units(self.device.compute_units(role));
         Model::load_from_url(&path, &configuration).map_err(|e| {
@@ -132,6 +139,10 @@ impl SegmentationBackend for CoreMlSegmentationBackend {
 
     fn device_label(&self, role: SegmentationModelRole) -> String {
         self.device.compute_units_label(role).to_string()
+    }
+
+    fn check_model_file(&self, directory: &Path, role: SegmentationModelRole) -> Result<()> {
+        check_model_file(directory, role).map(|_| ())
     }
 
     fn load_encoder(&self, directory: &Path) -> Result<Box<dyn SegmentationEncoder>> {

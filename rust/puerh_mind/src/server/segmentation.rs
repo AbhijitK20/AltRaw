@@ -296,7 +296,7 @@ impl SegmentationService for SegmentationServiceImpl {
         };
         if let Ok(session) = result {
             response.session_id = session.session_id;
-            response.encoder_ms = session.encoder_ms as i64;
+            response.start_ms = session.start_ms as i64;
             response.from_cache = session.from_cache;
             response.image_width = session.image_width;
             response.image_height = session.image_height;
@@ -729,7 +729,7 @@ mod tests {
             AiResponseStatus::AiStatusOk as i32
         );
         assert!(second.from_cache);
-        assert_eq!(second.encoder_ms, 0);
+        assert_eq!(second.start_ms, 0);
         assert_ne!(first.session_id, second.session_id);
         let status = service
             .get_segmentation_status(Request::new(GetSegmentationStatusRequest::default()))
