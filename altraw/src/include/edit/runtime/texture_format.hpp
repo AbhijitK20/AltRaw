@@ -14,6 +14,7 @@ enum class TextureFormat : std::uint8_t {
   R32f    = 2,
   Rgba32f = 3,
   R16u    = 4,
+  Rgba16f = 5,
 };
 
 [[nodiscard]] inline auto TextureFormatName(TextureFormat format) -> const char* {
@@ -28,6 +29,8 @@ enum class TextureFormat : std::uint8_t {
       return "Rgba32f";
     case TextureFormat::R16u:
       return "R16u";
+    case TextureFormat::Rgba16f:
+      return "Rgba16f";
   }
   return "?";
 }
@@ -44,6 +47,8 @@ enum class TextureFormat : std::uint8_t {
       return 16;
     case TextureFormat::R16u:
       return 2;
+    case TextureFormat::Rgba16f:
+      return 8;
   }
   return 1;
 }

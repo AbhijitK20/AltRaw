@@ -2,7 +2,7 @@
 //  SPDX-License-Identifier: Apache-2.0
 
 // The kernel group scope (plan #1036, phase VK17): scope_accumulate_histogram_image and
-// scope_accumulate_waveform_image of edit/scope/opencl_shader/scope_analyzer.cl, on the RGBA32F
+// scope_accumulate_waveform_image of edit/scope/opencl_shader/scope_analyzer.cl, on the RGBA16F
 // storage image of the final display frame. The names, the binding, and the push constant layouts
 // are in include/vulkan/vulkan_scope_kernels.hpp. scope_accumulate_parade,
 // scope_accumulate_vectorscope, and scope_overview (#1379), and scope_probe and
@@ -14,7 +14,7 @@
 // each sample over the columns it covers (#599), so their counts are coverage weights, not
 // sample counts: see CoverageWeight.
 
-[[vk::binding(0, 0)]] [vk::image_format("rgba32f")] RWTexture2D<float4> input_image;
+[[vk::binding(0, 0)]] [vk::image_format("rgba16f")] RWTexture2D<float4> input_image;
 
 struct HistogramPushConstants {
   uint64_t counts;  // uint[3 * bins]: R, then G, then B

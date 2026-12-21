@@ -82,7 +82,11 @@ struct FrameCompletionSubmission {
 }
 
 enum class FramePixelFormat {
+  /// The final display frame, and host memory of a sink.
   RGBA32F,
+  /// A Vulkan frame image of a sink and the staged frame of the scope analyzer
+  /// (`vulkan::kFrameImageFormat`).
+  RGBA16F,
 };
 
 enum class FrameMemoryDomain {

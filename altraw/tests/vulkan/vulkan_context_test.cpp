@@ -344,7 +344,7 @@ TEST_F(VulkanContextTest, MacOsEditorDisplayExportsTheDeviceAndTheFrameImageText
   auto* texture = static_cast<MTL::Texture*>(image.metal_texture);
   EXPECT_EQ(texture->width(), 37U);
   EXPECT_EQ(texture->height(), 21U);
-  EXPECT_EQ(texture->pixelFormat(), MTL::PixelFormatRGBA32Float);
+  EXPECT_EQ(texture->pixelFormat(), MTL::PixelFormatRGBA16Float);
   EXPECT_EQ(static_cast<void*>(texture->device()), context.MetalDevice());
   EXPECT_NE(texture->usage() & MTL::TextureUsageShaderRead, 0U);
   // A second export of the same image gives the same texture.

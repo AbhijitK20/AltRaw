@@ -50,7 +50,12 @@ using scope::vulkan_detail::VulkanReadbackResource;
 using scope::vulkan_detail::VulkanStagedSignalResource;
 namespace kernels                = vulkan::scope_kernels;
 
-constexpr int    kScopeSlotCount = 3;
+/// The slot of the shown output and the slot of the next frame. SubmitFrame waits for its result,
+/// so no slot is in use on the device between two calls.
+constexpr int    kScopeSlotCount = 2;
+/// The staged copy of the display-encoded frame. The plots, the color probe, and the Overview read
+/// values in [0, 1], where a half float has steps of 1/2048 or finer.
+constexpr auto   kStagedFormat   = TextureFormat::Rgba16f;
 constexpr size_t kCellBytes      = sizeof(std::uint32_t) * 4U;
 
 auto             HasScopeEnabled(const ScopeRequest& request, ScopeType type) -> bool {
@@ -182,10 +187,7 @@ class VulkanScopeAnalyzerImpl final : public IScopeAnalyzer {
       return {};
     }
     ReclaimConsumedSlots();
-    ScopeSlot* slot = AcquireIdleSlot();
-    if (slot == nullptr) {
-      return {};
-    }
+    ScopeSlot* slot = &AcquireSlot();
     EnsureStagedImage(*slot, width, height);
     CopyIntoSlot(*slot, *source, width, height);
 
@@ -205,8 +207,9 @@ class VulkanScopeAnalyzerImpl final : public IScopeAnalyzer {
         width,
         height,
         0,
-        FramePixelFormat::RGBA32F,
+        FramePixelFormat::RGBA16F,
         FrameWriteTargetType::LinearBuffer};
+    staged.format       = FramePixelFormat::RGBA16F;
     staged.ready_signal = GpuSignalHandle{GpuBackend::Vulkan, slot->ready};
     staged.width        = width;
     staged.height       = height;
@@ -636,35 +639,38 @@ class VulkanScopeAnalyzerImpl final : public IScopeAnalyzer {
     }
   }
 
-  auto AcquireIdleSlot() -> ScopeSlot* {
-    ScopeSlot* oldest = nullptr;
+  /// An idle slot, else the slot of the oldest frame that no analysis has read, else the slot of
+  /// the oldest output: GetLatestOutput gives the newest one only. A new frame always gets a slot,
+  /// also when it comes between SubmitFrame and GetLatestOutput of the frame before it.
+  auto AcquireSlot() -> ScopeSlot& {
+    ScopeSlot* staged = nullptr;
+    ScopeSlot* done   = nullptr;
     for (auto& slot : slots_) {
       if (slot.phase == ScopeSlot::Phase::Idle) {
-        return &slot;
+        return slot;
       }
-      if (slot.phase == ScopeSlot::Phase::Staged &&
-          (oldest == nullptr || slot.generation < oldest->generation)) {
+      auto*& oldest = slot.phase == ScopeSlot::Phase::Staged ? staged : done;
+      if (oldest == nullptr || slot.generation < oldest->generation) {
         oldest = &slot;
       }
     }
-    if (oldest != nullptr) {
-      oldest->phase = ScopeSlot::Phase::Idle;
-    }
-    return oldest;
+    ScopeSlot& taken = staged != nullptr ? *staged : *done;
+    taken.phase      = ScopeSlot::Phase::Idle;
+    return taken;
   }
 
   void EnsureStagedImage(ScopeSlot& slot, int width, int height) {
     if (slot.staged.Empty() || slot.staged.Width() != static_cast<std::uint32_t>(width) ||
         slot.staged.Height() != static_cast<std::uint32_t>(height)) {
-      slot.staged =
-          backend_->CreateTexture2D(static_cast<std::uint32_t>(width),
-                                    static_cast<std::uint32_t>(height), TextureFormat::Rgba32f);
+      slot.staged = backend_->CreateTexture2D(static_cast<std::uint32_t>(width),
+                                              static_cast<std::uint32_t>(height), kStagedFormat);
     }
     if (!slot.staged_resource || slot.staged_resource->image != slot.staged.Native()) {
       slot.staged_resource         = std::make_shared<VulkanImageResource>();
       slot.staged_resource->image  = slot.staged.Native();
       slot.staged_resource->width  = width;
       slot.staged_resource->height = height;
+      slot.staged_resource->format = FramePixelFormat::RGBA16F;
     }
   }
 
@@ -770,15 +776,11 @@ class VulkanScopeAnalyzerImpl final : public IScopeAnalyzer {
 
   /// Records the copy of the frame image into the staged image of @p slot and waits for it.
   void CopyIntoSlot(ScopeSlot& slot, const VulkanImageResource& source, int width, int height) {
-    const auto&           functions = vulkan::VulkanContext::Instance().PipelineDeviceFunctions();
     const VkCommandBuffer command_buffer = backend_->BeginCommand(*context_);
     backend_->PrepareImage(slot.staged, *context_);
-    VkImageCopy region{};
-    region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.extent = {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), 1};
-    functions.vkCmdCopyImage(command_buffer, source.image, VK_IMAGE_LAYOUT_GENERAL,
-                             slot.staged.Native(), VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+    backend_->RecordFormatConversion(command_buffer, source.image, slot.staged.Native(),
+                                     VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(width),
+                                     static_cast<std::uint32_t>(height));
     context_->NoteWrite();
     backend_->SynchronizeRecordedWork(*context_);
   }

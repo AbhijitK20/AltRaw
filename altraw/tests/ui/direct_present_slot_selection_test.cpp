@@ -171,6 +171,16 @@ TEST(DirectPresentSlotSelectionTest, FirstImageIsCreatedInThePreferredSlot) {
   EXPECT_EQ(selection.reuse_slot, -1);
 }
 
+TEST(DirectPresentSlotSelectionTest, NewSizeTakesAnEmptySlotAndKeepsTheImageOfAnotherSize) {
+  // The first drag frame after a settled frame (#1650): the settled image is the preferred slot.
+  auto settled  = Compatible(false, 1);
+  settled.width = 2 * kWidth;
+  const std::array infos{Displayed(), settled, DirectPresentSlotInfo{}};
+  const auto       selection = Select(infos, 1);
+  EXPECT_EQ(selection.slot_index, 2);
+  EXPECT_TRUE(selection.need_create);
+}
+
 auto Native(std::uintptr_t handle) -> DirectPresentQueue::SlotNative {
   DirectPresentQueue::SlotNative native;
   native.handle_kind       = LeaseNativeHandleKind::VulkanImage;
@@ -226,6 +236,56 @@ TEST(DirectPresentSlotSelectionTest, QueueReplacesTheReadyFrameOfTheSameRoleOnly
   const auto shown = queue.ConsumeNewestReady(FrameRole::InteractivePrimary, kEpoch, kImage);
   ASSERT_TRUE(shown.has_value());
   EXPECT_EQ(shown->slot.preview_metadata.presentation_request_id, 3U);
+}
+
+TEST(DirectPresentSlotSelectionTest, DragFramesTakeTheSpareSettledImageAndKeepTheLastOne) {
+  constexpr std::uint64_t kEpoch = 1;
+  constexpr std::uint64_t kImage = 42;
+  bool                    idle   = true;
+  DirectPresentQueue      queue{[&](const DirectPresentQueue::SlotNative&) { return idle; }};
+  queue.SetConsumerAvailable(true);
+  const auto write = [&](int width, FrameRole role, std::uint64_t request_id) {
+    const auto prepare = queue.PrepareWrite(width, kHeight, kEpoch, kImage, role);
+    if (prepare.need_create) {
+      EXPECT_TRUE(queue.PublishCreatedSlot(prepare.slot_index, width, kHeight,
+                                           Native(0x1000 * request_id), kEpoch, kImage));
+    }
+    auto metadata       = Metadata(request_id);
+    metadata.frame_role = role;
+    EXPECT_TRUE(queue.BeginWrite(prepare.slot_index).has_value());
+    queue.EndWrite(prepare.slot_index);
+    queue.NotifyReady(prepare.slot_index, FramePresentationMode::FullFrame, metadata);
+    const auto shown = queue.ConsumeNewestReady(role, kEpoch, kImage);
+    EXPECT_TRUE(shown.has_value());
+    return shown.has_value() ? shown->slot.index : -1;
+  };
+  // Two settled frames in turn, then two drag frames; each frame releases the one before.
+  const int first = write(2 * kWidth, FrameRole::QualityBase, 1);
+  const int last  = write(2 * kWidth, FrameRole::QualityBase, 2);
+  queue.CompleteRendererRead(first);
+  const int drag_a = write(kWidth, FrameRole::InteractivePrimary, 3);
+  queue.CompleteRendererRead(last);
+  const int drag_b = write(kWidth, FrameRole::InteractivePrimary, 4);
+  queue.CompleteRendererRead(drag_a);
+  ASSERT_NE(drag_a, drag_b);
+  EXPECT_EQ(queue.DiagnosticsSnapshot().live_target_count, 4U);
+
+  // The display still reads the released drag image: one of the two settled images is replaced.
+  idle = false;
+  const auto third =
+      queue.PrepareWrite(kWidth, kHeight, kEpoch, kImage, FrameRole::InteractivePrimary);
+  EXPECT_TRUE(third.need_create);
+  EXPECT_EQ(third.reuse_slot, drag_a);
+  ASSERT_TRUE(third.slot_index == first || third.slot_index == last);
+  ASSERT_TRUE(
+      queue.PublishCreatedSlot(third.slot_index, kWidth, kHeight, Native(0x9000), kEpoch, kImage));
+
+  // The other one stays for the next settled frame.
+  idle = true;
+  const auto settled =
+      queue.PrepareWrite(2 * kWidth, kHeight, kEpoch, kImage, FrameRole::QualityBase);
+  EXPECT_FALSE(settled.need_create);
+  EXPECT_EQ(settled.slot_index, third.slot_index == first ? last : first);
 }
 
 }  // namespace

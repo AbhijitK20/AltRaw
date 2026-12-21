@@ -44,7 +44,7 @@ inline constexpr std::string_view kProbeImage     = "scope_probe_image";
 
 /// Workgroup 16 x 16 x 1; one invocation for each sample (every `sample_step`-th texel).
 inline constexpr uint32_t         kGroupSize    = 16;
-/// The RGBA32F storage image of the final display frame (the staged copy of the analyzer).
+/// The RGBA16F storage image of the final display frame (the staged copy of the analyzer).
 inline constexpr uint32_t         kInputBinding = 0;
 
 /// Push constants of the histogram (scalar layout): `bins` counts for each channel at `counts`.

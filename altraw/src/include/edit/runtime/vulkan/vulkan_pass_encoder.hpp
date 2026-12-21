@@ -49,6 +49,12 @@ struct PassEncoder<VulkanBackend, GpuPassKind::CameraToAp1> {
                      const PipelineDocument& document) {
     ExecuteVulkanCameraColor(device, plan, document);
   }
+
+  /// This pass and GeometryResample in one dispatch, without `plan.geometry_output`.
+  static void EncodeWithGeometry(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                                 const PipelineDocument& document) {
+    ExecuteVulkanGeometryCameraColor(device, plan, document);
+  }
 };
 
 template <>

@@ -68,7 +68,7 @@ TEST(HeadlessFrameSinkTest, VulkanMappingIsAFrameImageOfTheSinkSize) {
   ASSERT_TRUE(static_cast<bool>(first));
   EXPECT_EQ(first.memory_domain, FrameMemoryDomain::VulkanDevice);
   EXPECT_EQ(first.target_type, FrameWriteTargetType::VulkanImage);
-  EXPECT_EQ(first.pixel_format, FramePixelFormat::RGBA32F);
+  EXPECT_EQ(first.pixel_format, FramePixelFormat::RGBA16F);
   const auto* target = static_cast<const vulkan::VulkanPresentTarget*>(first.image_array);
   ASSERT_NE(target, nullptr);
   EXPECT_NE(target->image, VK_NULL_HANDLE);

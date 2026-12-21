@@ -89,7 +89,7 @@ alcedo_add_slang_kernels(AlcedoVulkanKernels
 alcedo_add_slang_kernels(AlcedoVulkanKernels
     GROUP geometry_camera
     SOURCE "${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/shader/geometry_camera.slang"
-    KERNELS geometry_resample_rgba32f camera_color_acescc
+    KERNELS geometry_resample_rgba32f camera_color_acescc geometry_camera_acescc
     INCLUDE_DIRS "${ALCEDO_INCLUDE_ROOT}" "${ALCEDO_SRC_ROOT}"
 )
 alcedo_add_slang_kernels(AlcedoVulkanKernels

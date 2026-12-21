@@ -223,7 +223,13 @@ class BasicRenderWorkspace {
     // BeginRender waited for the previous submission. Retire invalid results
     // even when sensor Develop is a cache hit; matching allocations remain reusable.
     DropUnusablePublishedImages();
-    textures_.ReleaseUnleasedUnusedSizes();
+    // A frame of the previous size uses the scratch sizes of the previous frame again (blur,
+    // scatter levels); EndRender destroys those that it does not use. A new size uses none of them.
+    const ImageExtent extent{plan.geometry.render_extent.width, plan.geometry.render_extent.height};
+    if (extent != scratch_extent_) {
+      textures_.ReleaseUnleased();
+      scratch_extent_ = extent;
+    }
     validity_prepared_ = true;
   }
   /**
@@ -277,10 +283,10 @@ class BasicRenderWorkspace {
   }
 
   /**
-   * @brief Confirm the two scene-work members match @p extent.
+   * @brief Give the two scene-work members the extent @p extent.
    *
-   * Call at BeginRender after the previous submission has completed. Same extent
-   * keeps the native allocations. Pixel contents stay unpublished and invalid.
+   * Call at BeginRender after the previous submission has completed. The first pass that uses a
+   * member creates it. Pixel contents stay unpublished and invalid.
    */
   void EnsureSceneWorkImages(ImageExtent extent) { scene_work_.Ensure(backend_, extent); }
 
@@ -547,6 +553,8 @@ class BasicRenderWorkspace {
   GraphValueId                   persist_sensor_{};
   std::uint64_t                  parameter_layout_hash_ = 0;
   ResultPersistenceScope         persistence_scope_     = ResultPersistenceScope::AllCurrentResults;
+  /// The render extent of the last frame, whose scratch textures the pool holds.
+  ImageExtent                    scratch_extent_{};
   /// Submission id of the open render or coverage work.
   std::uint64_t                  open_submission_       = 0;
   bool                           rendering_             = false;

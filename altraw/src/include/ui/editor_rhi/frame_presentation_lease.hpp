@@ -24,7 +24,7 @@ namespace altraw::editor_rhi {
 // qualified by the Phase 9 macOS harness.
 
 enum class LeasePixelFormat : std::uint8_t {
-  Rgba32f = 0,
+  Rgba16f = 0,
 };
 
 enum class LeaseNativeHandleKind : std::uint8_t {
@@ -113,7 +113,7 @@ struct LeaseLifetimeToken {
 struct WritableTargetLease {
   LeaseNativeHandleKind               handle_kind   = LeaseNativeHandleKind::None;
   LeaseWritableResourceKind           writable_kind = LeaseWritableResourceKind::None;
-  LeasePixelFormat                    pixel_format  = LeasePixelFormat::Rgba32f;
+  LeasePixelFormat                    pixel_format  = LeasePixelFormat::Rgba16f;
   LeaseDimensions                     dimensions{};
   TargetGeneration                    generation{};
   LeaseFrameLayer                     layer             = LeaseFrameLayer::InteractivePrimary;

@@ -515,7 +515,7 @@ void EditorViewportRenderer::consumeDirectFrames(PhotoSlotState& slot) {
     releaseLayer(slot, layer);
     const int native_layout = adapter_ ? adapter_->ImportedNativeLayout() : 0;
     auto*     texture =
-        rhi_->newTexture(QRhiTexture::RGBA32F, QSize(frame->slot.width, frame->slot.height), 1);
+        rhi_->newTexture(QRhiTexture::RGBA16F, QSize(frame->slot.width, frame->slot.height), 1);
     const bool imported =
         texture != nullptr &&
         texture->createFrom(
@@ -565,10 +565,21 @@ void EditorViewportRenderer::consumeDirectFrames(PhotoSlotState& slot) {
                                 << " slot=" << layer.slot_index << " size=" << layer.width << 'x'
                                 << layer.height;
     }
-    if (item_) {
-      item_->setStatusText(QStringLiteral("imported frame role=%1 gen=%2")
-                               .arg(static_cast<int>(role))
-                               .arg(frame->slot.preview_metadata.preview_generation));
+  }
+
+  // The older of the two full frames is never drawn again. Its image goes back to the producer
+  // now, so the next settled frame writes the image of the last one instead of a new one (#1650).
+  // A region frame is no base for a detail patch, so it keeps the settled frame.
+  auto&      interactive    = slot.layers[layerIndex(LayerId::InteractivePrimary)];
+  auto&      quality        = slot.layers[layerIndex(LayerId::QualityBase)];
+  const auto interactive_id = interactive.preview_metadata.presentation_request_id;
+  const auto quality_id     = quality.preview_metadata.presentation_request_id;
+  if (interactive.valid && quality.valid) {
+    if (quality_id > interactive_id) {
+      releaseLayer(slot, interactive);
+    } else if (interactive_id > quality_id &&
+               interactive.presentation_mode == FramePresentationMode::FullFrame) {
+      releaseLayer(slot, quality);
     }
   }
 }

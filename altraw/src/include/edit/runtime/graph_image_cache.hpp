@@ -230,23 +230,6 @@ class GraphImageCache {
   void               DiscardUnpublished() { write_slots_.clear(); }
 
   /**
-   * @brief Drop unpublished writes other than @p keep.
-   *
-   * QualityBase presentation may keep the displayed output until the sink
-   * returns it. Geometry and other submission-local writes are released after
-   * GPU last-use so they do not shadow Interactive published results.
-   */
-  void ReleaseUnpublishedExcept(const GraphValueId& keep) {
-    for (auto it = write_slots_.begin(); it != write_slots_.end();) {
-      if (it->first == keep) {
-        ++it;
-        continue;
-      }
-      it = write_slots_.erase(it);
-    }
-  }
-
-  /**
    * @brief Drop the unpublished write of @p id and return its texture to the pool.
    *
    * Published results are unchanged. No-op when @p id has no write slot.

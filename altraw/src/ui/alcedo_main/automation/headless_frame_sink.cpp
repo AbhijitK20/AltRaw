@@ -45,8 +45,6 @@ auto HeadlessFrameSink::MapResourceForWrite(FrameMemoryDomain preferred_domain)
   if (width_ <= 0 || height_ <= 0) {
     return mapping;
   }
-  mapping.pixel_format = FramePixelFormat::RGBA32F;
-
   if (preferred_domain == FrameMemoryDomain::VulkanDevice) {
 #ifdef HAVE_VULKAN
     if (vulkan_image_.pipeline_image == VK_NULL_HANDLE) {
@@ -62,6 +60,7 @@ auto HeadlessFrameSink::MapResourceForWrite(FrameMemoryDomain preferred_domain)
       vulkan_target_ = {vulkan_image_.pipeline_image, vulkan_image_.width, vulkan_image_.height};
     }
     mapping.image_array   = &vulkan_target_;
+    mapping.pixel_format  = FramePixelFormat::RGBA16F;
     mapping.memory_domain = FrameMemoryDomain::VulkanDevice;
     mapping.target_type   = FrameWriteTargetType::VulkanImage;
     return mapping;

@@ -153,7 +153,7 @@ auto ViewportMaskCoverageLayer::ConsumeQueued(QRhi* rhi, std::uint64_t session_e
 auto ViewportMaskCoverageLayer::Import(QRhi* rhi, int width, int height,
                                        std::uintptr_t native_handle) -> QRhiTexture* {
   const int layout  = adapter_ != nullptr ? adapter_->ImportedNativeLayout() : 0;
-  auto*     texture = rhi->newTexture(QRhiTexture::RGBA32F, QSize(width, height), 1);
+  auto*     texture = rhi->newTexture(QRhiTexture::RGBA16F, QSize(width, height), 1);
   if (texture == nullptr || !texture->createFrom({static_cast<quint64>(native_handle), layout})) {
     last_error_ = "failed to import a completed coverage frame";
     qCWarning(editorPresentLog, "[EditorPresent] coverage import failed handle=%llu",

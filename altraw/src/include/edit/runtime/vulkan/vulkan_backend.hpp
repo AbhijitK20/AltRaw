@@ -209,6 +209,18 @@ class VulkanBackend {
     [[nodiscard]] auto Storage() -> Buffer& { return buffer_; }
     [[nodiscard]] auto Storage() const -> const Buffer& { return buffer_; }
 
+    /// Takes the extent when the buffer holds it. @return False and no change when it does not.
+    [[nodiscard]] auto TrySetExtent(std::uint32_t width, std::uint32_t height) -> bool {
+      const auto bytes = static_cast<std::size_t>(width) * height *
+                         TextureFormatBytesPerPixel(TextureFormat::Rgba32f);
+      if (bytes == 0 || bytes > buffer_.Bytes()) {
+        return false;
+      }
+      width_  = width;
+      height_ = height;
+      return true;
+    }
+
     void               Reset() noexcept {
       buffer_.Reset();
       width_  = 0;
@@ -322,6 +334,16 @@ class VulkanBackend {
    */
   void PresentTexture2D(const Texture2D& src, VkImage target, std::uint32_t target_width,
                         std::uint32_t target_height, CommandContext& command_context);
+  /**
+   * @brief Records the conversion of @p src to the format of @p dst: one texel for one texel.
+   *
+   * The two images are color images of the pipeline device with the size @p width x @p height or
+   * a larger one. @p src is in `VK_IMAGE_LAYOUT_GENERAL`. The pipeline queue family has graphics
+   * (vulkan_requirements.cpp), which a blit needs.
+   */
+  void RecordFormatConversion(VkCommandBuffer command_buffer, VkImage src, VkImage dst,
+                              VkImageLayout dst_layout, std::uint32_t width,
+                              std::uint32_t height) const;
   /**
    * @brief Records a copy of @p rectangle of @p src to all of @p dst: the Vulkan form of
    * `OpenClImage::CropTo` (phase VK5).

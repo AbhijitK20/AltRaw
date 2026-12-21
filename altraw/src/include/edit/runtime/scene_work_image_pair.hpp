@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -20,13 +21,19 @@ namespace altraw {
  *
  * Owns native allocations only: extent, format, and byte/allocation counters.
  * Does not store GraphValueId, NodeId, revision, document, parameters, or
- * whether the pixels are valid. Same extent/format keeps the allocations;
- * a change releases both members after the previous GPU submission has
- * completed and recreates them together.
+ * whether the pixels are valid.
+ *
+ * @ref Ensure names the extent of the next render and creates nothing. The first
+ * access to a member creates it, so a render that writes one member holds the
+ * memory of one. A member whose memory holds the new extent stays: the frames of
+ * a drag, the settled frame after it, and the frames of two display targets have
+ * different extents and take turns, and new device memory for each turn delays
+ * the start of its GPU work. A member that is too small is replaced.
  *
  * @tparam Backend Factory with CreateSceneWorkImage(width, height) returning
- *         Backend::SceneWorkImage. CUDA and Metal use ordinary RGBA32F
- *         textures; OpenCL uses a dedicated row-major buffer type.
+ *         Backend::SceneWorkImage, a row-major RGBA32F image whose
+ *         TrySetExtent(width, height) reports whether its memory holds the
+ *         extent and then takes it.
  */
 template <class Backend>
 class SceneWorkImagePair {
@@ -42,94 +49,88 @@ class SceneWorkImagePair {
   auto operator=(SceneWorkImagePair&&) -> SceneWorkImagePair& = default;
 
   /**
-   * @brief Confirm both members match @p extent as RGBA32F, allocating or replacing as needed.
+   * @brief Give both members the extent @p extent (RGBA32F). Creates no member.
    *
    * @pre The previous GPU submission has completed so old members have no readers.
+   *      @p backend outlives this object or its next @ref Release.
    * @throws std::runtime_error when @p extent is empty.
    */
   void Ensure(Backend& backend, ImageExtent extent) {
     if (extent.width == 0 || extent.height == 0) {
       throw std::runtime_error("SceneWorkImagePair::Ensure: extent must be positive");
     }
-    if (allocated_ && extent_ == extent && format_ == TextureFormat::Rgba32f) {
-      // A member that ReleaseMember gave back comes again.
-      for (std::size_t index = 0; index < members_.size(); ++index) {
-        if (!present_[index]) {
-          members_[index] = backend.CreateSceneWorkImage(extent.width, extent.height);
-          present_[index] = true;
-          ++allocation_count_;
-          current_bytes_ += PairBytes(extent) / 2;
-        }
+    for (std::size_t index = 0; index < members_.size(); ++index) {
+      if (present_[index] && !members_[index].TrySetExtent(extent.width, extent.height)) {
+        Destroy(index);
       }
-      return;
     }
-    Release();
-    members_[0] = backend.CreateSceneWorkImage(extent.width, extent.height);
-    members_[1] = backend.CreateSceneWorkImage(extent.width, extent.height);
-    present_    = {true, true};
+    backend_    = &backend;
     extent_     = extent;
-    format_     = TextureFormat::Rgba32f;
     allocated_  = true;
-    allocation_count_ += 2;
-    current_bytes_ = PairBytes(extent);
-    if (current_bytes_ > peak_bytes_) {
-      peak_bytes_ = current_bytes_;
-    }
+    given_back_ = {false, false};
   }
 
   /**
-   * @brief Destroy the native image of @p member; the pair stays allocated (#1615).
+   * @brief Destroy the native image of @p member (#1615).
    *
    * For a stage that has no reader and no writer of @p member for a time and needs the device
-   * memory for its own images. The next @ref Ensure with the same extent creates the member
-   * again with undefined pixels. @ref Member of a member that was given back throws.
+   * memory for its own images. @ref Member of the member throws until the next @ref Ensure; the
+   * member then comes again with undefined pixels.
    *
    * @pre The GPU work that reads or writes @p member has completed.
    */
   void ReleaseMember(SceneWorkMember member) {
     RequireAllocated();
     const auto index = Index(member);
-    if (!present_[index]) {
-      return;
+    if (present_[index]) {
+      Destroy(index);
     }
-    members_[index] = Image{};
-    present_[index] = false;
-    current_bytes_ -= PairBytes(extent_) / 2;
+    given_back_[index] = true;
   }
 
   /** @brief Destroy both native members. Bytes drop to zero; allocation count is kept. */
   void Release() {
-    members_[0]    = Image{};
-    members_[1]    = Image{};
-    present_       = {false, false};
-    allocated_     = false;
-    current_bytes_ = 0;
-    extent_        = {};
-    format_        = TextureFormat::Rgba32f;
+    for (std::size_t index = 0; index < members_.size(); ++index) {
+      if (present_[index]) {
+        Destroy(index);
+      }
+    }
+    given_back_ = {false, false};
+    allocated_  = false;
+    extent_     = {};
+    backend_    = nullptr;
   }
 
+  /**
+   * @brief @p member with the extent of the last @ref Ensure; the first access creates it.
+   * @throws std::runtime_error without an extent, after @ref ReleaseMember, or when the backend
+   *         cannot create the image.
+   */
   [[nodiscard]] auto Member(SceneWorkMember member) -> Image& {
-    RequirePresent(member);
-    return members_[Index(member)];
-  }
-
-  [[nodiscard]] auto Member(SceneWorkMember member) const -> const Image& {
-    RequirePresent(member);
-    return members_[Index(member)];
+    RequireAllocated();
+    const auto index = Index(member);
+    if (given_back_[index]) {
+      throw std::runtime_error("SceneWorkImagePair: the member was given back");
+    }
+    if (!present_[index]) {
+      members_[index] = backend_->CreateSceneWorkImage(extent_.width, extent_.height);
+      present_[index] = true;
+      ++allocation_count_;
+      current_bytes_ += members_[index].Bytes();
+      peak_bytes_ = std::max(peak_bytes_, current_bytes_);
+    }
+    return members_[index];
   }
 
   [[nodiscard]] auto Peer(SceneWorkMember member) -> Image& { return Member(PeerOf(member)); }
-
-  [[nodiscard]] auto Peer(SceneWorkMember member) const -> const Image& {
-    return Member(PeerOf(member));
-  }
 
   [[nodiscard]] auto Allocated() const -> bool { return allocated_; }
   [[nodiscard]] auto MemberCount() const -> std::size_t {
     return (present_[0] ? 1U : 0U) + (present_[1] ? 1U : 0U);
   }
   [[nodiscard]] auto Extent() const -> ImageExtent { return extent_; }
-  [[nodiscard]] auto Format() const -> TextureFormat { return format_; }
+  [[nodiscard]] auto        Format() const -> TextureFormat { return TextureFormat::Rgba32f; }
+  /// Bytes of the present members. A member that kept the memory of a larger extent counts whole.
   [[nodiscard]] auto CurrentBytes() const -> std::size_t { return current_bytes_; }
   [[nodiscard]] auto PeakBytes() const -> std::size_t { return peak_bytes_; }
   [[nodiscard]] auto AllocationCount() const -> std::uint64_t { return allocation_count_; }
@@ -145,24 +146,24 @@ class SceneWorkImagePair {
     return member == SceneWorkMember::Member0 ? 0 : 1;
   }
 
+  void Destroy(std::size_t index) {
+    current_bytes_ -= members_[index].Bytes();
+    members_[index] = Image{};
+    present_[index] = false;
+  }
+
   void RequireAllocated() const {
     if (!allocated_) {
       throw std::runtime_error("SceneWorkImagePair: members are not allocated");
     }
   }
 
-  void RequirePresent(SceneWorkMember member) const {
-    RequireAllocated();
-    if (!present_[Index(member)]) {
-      throw std::runtime_error("SceneWorkImagePair: the member was given back");
-    }
-  }
-
   std::array<Image, 2> members_{};
-  /// False for a member that ReleaseMember gave back.
   std::array<bool, 2>  present_{};
+  /// True for a member that ReleaseMember gave back since the last Ensure.
+  std::array<bool, 2>  given_back_{};
+  Backend*             backend_ = nullptr;
   ImageExtent          extent_{};
-  TextureFormat        format_           = TextureFormat::Rgba32f;
   std::size_t          current_bytes_    = 0;
   std::size_t          peak_bytes_       = 0;
   std::uint64_t        allocation_count_ = 0;

@@ -47,6 +47,18 @@ void ExecuteVulkanGeometryResample(VulkanRenderDevice& device, const ExecutionPl
 void ExecuteVulkanCameraColor(VulkanRenderDevice& device, const ExecutionPlan& plan,
                               const PipelineDocument& document);
 
+/**
+ * @brief @ref ExecuteVulkanGeometryResample and @ref ExecuteVulkanCameraColor in one dispatch,
+ * for a render that keeps no `geometry.scene_source`: `develop.image` comes from
+ * `develop.sensor_linear` with no image between the two. The pixels are the same.
+ *
+ * @pre @p plan has a resample (`encode_geometry_resample`).
+ * @throws std::runtime_error "ExecuteVulkanGeometryCameraColor: ..." in the cases of the two
+ *         passes, before a dispatch is recorded.
+ */
+void ExecuteVulkanGeometryCameraColor(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                                      const PipelineDocument& document);
+
 }  // namespace altraw
 
 #endif  // HAVE_VULKAN

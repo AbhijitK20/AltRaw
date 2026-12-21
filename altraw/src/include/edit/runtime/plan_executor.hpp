@@ -198,8 +198,18 @@ class PlanExecutor {
         workspace.TransientBuffers().ReleaseDeviceMemory();
       }
 
+      // A render that keeps no geometry result (a settled frame, an export) resamples and converts
+      // the camera color in one pass, so no full-frame image exists between the two. The Develop
+      // point sample reads that image.
+      const bool raster = plan.Contains(GpuPassKind::DisplayToAp1);
+      const bool geometry_with_color =
+          !raster && plan.encode_geometry_resample &&
+          (exact_release || !workspace.PersistsResult(plan.geometry_output)) &&
+          !(point_sample != nullptr &&
+            point_sample->stage == PipelineSampleStage::DevelopCameraRgb);
+
       report_group(DevelopGroup::LensAndGeometry, 1);
-      {
+      if (!geometry_with_color) {
         diag::PreviewPassInterval geometry_pass(plan.geometry_output.producer.Value(),
                                                 diag::PreviewPassKind::GeometryResample);
         if (BindOrMiss(workspace, invalidation, plan.geometry_output, geometry_extent, completed,
@@ -220,7 +230,7 @@ class PlanExecutor {
         RecordPipelinePointSample(device, FrameSceneBinding::CachedImage(plan.geometry_output), {},
                                   *point_sample);
       }
-      if (exact_release && plan.encode_geometry_resample) {
+      if (exact_release && plan.encode_geometry_resample && !geometry_with_color) {
         workspace.Device().SynchronizeRecordedWork(device.CommandContext());
         workspace.ReleaseConsumedImage(plan.sensor_linear_output);
       }
@@ -228,7 +238,6 @@ class PlanExecutor {
       report_group(DevelopGroup::Color, 2);
       {
         // CameraToAp1 for RAW input, DisplayToAp1 for raster input; both write develop_output.
-        const bool                raster = plan.Contains(GpuPassKind::DisplayToAp1);
         diag::PreviewPassInterval camera_pass(
             plan.develop_output.producer.Value(),
             raster ? diag::PreviewPassKind::DisplayToAp1 : diag::PreviewPassKind::CameraToAp1);
@@ -240,6 +249,10 @@ class PlanExecutor {
           GpuWorkSample<Device> gpu(device);
           if (raster) {
             PassEncoder<Backend, GpuPassKind::DisplayToAp1>::Encode(device, plan, input, document);
+          } else if (geometry_with_color) {
+            PassEncoder<Backend, GpuPassKind::CameraToAp1>::EncodeWithGeometry(device, plan,
+                                                                               document);
+            ++stats.geometry_execute;
           } else {
             PassEncoder<Backend, GpuPassKind::CameraToAp1>::Encode(device, plan, input, document);
           }
@@ -250,7 +263,7 @@ class PlanExecutor {
       if (exact_release) {
         workspace.Device().SynchronizeRecordedWork(device.CommandContext());
         workspace.ReleaseConsumedImage(plan.geometry_output);
-        if (!plan.encode_geometry_resample) {
+        if (!plan.encode_geometry_resample || geometry_with_color) {
           workspace.ReleaseConsumedImage(plan.sensor_linear_output);
         }
       }
@@ -359,6 +372,10 @@ class PlanExecutor {
           // The transients of this Grade have no reader after the wait above (#1615): the next
           // Grade and the display transform take their memory.
           workspace.TransientBuffers().Reset();
+        } else if (scene.IsWorkImage() && !workspace.PersistsResult(plan.develop_output)) {
+          // Later passes of the same recording read the scene-work member; the display transform
+          // takes this image for its output.
+          workspace.ReleaseConsumedImage(plan.develop_output);
         }
       }
       if (exact_release) {

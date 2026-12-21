@@ -20,7 +20,7 @@ namespace altraw::automation {
 /// Presentation target of the headless host. It replaces the QML viewport so that the editor
 /// session can present frames and reach Interactive without a window.
 ///
-/// Vulkan writes into an RGBA32F frame image of the pipeline device
+/// Vulkan writes into an RGBA16F frame image of the pipeline device
 /// (`CreateVulkanPipelineFrameImage`, #1292). Render workers call the sink; the GUI thread reads
 /// the size and the frame count. A mutex guards the buffers.
 class HeadlessFrameSink final : public IFrameSink {

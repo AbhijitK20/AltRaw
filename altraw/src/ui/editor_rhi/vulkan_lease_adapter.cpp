@@ -325,7 +325,7 @@ auto VulkanLeaseAdapter::CreateTarget(QRhi* rhi, const QSize& size, TargetGenera
     WritableTargetLease lease;
     lease.handle_kind   = LeaseNativeHandleKind::VulkanImage;
     lease.writable_kind = LeaseWritableResourceKind::VulkanImage;
-    lease.pixel_format  = LeasePixelFormat::Rgba32f;
+    lease.pixel_format  = LeasePixelFormat::Rgba16f;
     lease.dimensions    = {size.width(), size.height()};
     lease.generation    = generation;
     lease.layer         = layer;

@@ -515,12 +515,11 @@ auto Renderer<Backend>::RenderImageOnce(const PipelineGraphSnapshot&        snap
     if (persistence != ResultPersistenceScope::SensorDevelopOnly) {
       return;
     }
+    // The sink and the scope tap have copies of the frame. No later render reads the images of a
+    // settled frame, so their memory goes back to the device now, not at the next render.
     render_device->WaitIdle();
-    if (request.sink == nullptr) {
-      render_device->Workspace().Images().DiscardUnpublished();
-    } else {
-      render_device->Workspace().Images().ReleaseUnpublishedExcept(output_id);
-    }
+    render_device->Workspace().Images().DiscardUnpublished();
+    render_device->Workspace().Textures().ReleaseUnleasedUnusedSizes();
   };
 
   // The probed coverage follows its photo frame: same identity, same geometry.

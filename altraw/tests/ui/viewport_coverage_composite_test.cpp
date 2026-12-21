@@ -43,6 +43,18 @@ namespace {
 
 using namespace coverage_test;
 
+/// One step of a half float below 1: the frame image holds half floats and the export values are
+/// floats, and the conversion of the driver may round either way.
+constexpr float kFrameImageStep = 0x1p-11f;
+
+auto LargestDifference(const std::vector<float>& a, const std::vector<float>& b) -> float {
+  float largest = 0.0f;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    largest = std::max(largest, std::abs(a[i] - b[i]));
+  }
+  return largest;
+}
+
 /// Coverage port of the preview owner that queues its jobs and clears in call order. The test runs
 /// each one through the coverage channel of the fixture, as EditorSessionRenderSchedulerPort runs
 /// them on the editor worker.
@@ -230,7 +242,7 @@ TEST_F(ViewportCoverageCompositeTest, CandidateAndCommittedCoverageUseSameCompos
 }
 
 // The texture that the viewport imports holds the pixels that FramePresenter::Download gives for
-// the same render (the export bytes), on every backend (phase VK18 of #1036 for Vulkan).
+// the same render (the export values), in the half floats of the frame image.
 TEST_F(ViewportCoverageCompositeTest, PresentedPhotoEqualsTheDownloadedPixels) {
   const auto document = MakePhotoDocument();
   const auto input    = MakePhotoInput();
@@ -242,16 +254,7 @@ TEST_F(ViewportCoverageCompositeTest, PresentedPhotoEqualsTheDownloadedPixels) {
   ASSERT_EQ(photo.height, static_cast<int>(render.extent.height));
   const auto presented = ReadBack(photo.texture);
   ASSERT_EQ(presented.size(), render.rgba.size());
-  std::size_t different = 0;
-  float       largest   = 0.0f;
-  for (std::size_t i = 0; i < presented.size(); ++i) {
-    if (presented[i] != render.rgba[i]) {
-      ++different;
-      largest = std::max(largest, std::abs(presented[i] - render.rgba[i]));
-    }
-  }
-  EXPECT_EQ(different, 0u) << "largest difference " << largest << " of " << presented.size()
-                           << " values";
+  EXPECT_LE(LargestDifference(presented, render.rgba), kFrameImageStep);
   ReleasePhoto(photo);
 }
 
@@ -637,8 +640,7 @@ TEST_F(ViewportCoverageCompositeTest, CoverageTintNeverAppearsInExportOrScopes) 
   ASSERT_NE(second_photo.texture, nullptr);
   const auto viewport_photo = ReadBack(second_photo.texture);
   ASSERT_EQ(viewport_photo.size(), second.rgba.size());
-  EXPECT_EQ(
-      std::memcmp(viewport_photo.data(), second.rgba.data(), second.rgba.size() * sizeof(float)), 0)
+  EXPECT_LE(LargestDifference(viewport_photo, second.rgba), kFrameImageStep)
       << "the photo frame of the viewport must be the untinted display output";
 }
 
