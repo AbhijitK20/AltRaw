@@ -54,6 +54,8 @@ struct EditorImageRenderRequest {
       MakeQualityBaseApplyRequest({}, DocumentGeometryUse::ApplyCropAndRotation).geometry;
   /// Output encoding of every image; empty renders the DRT encoding of each document.
   std::optional<ExportColorProfileConfig>                   output_color;
+  /// Free editor GPU caches after the download, before the caller starts AI inference.
+  bool release_gpu_caches_after_download = false;
 };
 
 /// Terminal state of one image job.

@@ -875,6 +875,7 @@ TEST_F(EditorComparisonServiceTest,
   EXPECT_EQ(DevelopPayloadOf(*request.snapshots[0]), DevelopPayloadOf(*Working()));
   EXPECT_EQ(request.geometry.document_geometry, DocumentGeometryUse::ReferenceSource);
   EXPECT_EQ(request.geometry.resolution.max_edge, kAiMaskAnalysisMaxLongEdge);
+  EXPECT_TRUE(request.release_gpu_caches_after_download);
   EXPECT_TRUE(request.geometry.view.visible_rect_in_edit_space.IsFullFrame());
   EXPECT_EQ(request.element_id, kElementId);
   EXPECT_EQ(request.image_id, kImageId);

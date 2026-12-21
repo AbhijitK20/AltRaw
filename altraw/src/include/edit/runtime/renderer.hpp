@@ -202,6 +202,10 @@ class Renderer {
    */
   void ReleaseBinding();
 
+  /// Wait for submitted work and free GPU caches. Keep the frame geometry and host binding
+  /// for coverage presentation and the next render. Call only between renders.
+  void ReleaseDeviceResources();
+
   /// Binding of the last interactive render; empty for a batch renderer and after a release.
   [[nodiscard]] auto Binding() const -> const std::optional<RenderBindingKey>& { return binding_; }
 
@@ -260,7 +264,6 @@ class Renderer {
                                      const std::shared_ptr<ImageBuffer>& input,
                                      const PipelineApplyRequest& request) -> RenderedPipelineImage;
   void               EnsureDevice();
-  void               ReleaseDeviceResources();
 
   ExecutorRole                    role_;
   std::unique_ptr<RenderDevice>   device_;

@@ -26,8 +26,10 @@
 
 #include "../support/default_document_with_method.hpp"
 #include "../support/editor_lease_test_support.hpp"
+#include "app/ai_mask_analysis_image.hpp"
 #include "app/editor_comparison_inputs.hpp"
 #include "app/editor_comparison_types.hpp"
+#include "app/editor_image_render_port.hpp"
 #include "app/editor_render_intent.hpp"
 #include "app/editor_working_document.hpp"
 #include "app/pipeline_service.hpp"
@@ -264,6 +266,51 @@ class EditorComparisonPairFrameTest : public ::testing::Test {
   std::uint32_t                                     source_width_  = 0;
   std::uint32_t                                     source_height_ = 0;
 };
+
+TEST_F(EditorComparisonPairFrameTest, AiMaskDownloadFreesGpuCachesAndKeepsThePresentedFrame) {
+#ifdef HAVE_VULKAN
+  const auto pair = BuildRootAndCurrent();
+  ASSERT_TRUE(pair.a.snapshot && pair.b.snapshot);
+  ASSERT_TRUE(RenderPairFrame(pair, std::nullopt, std::nullopt, 801).has_value());
+  auto* renderer = Renderer();
+  ASSERT_NE(renderer, nullptr);
+  ASSERT_TRUE(renderer->PresentedFrameGeometry().has_value());
+  const auto extent = renderer->PresentedFrameGeometry()->render_extent;
+  const auto before = DeviceBytes();
+  ASSERT_GT(before, 0u);
+
+  EditorImageRenderRequest request;
+  request.element_id                        = kElementId;
+  request.image_id                          = kImageId;
+  request.image_load_request_id             = ImageLoadRequestId{kEpoch};
+  request.snapshots                         = {pipeline_->CurrentPreview(kElementId)};
+  request.geometry                          = MakeAiMaskAnalysisRenderRequest();
+  request.release_gpu_caches_after_download = true;
+  auto        done   = std::make_shared<std::promise<EditorImageRenderResult>>();
+  auto        result = done->get_future();
+  std::string error;
+  const auto  id = port_->ScheduleImages(
+      std::move(request),
+      [done](EditorImageRenderResult image) { done->set_value(std::move(image)); }, &error);
+  ASSERT_NE(id, 0u) << error;
+  ASSERT_EQ(result.wait_for(kFrameTimeout), std::future_status::ready);
+  const auto rendered = result.get();
+  ASSERT_EQ(rendered.status, EditorImageRenderStatus::Completed) << rendered.message;
+  ASSERT_EQ(rendered.images.size(), 1u);
+  EXPECT_NO_THROW((void)ConvertAiMaskAnalysisImage(rendered.images.front()));
+  EXPECT_LT(DeviceBytes(), before);
+  const auto resources = renderer->Resources();
+  EXPECT_EQ(resources.transient_capacity_bytes, 0u);
+  EXPECT_EQ(resources.published_result_count, 0u);
+  EXPECT_GT(resources.prepared_source_entry_count, 0u);
+  ASSERT_TRUE(renderer->PresentedFrameGeometry().has_value());
+  EXPECT_EQ(renderer->PresentedFrameGeometry()->render_extent, extent);
+  EXPECT_EQ(sink_a_.ready_frame_count(), 1u);
+  ASSERT_TRUE(RenderPairFrame(pair, std::nullopt, std::nullopt, 802).has_value());
+  EXPECT_EQ(sink_a_.ready_frame_count(), 2u);
+  EXPECT_GT(DeviceBytes(), 0u);
+#endif
+}
 
 TEST_F(EditorComparisonPairFrameTest,
        PairFramesPresentEachSideToItsSlotShareTheSensorResultAndRecordDeviceMemory) {

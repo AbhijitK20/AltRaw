@@ -993,6 +993,16 @@ void EditorSessionRenderSchedulerPort::RunImageJob(
       // the host pixels of this one exist.
       result.images.push_back(executor->ApplyImage(*snapshot, input, apply));
     }
+    if (request.release_gpu_caches_after_download && !result.images.empty()) {
+      // The viewport owns the displayed frame. Mask coverage still needs its geometry (#1645).
+      const auto before = executor->DeviceResourceBytes();
+      executor->ReleaseInteractiveGpuCaches();
+      executor->ReleaseAiDenoiseSession();
+      qCInfo(editorPresentLog).noquote()
+          << QStringLiteral("AI Mask: editor texture and buffer pools %1 -> %2 bytes")
+                 .arg(before)
+                 .arg(executor->DeviceResourceBytes());
+    }
     result.status = altraw::EditorImageRenderStatus::Completed;
   } catch (const std::exception& ex) {
     result.status  = altraw::EditorImageRenderStatus::Failed;
