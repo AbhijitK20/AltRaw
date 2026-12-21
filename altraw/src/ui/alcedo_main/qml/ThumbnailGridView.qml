@@ -201,6 +201,24 @@ Item {
     // pointer gets the drop.
     signal photoDragEnded(bool drop)
 
+    // ── Rubber band from the space around the view ──
+    // The owner sends a left press in the panel space around the view (its margins) here, in the
+    // coordinates of the view. The band starts at the point of the view nearest to the press. A
+    // click without a drag clears the selection, as a click in a gap between the tiles does.
+    // beginOutsideBand returns false when the view takes no such press at that moment.
+    function beginOutsideBand(viewX, viewY) {
+        return overlay.beginOutsidePress(viewX, viewY)
+    }
+    function moveOutsideBand(viewX, viewY, modifiers) {
+        overlay.moveOutsidePress(viewX, viewY, modifiers)
+    }
+    function endOutsideBand() {
+        overlay.endOutsidePress()
+    }
+    function cancelOutsideBand() {
+        overlay.cancelOutsidePress()
+    }
+
     function semanticTagTitle(rawTag) {
         const normalized = rawTag === undefined || rawTag === null
                 ? ""
@@ -1248,6 +1266,10 @@ Item {
         // A photo drag started with this press. It stays true until the press ends, also when
         // the Escape key ended the drag.
         property bool photoDragRunning: false
+        // A left press in the space around the view runs (beginOutsideBand), and the point of
+        // that press in view coordinates.
+        property bool outsidePressActive: false
+        property point outsidePressOrigin: Qt.point(0, 0)
 
         cursorShape: hoveredIndex >= 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
 
@@ -1371,6 +1393,57 @@ Item {
             const scenePoint = overlay.mapToItem(null, viewX, viewY)
             root.photoDragStarted(item, tileLayer, tileLayer.photoRect(pressedStarIndex),
                                   scenePoint.x, scenePoint.y)
+        }
+
+        function beginOutsidePress(viewX, viewY) {
+            if (pressed || photoDragRunning || outsidePressActive) {
+                return false
+            }
+            outsidePressActive = true
+            outsidePressOrigin = Qt.point(viewX, viewY)
+            pressedDisclosure = -1
+            pressedStar = 0
+            pressedStarIndex = -1
+            photoDragArmed = false
+            dragStart = Qt.point(Math.max(0, Math.min(scroller.width, viewX)),
+                                 Math.max(0, Math.min(scroller.height, viewY)))
+            dragCurrent = dragStart
+            dragStartContentY = layoutContentY()
+            isDragging = false
+            dragAdditive = false
+            return true
+        }
+
+        function moveOutsidePress(viewX, viewY, modifiers) {
+            if (!outsidePressActive) {
+                return
+            }
+            const dx = viewX - outsidePressOrigin.x
+            const dy = viewY - outsidePressOrigin.y
+            if (!isDragging && (dx * dx + dy * dy) > 64) {
+                beginRubberBandDrag(modifiers)
+            }
+            if (isDragging) {
+                dragCurrent = Qt.point(viewX, viewY)
+                applyRubberBandSelection()
+            }
+        }
+
+        function endOutsidePress() {
+            if (!outsidePressActive) {
+                return
+            }
+            outsidePressActive = false
+            if (!isDragging) {
+                root.replaceSelection([])
+                root.selectionAnchorIndex = -1
+            }
+            isDragging = false
+        }
+
+        function cancelOutsidePress() {
+            outsidePressActive = false
+            isDragging = false
         }
 
         function endPhotoDrag(drop) {

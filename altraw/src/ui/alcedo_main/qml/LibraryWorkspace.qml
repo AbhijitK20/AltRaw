@@ -434,7 +434,59 @@ RowLayout {
             border.color: root.colGlassStroke
             clip: true
 
+        // Rubber band from the panel space around the flat photo grid: the side margins and the
+        // space between the header row and the grid. The panel items are above this area, so a
+        // press reaches it only where no item takes the press. A press above the bottom of the
+        // header row starts no band.
+        MouseArea {
+            id: gridMarginBandArea
+            objectName: "libraryGridMarginBandArea"
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            preventStealing: true
+
+            readonly property var grid: appModules.library.grouped ? null : contentViewLoader.item
+            readonly property real bandTop: libraryBrowserColumn.y + libraryHeaderRow.y
+                                            + libraryHeaderRow.height
+            property var bandGrid: null
+
+            onPressed: function(mouse) {
+                const target = grid
+                if (!target || typeof target.beginOutsideBand !== "function" || mouse.y < bandTop) {
+                    mouse.accepted = false
+                    return
+                }
+                const p = mapToItem(target, mouse.x, mouse.y)
+                if (!target.beginOutsideBand(p.x, p.y)) {
+                    mouse.accepted = false
+                    return
+                }
+                bandGrid = target
+            }
+            onPositionChanged: function(mouse) {
+                if (bandGrid) {
+                    const p = mapToItem(bandGrid, mouse.x, mouse.y)
+                    bandGrid.moveOutsideBand(p.x, p.y, mouse.modifiers)
+                }
+            }
+            onReleased: {
+                if (bandGrid) {
+                    const target = bandGrid
+                    bandGrid = null
+                    target.endOutsideBand()
+                }
+            }
+            onCanceled: {
+                if (bandGrid) {
+                    const target = bandGrid
+                    bandGrid = null
+                    target.cancelOutsideBand()
+                }
+            }
+        }
+
         ColumnLayout {
+            id: libraryBrowserColumn
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
@@ -446,6 +498,7 @@ RowLayout {
             spacing: 10
 
             RowLayout {
+                id: libraryHeaderRow
                 Layout.fillWidth: true
                 Layout.preferredHeight: 40
                 // Path of the current collection. A click on a part above the current
