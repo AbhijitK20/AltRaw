@@ -89,9 +89,9 @@ class VulkanSubmissionSplit {
   /// copy measures a bandwidth that a long one does not reach (on the RTX 3080 Laptop GPU a 1 MiB
   /// upload took 0.004 ms, an 88 MiB upload 7.1 ms).
   static constexpr double        kHostCopyNsPerMiB = 1.0e5;
-  /// A band of a key has at most this many times the units of its largest measured band. The cost
-  /// of a row depends on the rows of some kernels (highlight reconstruction, the diffusion decode),
-  /// so an estimate from one row can be low for the next hundred (Iris Xe: 2.4 times).
+  /// A submission has at most this many times the units of a key of its largest measured band. The
+  /// cost of a row depends on the rows of some kernels (highlight reconstruction, the diffusion
+  /// decode), so an estimate from one row can be low for the next hundred (Iris Xe: 2.4 times).
   static constexpr std::uint32_t kBandGrowth       = 4;
   /// The largest @ref Slowdown.
   static constexpr double        kMaxSlowdown      = 4.0;
@@ -131,6 +131,8 @@ class VulkanSubmissionSplit {
   [[nodiscard]] auto Slowdown() const -> double { return slowdown_; }
   /// The units of the largest measured band of @p key, or 0.
   [[nodiscard]] auto MeasuredUnits(const VulkanBandKey& key) const -> std::uint32_t;
+  /// The units of @p key in the bands of the open recording.
+  [[nodiscard]] auto RecordedUnits(const VulkanBandKey& key) const -> std::uint32_t;
   /// The estimated GPU time of the bands of the open recording.
   [[nodiscard]] auto RecordedEstimateNs() const -> double { return recorded_estimate_ns_; }
   /// True when the open recording has room for the two timestamps of a band and the last one.
