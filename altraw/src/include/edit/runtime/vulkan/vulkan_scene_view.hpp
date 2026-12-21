@@ -89,6 +89,25 @@ struct VulkanSceneView {
   return texture;
 }
 
+/**
+ * @brief Gives back the transients that an operation allocated after @p mark, so the memory of the
+ * arena does not grow with the count of Grades and operations (#1615).
+ *
+ * A packed arena only rewinds: every recorded dispatch waits for the writes before it. An exact
+ * arena frees the slabs, so the recorded work is finished first.
+ */
+inline void ReleaseTransientsAfterMark(VulkanRenderDevice&                              device,
+                                       const TransientBufferArena<VulkanBackend>::Mark& mark) {
+  auto& workspace = device.Workspace();
+  auto& arena     = workspace.TransientBuffers();
+  if (arena.allocation_policy() == TransientAllocationPolicy::SessionPacked) {
+    arena.RewindToMark(mark);
+  } else {
+    workspace.Device().SynchronizeRecordedWork(device.CommandContext());
+    arena.ReleaseSlabsAfterMark(mark);
+  }
+}
+
 }  // namespace altraw
 
 #endif  // HAVE_VULKAN

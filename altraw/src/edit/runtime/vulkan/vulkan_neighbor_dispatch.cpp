@@ -106,24 +106,6 @@ void RequireSharpenParams(const GradeNeighborParams& params) {
   }
 }
 
-/**
- * Gives back the transients that a neighborhood operation allocated after @p mark, so the memory
- * of the arena does not grow with the count of Grades and operations (#1615). A packed arena only
- * rewinds: every recorded dispatch waits for the writes before it. An exact arena frees the slabs,
- * so the recorded work is finished first.
- */
-void ReleaseNeighborTransients(VulkanRenderDevice&                              device,
-                               const TransientBufferArena<VulkanBackend>::Mark& mark) {
-  auto& workspace = device.Workspace();
-  auto& arena     = workspace.TransientBuffers();
-  if (arena.allocation_policy() == TransientAllocationPolicy::SessionPacked) {
-    arena.RewindToMark(mark);
-  } else {
-    workspace.Device().SynchronizeRecordedWork(device.CommandContext());
-    arena.ReleaseSlabsAfterMark(mark);
-  }
-}
-
 /// One level of a Clarity pyramid: an R32F plane, or a float2 plane of two values of each texel,
 /// in the transient arena, read by device address.
 struct ClarityPlane {
@@ -245,9 +227,9 @@ void VulkanNeighborOps::DispatchHorizontal(VulkanRenderDevice& device, const Fra
   const std::array<VulkanImageBinding, 2> images = {
       VulkanImageBinding{kernels::kSourceBinding, VulkanSceneImageBinding(backend, source)},
       VulkanImageBinding{kernels::kBlurBinding, &blur}};
-  RecordKernelDispatch(backend, device.CommandContext(), kernels::BlurDescriptor(), images,
-                       PushConstantBytes(push),
-                       WorkgroupsCovering(width, height, kernels::kGroupSize, kernels::kGroupSize));
+  RecordKernelDispatch(
+      backend, device.CommandContext(), kernels::BlurDescriptor(), images, PushConstantBytes(push),
+      WorkgroupsCovering(width, height, kernels::kGroupAlong, kernels::kGroupAcross));
 }
 
 void VulkanNeighborOps::DispatchVerticalApply(
@@ -298,9 +280,9 @@ void VulkanNeighborOps::DispatchVerticalApply(
                          VulkanSceneImageBinding(backend, destination)},
       VulkanImageBinding{kernels::kMixSourceBinding, mix_image},
       VulkanImageBinding{kernels::kMaskBinding, mask_image}};
-  RecordKernelDispatch(backend, device.CommandContext(), kernels::ApplyDescriptor(), images,
-                       PushConstantBytes(push),
-                       WorkgroupsCovering(width, height, kernels::kGroupSize, kernels::kGroupSize));
+  RecordKernelDispatch(
+      backend, device.CommandContext(), kernels::ApplyDescriptor(), images, PushConstantBytes(push),
+      WorkgroupsCovering(width, height, kernels::kGroupAcross, kernels::kGroupAlong));
 }
 
 void VulkanNeighborOps::ExecuteSharpen(VulkanRenderDevice& device, const FrameSceneBinding& src,
@@ -372,7 +354,7 @@ void VulkanNeighborOps::ExecuteSharpen(VulkanRenderDevice& device, const FrameSc
   RecordKernelDispatch(backend, device.CommandContext(), sharpen::ApplyDescriptor(), apply_images,
                        PushConstantBytes(apply),
                        WorkgroupsCovering(width, height, sharpen::kTileEdge, sharpen::kTileEdge));
-  ReleaseNeighborTransients(device, mark);
+  ReleaseTransientsAfterMark(device, mark);
 }
 
 void VulkanNeighborOps::ExecuteClarity(VulkanRenderDevice& device, const FrameSceneBinding& src,
@@ -571,7 +553,7 @@ void VulkanNeighborOps::ExecuteClarity(VulkanRenderDevice& device, const FrameSc
                     static_cast<std::int32_t>(height));
 
   // The planes are free after the apply kernel, so Grade Sharpen reuses their memory.
-  ReleaseNeighborTransients(device, mark);
+  ReleaseTransientsAfterMark(device, mark);
 }
 
 }  // namespace altraw

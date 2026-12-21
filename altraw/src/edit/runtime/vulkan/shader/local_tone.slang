@@ -3,12 +3,17 @@
 
 // The kernel group local_tone (plan #1036, phase VK10): the kernels of
 // opencl/shader/local_tone.cl that the Local Laplacian stage of a Color Grade (Shadows,
-// Highlights) dispatches, and three kernels on device addresses for the zero fill of a plane and
-// the copies between a canonical R32F image and a plane. The names, the bindings, and the push
-// constant layouts are in include/vulkan/vulkan_local_tone_kernels.hpp.
+// Highlights) dispatches, and two kernels for the copies between a canonical R32F image and a
+// plane. The names, the bindings, and the push constant layouts are in
+// include/vulkan/vulkan_local_tone_kernels.hpp.
+//
+// The filter remaps the source around each sample gamma, and takes the Laplacian of each texel from
+// the two samples around its Gaussian value. Level 0 of a remap is a function of the source texel,
+// so no kernel stores it: local_tone_remap_down writes level 1 of all samples from the source, and
+// local_tone_collapse evaluates level 0.
 //
 // A plane is an R32F row-major range of the transient arena; a kernel reads it by its device
-// address. A scene image is a cached RGBA32F storage image or a scene-work member (an RGBA32F
+// address. The layers of a level are one plane for each sample, one after the other. A scene image is a cached RGBA32F storage image or a scene-work member (an RGBA32F
 // row-major buffer): a kernel reads the buffer when its address is not 0, else the image of its
 // binding.
 
@@ -52,49 +57,45 @@ struct PyramidDownPushConstants {
   int      dst_height;
 };
 
-// RemapPushConstants: 48 bytes.
-struct RemapPushConstants {
-  uint64_t source;
-  uint64_t output;
-  int      width;
-  int      height;
-  float    gamma;
-  float    target;
-  float    beta;
-  float    alpha;
+// RemapDownPushConstants: 48 bytes.
+struct RemapDownPushConstants {
+  uint64_t source;   // float plane, level 0
+  uint64_t output;   // the layers of level 1
+  uint64_t samples;  // sample_count records of kSampleFloats floats
+  int      src_width;
+  int      src_height;
+  int      dst_width;
+  int      dst_height;
+  int      sample_count;
   float    sigma;
+};
+
+// LayersDownPushConstants: 40 bytes.
+struct LayersDownPushConstants {
+  uint64_t source;  // the layers of the finer level
+  uint64_t output;  // the layers of the coarser level
+  int      src_width;
+  int      src_height;
+  int      dst_width;
+  int      dst_height;
+  int      sample_count;
   int      pad;
 };
 
-// SelectPushConstants: 88 bytes.
-struct SelectPushConstants {
-  uint64_t source;
-  uint64_t lo;
-  uint64_t lo_coarse;
-  uint64_t hi;
-  uint64_t hi_coarse;
-  uint64_t output;
-  int      width;
-  int      height;
-  int      coarse_width;
-  int      coarse_height;
-  float    gamma_lo;
-  float    gamma_hi;
-  int      first;
-  int      last;
-  int      top;
-  int      pad;
-};
-
-// CollapsePushConstants: 40 bytes.
+// CollapsePushConstants: 72 bytes.
 struct CollapsePushConstants {
-  uint64_t laplacian;
-  uint64_t coarse;
-  uint64_t output;
+  uint64_t source;         // float plane, the Gaussian level of the source
+  uint64_t layers;         // the layers of the level, or 0 at level 0
+  uint64_t coarse_layers;  // the layers of the coarser level, or 0 at the top level
+  uint64_t coarse_result;  // float plane, the result of the coarser level, or 0 at the top level
+  uint64_t output;         // float plane; can be the source plane
+  uint64_t samples;        // sample_count records of kSampleFloats floats
   int      width;
   int      height;
   int      coarse_width;
   int      coarse_height;
+  int      sample_count;
+  float    sigma;
 };
 
 // ApplyPushConstants: 88 bytes.
@@ -112,13 +113,6 @@ struct ApplyPushConstants {
   int      has_mask;         // 1: the mix is multiplied by mask_image
   float    grade_mix;
   int      pad;
-};
-
-// FillPushConstants: 16 bytes.
-struct FillPushConstants {
-  uint64_t plane;
-  uint     count;
-  uint     row_texels;  // the texels of one row of the dispatch
 };
 
 // PlanePushConstants: 16 bytes (the two copies).
@@ -169,16 +163,41 @@ static float4 SceneReadRgbaBilinear(uint64_t buffer, int width, int height, floa
   return Mix4(Mix4(a, b, tx), Mix4(c, d, tx), ty);
 }
 
-static float RemapDelta(float delta, float sigma, float alpha, float beta) {
-  const float magnitude = abs(delta);
-  if (magnitude <= 1.0e-6f) {
-    return 0.0f;
+// A sample record: gamma, target, beta (LlfSample).
+static const uint kSampleFloats = 3u;
+
+// The remap of @p value around the sample (@p gamma, @p target, @p beta): the detail inside sigma
+// keeps its size, the edges beyond it scale by beta.
+static float RemapValue(float value, float gamma, float target, float beta, float sigma) {
+  const float delta = value - gamma;
+  const float edge  = clamp(delta, -sigma, sigma);
+  return target + edge + beta * (delta - edge);
+}
+
+static float RemapSample(uint64_t samples, int sample, float value, float sigma) {
+  float*     record = FloatAt(samples);
+  const uint first  = uint(sample) * kSampleFloats;
+  return RemapValue(value, record[first], record[first + 1u], record[first + 2u], sigma);
+}
+
+static float SampleGamma(uint64_t samples, int sample) {
+  return FloatAt(samples)[uint(sample) * kSampleFloats];
+}
+
+// The lower sample of the pair around @p value; the first or the last pair for a value outside the
+// samples. The gammas have equal steps, so the step gives the pair within one, and the table
+// decides.
+static int SamplePair(uint64_t samples, int sample_count, float value) {
+  const int   last  = sample_count - 2;
+  const float first = SampleGamma(samples, 0);
+  const float range = SampleGamma(samples, sample_count - 1) - first;
+  int         pair  = int(clamp((value - first) / range * float(sample_count - 1), 0.0f, float(last)));
+  if (pair > 0 && value < SampleGamma(samples, pair)) {
+    --pair;
+  } else if (pair < last && value >= SampleGamma(samples, pair + 1)) {
+    ++pair;
   }
-  const float sign = delta < 0.0f ? -1.0f : 1.0f;
-  if (magnitude <= sigma) {
-    return sign * sigma * AlcedoPow(min(magnitude / max(sigma, 1.0e-6f), 1.0f), alpha);
-  }
-  return sign * (sigma + beta * (magnitude - sigma));
+  return pair;
 }
 
 static float2 Transform(float matrix[6], float x, float y) {
@@ -253,55 +272,92 @@ void local_tone_pyr_down(uint3 id: SV_DispatchThreadID, uniform PyramidDownPushC
       PyramidDownAt(push.source, push.src_width, push.src_height, x, y);
 }
 
-// The remap of the source plane around one sample gamma.
+// Level 1 of the remapped source for every sample: the 25 source texels are read once, then each
+// sample remaps and filters them.
 [shader("compute")]
 [numthreads(16, 16, 1)]
-void local_tone_remap(uint3 id: SV_DispatchThreadID, uniform RemapPushConstants push) {
+void local_tone_remap_down(uint3 id: SV_DispatchThreadID, uniform RemapDownPushConstants push) {
   const int x = int(id.x);
   const int y = int(id.y);
-  if (x >= push.width || y >= push.height) {
+  if (x >= push.dst_width || y >= push.dst_height) {
     return;
   }
-  const uint index = uint(y) * uint(push.width) + uint(x);
-  FloatAt(push.output)[index] =
-      push.target +
-      RemapDelta(FloatAt(push.source)[index] - push.gamma, push.sigma, push.alpha, push.beta);
+  float texels[25];
+  float weights[25];
+  for (int ky = -2; ky <= 2; ++ky) {
+    for (int kx = -2; kx <= 2; ++kx) {
+      const int tap = (ky + 2) * 5 + kx + 2;
+      texels[tap] =
+          PyramidPlaneRead(push.source, x * 2 + kx, y * 2 + ky, push.src_width, push.src_height);
+      weights[tap] = PyramidWeight(kx) * PyramidWeight(ky);
+    }
+  }
+  float*     samples     = FloatAt(push.samples);
+  float*     output      = FloatAt(push.output);
+  const uint index       = uint(y) * uint(push.dst_width) + uint(x);
+  const uint layer_count = uint(push.dst_width) * uint(push.dst_height);
+  for (int sample = 0; sample < push.sample_count; ++sample) {
+    const uint  first  = uint(sample) * kSampleFloats;
+    const float gamma  = samples[first];
+    const float target = samples[first + 1u];
+    const float beta   = samples[first + 2u];
+    float       sum    = 0.0f;
+    for (int tap = 0; tap < 25; ++tap) {
+      sum += weights[tap] * RemapValue(texels[tap], gamma, target, beta, push.sigma);
+    }
+    output[uint(sample) * layer_count + index] = sum;
+  }
 }
 
-// The Laplacian of the two samples around the source value, interpolated by the source value;
-// written only where the source value lies between the two gammas (or beyond the first or the
-// last sample).
+// One level down the Gaussian pyramid of every sample; z is the sample.
 [shader("compute")]
 [numthreads(16, 16, 1)]
-void local_tone_select(uint3 id: SV_DispatchThreadID, uniform SelectPushConstants push) {
+void local_tone_layers_down(uint3 id: SV_DispatchThreadID, uniform LayersDownPushConstants push) {
   const int x = int(id.x);
   const int y = int(id.y);
-  if (x >= push.width || y >= push.height) {
+  if (x >= push.dst_width || y >= push.dst_height || int(id.z) >= push.sample_count) {
     return;
   }
-  const uint  index = uint(y) * uint(push.width) + uint(x);
-  const float value = FloatAt(push.source)[index];
-  if (!((push.first != 0 && value <= push.gamma_hi) || (push.last != 0 && value >= push.gamma_lo) ||
-        (value >= push.gamma_lo && value < push.gamma_hi))) {
-    return;
-  }
-  const float t =
-      min(max((value - push.gamma_lo) / max(push.gamma_hi - push.gamma_lo, 1.0e-6f), 0.0f), 1.0f);
-  const float lo = FloatAt(push.lo)[index];
-  const float hi = FloatAt(push.hi)[index];
-  if (push.top != 0) {
-    FloatAt(push.output)[index] = lo + (hi - lo) * t;
-    return;
-  }
-  const float lap_lo =
-      lo - PyramidExpand(push.lo_coarse, push.coarse_width, push.coarse_height, x, y);
-  const float lap_hi =
-      hi - PyramidExpand(push.hi_coarse, push.coarse_width, push.coarse_height, x, y);
-  FloatAt(push.output)[index] = lap_lo + (lap_hi - lap_lo) * t;
+  const uint     source_texels = id.z * uint(push.src_width) * uint(push.src_height);
+  const uint     output_texels = id.z * uint(push.dst_width) * uint(push.dst_height);
+  const uint64_t source        = push.source + uint64_t(source_texels) * 4u;
+  FloatAt(push.output)[output_texels + uint(y) * uint(push.dst_width) + uint(x)] =
+      PyramidDownAt(source, push.src_width, push.src_height, x, y);
 }
 
-// One level up the Laplacian pyramid: the level plus the expand of the coarser result. The
-// Clarity of #1493 joins its two band levels with this kernel.
+// The expand of the coarser result minus the coarser layers of the pair at @p t: the two samples
+// and the result are read at the same texels, so one filter gives the sum of the three expands.
+static float ExpandResultMinusLayers(CollapsePushConstants push, int pair, float t, int x, int y) {
+  float*     result = FloatAt(push.coarse_result);
+  float*     layers = FloatAt(push.coarse_layers);
+  const uint texels = uint(push.coarse_width) * uint(push.coarse_height);
+  const uint lo     = uint(pair) * texels;
+  const uint hi     = lo + texels;
+  float      sum    = 0.0f;
+  for (int ky = -2; ky <= 2; ++ky) {
+    const int sample_y = y - ky;
+    if ((sample_y & 1) != 0) {
+      continue;
+    }
+    const uint row =
+        uint(min(max(sample_y >> 1, 0), push.coarse_height - 1)) * uint(push.coarse_width);
+    for (int kx = -2; kx <= 2; ++kx) {
+      const int sample_x = x - kx;
+      if ((sample_x & 1) != 0) {
+        continue;
+      }
+      const uint  index = row + uint(min(max(sample_x >> 1, 0), push.coarse_width - 1));
+      const float a     = layers[lo + index];
+      const float b     = layers[hi + index];
+      sum += 4.0f * PyramidWeight(kx) * PyramidWeight(ky) * (result[index] - (a + (b - a) * t));
+    }
+  }
+  return sum;
+}
+
+// One level of the result: the Laplacian of the two samples around the source value, interpolated
+// by that value, plus the expand of the coarser result. The top level has no Laplacian and takes
+// the interpolated layers.
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void local_tone_collapse(uint3 id: SV_DispatchThreadID, uniform CollapsePushConstants push) {
@@ -310,10 +366,28 @@ void local_tone_collapse(uint3 id: SV_DispatchThreadID, uniform CollapsePushCons
   if (x >= push.width || y >= push.height) {
     return;
   }
-  const uint index = uint(y) * uint(push.width) + uint(x);
-  FloatAt(push.output)[index] =
-      FloatAt(push.laplacian)[index] +
-      PyramidExpand(push.coarse, push.coarse_width, push.coarse_height, x, y);
+  const uint  index    = uint(y) * uint(push.width) + uint(x);
+  const float value    = FloatAt(push.source)[index];
+  const int   pair     = SamplePair(push.samples, push.sample_count, value);
+  const float gamma_lo = SampleGamma(push.samples, pair);
+  const float gamma_hi = SampleGamma(push.samples, pair + 1);
+  const float t =
+      min(max((value - gamma_lo) / max(gamma_hi - gamma_lo, 1.0e-6f), 0.0f), 1.0f);
+  float lo;
+  float hi;
+  if (push.layers != 0u) {
+    const uint texels = uint(push.width) * uint(push.height);
+    lo                = FloatAt(push.layers)[uint(pair) * texels + index];
+    hi                = FloatAt(push.layers)[uint(pair + 1) * texels + index];
+  } else {
+    lo = RemapSample(push.samples, pair, value, push.sigma);
+    hi = RemapSample(push.samples, pair + 1, value, push.sigma);
+  }
+  float result = lo + (hi - lo) * t;
+  if (push.coarse_result != 0u) {
+    result += ExpandResultMinusLayers(push, pair, t, x, y);
+  }
+  FloatAt(push.output)[index] = result;
 }
 
 // The tone of the working texel by the ratio of the adjusted and the reference log intensity,
@@ -368,18 +442,6 @@ void local_tone_apply_scene(uint3 id: SV_DispatchThreadID, uniform ApplyPushCons
     tone = float4(original.xyz + (tone.xyz - original.xyz) * mix, original.w);
   }
   Float4At(push.working)[index] = tone;
-}
-
-// Zero of each texel of the plane (OpenClBackend::FillDeviceMemory with 0), in rows of
-// row_texels texels.
-[shader("compute")]
-[numthreads(16, 16, 1)]
-void local_tone_fill_zero(uint3 id: SV_DispatchThreadID, uniform FillPushConstants push) {
-  const uint index = id.y * push.row_texels + id.x;
-  if (id.x >= push.row_texels || index >= push.count) {
-    return;
-  }
-  FloatAt(push.plane)[index] = 0.0f;
 }
 
 // The R32F image at binding 2 into the plane (OpenClBackend::CopyImageToDeviceMemory).

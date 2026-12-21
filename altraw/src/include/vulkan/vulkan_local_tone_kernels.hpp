@@ -3,8 +3,8 @@
 
 // The kernel group `local_tone` (src/edit/runtime/vulkan/shader/local_tone.slang): the kernels of
 // the OpenCL program opencl_dag_local_tone (local_tone.cl) that the Local Laplacian stage of a
-// Color Grade dispatches (Shadows, Highlights; phase VK10), and three kernels on device addresses
-// for the zero fill of a plane and the copies between a canonical R32F image and a plane.
+// Color Grade dispatches (Shadows, Highlights; phase VK10), and two kernels for the copies between
+// a canonical R32F image and a plane.
 
 #pragma once
 
@@ -27,16 +27,14 @@ inline constexpr std::string_view kExtract          = "local_tone_extract_scene"
 inline constexpr std::string_view kExtractReference = "local_tone_extract_reference_scene";
 /// One level down the Gaussian pyramid of a plane.
 inline constexpr std::string_view kPyramidDown      = "local_tone_pyr_down";
-/// The remap of the source plane around one sample.
-inline constexpr std::string_view kRemap            = "local_tone_remap";
-/// The Laplacian of two samples, interpolated by the source value.
-inline constexpr std::string_view kSelect           = "local_tone_select";
-/// One level up the Laplacian pyramid.
+/// Level 1 of the remapped source for every sample.
+inline constexpr std::string_view kRemapDown        = "local_tone_remap_down";
+/// One level down the Gaussian pyramid of every sample.
+inline constexpr std::string_view kLayersDown       = "local_tone_layers_down";
+/// One level of the result: the selected Laplacian plus the expand of the coarser result.
 inline constexpr std::string_view kCollapse         = "local_tone_collapse";
 /// The tone of the working scene-work member and the optional (masked) mix.
 inline constexpr std::string_view kApply            = "local_tone_apply_scene";
-/// Zero of each texel of a plane.
-inline constexpr std::string_view kFillZero         = "local_tone_fill_zero";
 /// A canonical R32F image into a plane.
 inline constexpr std::string_view kCopyImageToPlane = "local_tone_copy_image_to_plane";
 /// A plane into a canonical R32F image.
@@ -88,53 +86,52 @@ struct PyramidDownPushConstants {
 };
 static_assert(sizeof(PyramidDownPushConstants) == 32);
 
-/// Push constants of `local_tone_remap` (scalar layout).
-struct RemapPushConstants {
-  VkDeviceAddress source = 0;
-  VkDeviceAddress output = 0;
-  int32_t         width  = 0;
-  int32_t         height = 0;
-  float           gamma  = 0.0F;
-  float           target = 0.0F;
-  float           beta   = 1.0F;
-  float           alpha  = 1.0F;
-  float           sigma  = 0.0F;
-  int32_t         pad    = 0;
-};
-static_assert(sizeof(RemapPushConstants) == 48);
+/// The floats of one sample record in the sample buffer: gamma, target, beta.
+inline constexpr uint32_t kSampleFloats = 3;
 
-/// Push constants of `local_tone_select` (scalar layout).
-struct SelectPushConstants {
-  VkDeviceAddress source        = 0;
-  VkDeviceAddress lo            = 0;
-  VkDeviceAddress lo_coarse     = 0;
-  VkDeviceAddress hi            = 0;
-  VkDeviceAddress hi_coarse     = 0;
-  VkDeviceAddress output        = 0;
-  int32_t         width         = 0;
-  int32_t         height        = 0;
-  int32_t         coarse_width  = 0;
-  int32_t         coarse_height = 0;
-  float           gamma_lo      = 0.0F;
-  float           gamma_hi      = 0.0F;
-  int32_t         first         = 0;
-  int32_t         last          = 0;
-  int32_t         top           = 0;
-  int32_t         pad           = 0;
+/// Push constants of `local_tone_remap_down` (scalar layout).
+struct RemapDownPushConstants {
+  VkDeviceAddress source       = 0;  ///< R32F plane, level 0
+  VkDeviceAddress output       = 0;  ///< One R32F plane of level 1 for each sample
+  VkDeviceAddress samples      = 0;  ///< kSampleFloats floats for each sample
+  int32_t         src_width    = 0;
+  int32_t         src_height   = 0;
+  int32_t         dst_width    = 0;
+  int32_t         dst_height   = 0;
+  int32_t         sample_count = 0;
+  float           sigma        = 0.0F;
 };
-static_assert(sizeof(SelectPushConstants) == 88);
+static_assert(sizeof(RemapDownPushConstants) == 48);
+
+/// Push constants of `local_tone_layers_down` (scalar layout).
+struct LayersDownPushConstants {
+  VkDeviceAddress source       = 0;  ///< One R32F plane of the finer level for each sample
+  VkDeviceAddress output       = 0;  ///< One R32F plane of the coarser level for each sample
+  int32_t         src_width    = 0;
+  int32_t         src_height   = 0;
+  int32_t         dst_width    = 0;
+  int32_t         dst_height   = 0;
+  int32_t         sample_count = 0;
+  int32_t         pad          = 0;
+};
+static_assert(sizeof(LayersDownPushConstants) == 40);
 
 /// Push constants of `local_tone_collapse` (scalar layout).
 struct CollapsePushConstants {
-  VkDeviceAddress laplacian     = 0;
-  VkDeviceAddress coarse        = 0;
-  VkDeviceAddress output        = 0;
+  VkDeviceAddress source        = 0;  ///< R32F plane, the Gaussian level of the source
+  VkDeviceAddress layers        = 0;  ///< The layers of the level, or 0 at level 0
+  VkDeviceAddress coarse_layers = 0;  ///< The layers of the coarser level, or 0 at the top level
+  VkDeviceAddress coarse_result = 0;  ///< The result of the coarser level, or 0 at the top level
+  VkDeviceAddress output        = 0;  ///< R32F plane; can be the source plane
+  VkDeviceAddress samples       = 0;  ///< kSampleFloats floats for each sample
   int32_t         width         = 0;
   int32_t         height        = 0;
   int32_t         coarse_width  = 0;
   int32_t         coarse_height = 0;
+  int32_t         sample_count  = 0;
+  float           sigma         = 0.0F;
 };
-static_assert(sizeof(CollapsePushConstants) == 40);
+static_assert(sizeof(CollapsePushConstants) == 72);
 
 /// Push constants of `local_tone_apply_scene` (scalar layout).
 struct ApplyPushConstants {
@@ -153,15 +150,6 @@ struct ApplyPushConstants {
   int32_t         pad             = 0;
 };
 static_assert(sizeof(ApplyPushConstants) == 88);
-
-/// Push constants of `local_tone_fill_zero` (scalar layout): the texels of the plane in rows of
-/// `row_texels`, so a large plane stays inside the workgroup count limit.
-struct FillPushConstants {
-  VkDeviceAddress plane      = 0;  ///< R32F plane of `count` texels
-  uint32_t        count      = 0;
-  uint32_t        row_texels = 0;
-};
-static_assert(sizeof(FillPushConstants) == 16);
 
 /// Push constants of the two copies (scalar layout).
 struct PlanePushConstants {
@@ -192,12 +180,12 @@ template <class PushConstants>
   return Descriptor<PyramidDownPushConstants>(kPyramidDown, {});
 }
 
-[[nodiscard]] inline auto RemapDescriptor() -> VulkanKernelDescriptor {
-  return Descriptor<RemapPushConstants>(kRemap, {});
+[[nodiscard]] inline auto RemapDownDescriptor() -> VulkanKernelDescriptor {
+  return Descriptor<RemapDownPushConstants>(kRemapDown, {});
 }
 
-[[nodiscard]] inline auto SelectDescriptor() -> VulkanKernelDescriptor {
-  return Descriptor<SelectPushConstants>(kSelect, {});
+[[nodiscard]] inline auto LayersDownDescriptor() -> VulkanKernelDescriptor {
+  return Descriptor<LayersDownPushConstants>(kLayersDown, {});
 }
 
 [[nodiscard]] inline auto CollapseDescriptor() -> VulkanKernelDescriptor {
@@ -207,10 +195,6 @@ template <class PushConstants>
 [[nodiscard]] inline auto ApplyDescriptor() -> VulkanKernelDescriptor {
   return Descriptor<ApplyPushConstants>(kApply, {{kSceneBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
                                                  {kMaskBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
-}
-
-[[nodiscard]] inline auto FillZeroDescriptor() -> VulkanKernelDescriptor {
-  return Descriptor<FillPushConstants>(kFillZero, {});
 }
 
 [[nodiscard]] inline auto CopyImageToPlaneDescriptor() -> VulkanKernelDescriptor {
@@ -223,12 +207,11 @@ template <class PushConstants>
                                         {{kPlaneBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
 }
 
-/// The descriptors of the ten kernels of the group, for the kernel catalog.
-[[nodiscard]] inline auto AllDescriptors() -> std::array<VulkanKernelDescriptor, 10> {
-  return {ExtractDescriptor(),         ExtractReferenceDescriptor(), PyramidDownDescriptor(),
-          RemapDescriptor(),           SelectDescriptor(),           CollapseDescriptor(),
-          ApplyDescriptor(),           FillZeroDescriptor(),         CopyImageToPlaneDescriptor(),
-          CopyPlaneToImageDescriptor()};
+/// The descriptors of the nine kernels of the group, for the kernel catalog.
+[[nodiscard]] inline auto AllDescriptors() -> std::array<VulkanKernelDescriptor, 9> {
+  return {ExtractDescriptor(),   ExtractReferenceDescriptor(), PyramidDownDescriptor(),
+          RemapDownDescriptor(), LayersDownDescriptor(),       CollapseDescriptor(),
+          ApplyDescriptor(),     CopyImageToPlaneDescriptor(), CopyPlaneToImageDescriptor()};
 }
 
 }  // namespace altraw::vulkan::local_tone_kernels

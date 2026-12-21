@@ -267,20 +267,22 @@ struct FakeToneOps {
   static void PyramidDown(FakeToneDevice&, int, int, const LocalToneDecision&, int) {
     log.emplace_back("pyr-down");
   }
-  static void FillZero(FakeToneDevice&, int) { log.emplace_back("fill"); }
-  static void Remap(FakeToneDevice&, int, int, const LocalToneDecision&,
-                    const local_tone_mapping::LlfSample&, float) {
+  static void UploadSamples(FakeToneDevice&, const NodeId&,
+                            const std::vector<local_tone_mapping::LlfSample>&) {
+    log.emplace_back("samples");
+  }
+  static void RemapDown(FakeToneDevice&, const NodeId&, int, int, const LocalToneDecision&,
+                        std::size_t, float) {
     log.emplace_back("remap");
     if (throw_on_remap) {
       throw std::runtime_error("FakeLocalTone: injected remap failure");
     }
   }
-  static void Select(FakeToneDevice&, int, int, int, int, int, int, const LocalToneDecision&, int,
-                     const local_tone_mapping::LlfSample&, const local_tone_mapping::LlfSample&,
-                     bool, bool, bool) {
-    log.emplace_back("select");
+  static void LayersDown(FakeToneDevice&, int, int, const LocalToneDecision&, int, std::size_t) {
+    log.emplace_back("layers-down");
   }
-  static void Collapse(FakeToneDevice&, int, int, int, const LocalToneDecision&, int) {
+  static void Collapse(FakeToneDevice&, const NodeId&, int, int, int, int, int,
+                       const LocalToneDecision&, int, std::size_t, float) {
     log.emplace_back("collapse");
   }
   static void ApplyAdjustedAndMix(FakeToneDevice&, const FrameSceneBinding&,

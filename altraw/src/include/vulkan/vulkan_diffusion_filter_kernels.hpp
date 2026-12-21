@@ -35,13 +35,15 @@ inline constexpr std::string_view kMixScene           = "diffusion_filter_mix_sc
 inline constexpr uint32_t         kGroupSize          = 16;
 /// The RGBA32F storage image of a cached scene; a dummy when the scene is a buffer.
 inline constexpr uint32_t         kSceneBinding       = 0;
-/// The RGBA32F storage image that a kernel writes (a level, or the scene output image).
+/// The RGBA32F storage image of the scene output; a dummy when the output is a buffer.
 inline constexpr uint32_t         kOutputBinding      = 1;
-/// The RGBA32F storage image that a kernel samples: the finer level of the downsample, the
+/// The RGBA16F storage image that a kernel reads: the finer level of the downsample, the
 /// coarser level of the upsample, the scatter image of the mix.
 inline constexpr uint32_t         kCoarseBinding      = 2;
-/// The RGBA32F storage image of the own level of the upsample.
+/// The RGBA16F storage image of the own level of the upsample.
 inline constexpr uint32_t         kLevelBinding       = 3;
+/// The RGBA16F storage image of the level that a kernel writes.
+inline constexpr uint32_t         kLevelOutputBinding = 4;
 
 /// Push constants of `diffusion_filter_decode_scene_rgba32f` (scalar layout).
 struct DecodePushConstants {
@@ -117,20 +119,20 @@ template <class PushConstants>
 [[nodiscard]] inline auto ReduceBoostDescriptor() -> VulkanKernelDescriptor {
   return Descriptor<ReducePushConstants>(kReduceBoost,
                                          {{kSceneBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
-                                          {kOutputBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
+                                          {kLevelOutputBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
 }
 
 [[nodiscard]] inline auto DownsampleDescriptor() -> VulkanKernelDescriptor {
-  return Descriptor<DownsamplePushConstants>(kDownsample,
-                                             {{kOutputBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
-                                              {kCoarseBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
+  return Descriptor<DownsamplePushConstants>(
+      kDownsample, {{kCoarseBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
+                    {kLevelOutputBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
 }
 
 [[nodiscard]] inline auto UpsampleAccumulateDescriptor() -> VulkanKernelDescriptor {
-  return Descriptor<UpsamplePushConstants>(kUpsampleAccumulate,
-                                           {{kOutputBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
-                                            {kCoarseBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
-                                            {kLevelBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
+  return Descriptor<UpsamplePushConstants>(
+      kUpsampleAccumulate, {{kCoarseBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
+                            {kLevelBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
+                            {kLevelOutputBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
 }
 
 [[nodiscard]] inline auto MixSceneDescriptor() -> VulkanKernelDescriptor {

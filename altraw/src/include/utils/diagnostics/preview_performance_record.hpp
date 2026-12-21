@@ -55,7 +55,6 @@ enum class PreviewSubStageKind : std::uint8_t {
   LlfExtract,
   LlfPyramid,
   LlfRemap,
-  LlfSelect,
   LlfCollapse,
   LlfApply,
   LlfSampleCanonical,
@@ -312,8 +311,6 @@ struct PreviewGpuSampleTarget {
       return "llf_pyramid";
     case PreviewSubStageKind::LlfRemap:
       return "llf_remap";
-    case PreviewSubStageKind::LlfSelect:
-      return "llf_select";
     case PreviewSubStageKind::LlfCollapse:
       return "llf_collapse";
     case PreviewSubStageKind::LlfApply:
