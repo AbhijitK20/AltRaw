@@ -173,6 +173,14 @@ void PipelineExecutor::ReleaseBinding() {
 #endif
 }
 
+void PipelineExecutor::ReleaseInteractiveGpuCaches() {
+#ifdef HAVE_VULKAN
+  if (vulkan_renderers_.interactive) {
+    vulkan_renderers_.interactive->ReleaseDeviceResources();
+  }
+#endif
+}
+
 void PipelineExecutor::ReleaseAiDenoiseSession() { ai_denoise_->Release(); }
 
 auto PipelineExecutor::DeviceResourceBytes() const -> std::size_t {

@@ -208,6 +208,10 @@ class PipelineExecutor {
    */
   void               ReleaseBinding();
 
+  /// Free the editor's GPU caches without losing the geometry used by mask presentation.
+  /// The caller holds GetRenderLock() or has exclusive access.
+  void               ReleaseInteractiveGpuCaches();
+
   /**
    * @brief End the AI Denoise model session and free its device memory (integration plan, 2.3):
    *        the editor GPU release and the editor close call it after @ref ReleaseBinding. The

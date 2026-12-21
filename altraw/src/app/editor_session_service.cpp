@@ -3114,6 +3114,7 @@ auto EditorSessionService::RenderAiMaskAnalysisImage(EditorAiMaskAnalysisContent
   request.image_load_request_id = lifecycle_.active_image_load_request();
   request.snapshots             = {std::move(analysis)};
   request.geometry              = MakeAiMaskAnalysisRenderRequest();
+  request.release_gpu_caches_after_download = true;
   // The port calls the completion only for an accepted job; a refused job keeps it here.
   auto shared_completion = std::make_shared<EditorAiMaskAnalysisCompletion>(std::move(on_complete));
   const auto job_id      = dependencies_.images->ScheduleImages(
