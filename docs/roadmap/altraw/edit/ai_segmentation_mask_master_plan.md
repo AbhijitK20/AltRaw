@@ -86,6 +86,7 @@ decision.
 | D22 | 2026-10-23. S3OD stays loaded from model load to unload, because Subject, Background, and People all use it. This closes the S3OD residency item of section 8.2.6. |
 | D23 | 2026-10-24 ([#522](https://github.com/zidage/AlcedoStudio/issues/522)). The host upsamples an S3OD alpha grid to the session image with a joint bilateral filter guided by the analysis image. The S3OD alpha is almost binary, and a bilinear upscale of about 4x kept the grid steps; a smoothing of the grid alone did not remove the long steps of near-vertical and near-horizontal edges. A pixel near an edge takes the mean of its 4 x 4 nearest cells, weighted by the distance (sigma 1 cell) and by the color difference to the cell in the guide (sigma 0.7 times the color standard deviation of the window, so low-contrast edges also separate). The guide is the analysis image smoothed by 1 pixel. The result is steepened around 0.5 by half the upscale factor. The guide moves the edge by at most about 1 grid cell, inside the grid uncertainty; this is not the edge refinement that U3 removed. Release cost on a 2729 x 4096 analysis image: about 20 ms per conversion, plus about 50 ms once per session for the guide. Changed on 2026-10-26 by SM3.E decision S9 (#537): the Sky alpha of the sky head uses the same upsampling with a gain of 1, so its partial alpha at fine structures stays. |
 | D24 | 2026-10-26 ([#536](https://github.com/zidage/AlcedoStudio/issues/536), [#537](https://github.com/zidage/AlcedoStudio/issues/537), [#538](https://github.com/zidage/AlcedoStudio/issues/538)). Sky uses the fine sky head of the lab (lab issue 10, U17, U18) on every backend: `sky_head.onnx` (ONNX Runtime) or `sky_head.mlmodelc` (Core ML, float32, since #538) reads the three encoder outputs and the encoder input and gives a 1024 x 1024 sky alpha of the stretched image. Sky is found when at least 0.05 % of the alpha values are >= 0.5. Sky returns this alpha with the whole-image box. On the MaSS13K test split the head has IoU 0.875 against 0.642 of the MVP Sky and keeps the sky between branches. The MVP Sky (people and sky head regions, SAM 2.1 decoder, R8 union) and its `BINARY` result are removed (#538). Plan: [SM3.E](ai_segmentation_mask/phase_sm3e_fine_sky_head_plan.md). |
+| D25 | 2026-12-21 ([#1647](https://github.com/zidage/AlcedoStudio/issues/1647)). `LoadSegmentationModels` checks the model set (`model_set.json`, the head thresholds, and the five model files) and loads no model. Each model loads at the first request that needs it and stays loaded until the unload: Subject and Background load only S3OD; a click, box, or stroke loads the encoder and the decoder; Sky loads the encoder and the sky head; People loads the encoder, the people and sky head, and S3OD. The session start keeps the pixels and runs no model; the image embedding, the People list, and each task result are computed once per image at the first request that needs them. On DirectML the decoder loads the session of a click; the sessions of the other point counts load at their first decode. A failed load fails the request with `AI_ERROR_MODEL_NOT_READY` and the load error; the next request loads again. The host adds the load and start timeouts to the first call that can load a model or encode the image. Release sidecar on the RTX 3080 Laptop, without the editor: the load, start, and first Subject mask took 1.6 to 2.6 s instead of 4.7 to 6.2 s, with 326 instead of 951 MiB of dedicated GPU memory; the first click took 1.9 to 2.3 s, with the encoder and decoder loads. The masks are bit-identical. S3OD stays loaded from its first request to the unload (D22). |
 
 ### 1.3 Proposed decisions that need user approval
 
@@ -312,7 +313,7 @@ Viewport pointer (QML)
   -> EditorMaskCreationAdapter
   -> MaskEditGeometry::MapItemToReference          normalized ReferenceSpace
   -> AI Mask tool controller (app layer)
-       ├─ open: sidecar LoadSegmentationModels (SAM 2.1 tiny; SM3.C adds the head and S3OD)
+       ├─ open: sidecar LoadSegmentationModels (checks the set; each model loads at first use, D25)
        ├─ start: analysis render (ReferenceSpace, no crop, no rotation)
        │    -> sidecar StartSegmentationSession(image) -> image embedding stays in the sidecar
        ├─ stroke, click, or box: sidecar DecodeSegmentationPrompt(session, prompts, mask_input)
@@ -470,7 +471,9 @@ differ):
 - On DirectML, a decoder session runs only the point count of its first run at about 10.5 ms; other
   counts take 22 to 34 ms. Padding to a fixed point count breaks the masks. One session per point
   count gives 12 ms at about 90 MB each (E3). SM3.B implements one session for each of the
-  counts 1, 2, and 4 and one general session, each run at load (SM3.B plan, decision B3).
+  counts 1, 2, and 4 and one general session, each run twice when it loads (SM3.B plan,
+  decision B3). Since D25 the session of a click loads with the decoder and the other sessions
+  load at their first decode.
 - Core ML prepares the decoder again for each new point count on the GPU (about 52 ms); on the CPU
   the decoder takes about 30 ms per call. Keep all Core ML calls of one model on one thread.
 - Decoder mask selection: one point without a box (a click) returns the token 1 to 3 with the best
