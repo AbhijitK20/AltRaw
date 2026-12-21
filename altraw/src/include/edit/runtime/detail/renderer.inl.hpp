@@ -458,7 +458,9 @@ auto Renderer<Backend>::RenderImageOnce(const PipelineGraphSnapshot&        snap
   }
   std::optional<CurveInputHistogramRecord> histogram;
   if (request.curve_input_histogram.has_value()) {
-    histogram.emplace(CurveInputHistogramRecord{request.curve_input_histogram->grade_id});
+    histogram.emplace(
+        CurveInputHistogramRecord{.grade_id = request.curve_input_histogram->grade_id,
+                                  .with_map = request.curve_input_histogram->with_map});
   }
   // The copies of the histogram for the host, recorded before the frame is presented.
   std::optional<decltype(QueueCurveInputHistogramRead(

@@ -98,6 +98,12 @@ auto VectorscopePoint(const QRectF& square, float cb, float cr, int gain) -> QPo
           square.center().y() - static_cast<qreal>(cr) * scale};
 }
 
+/// The byte of @p value in [0, 1], rounded to the nearest one. The plot images convert more than
+/// 100,000 values for each scope update on the GUI thread, so the conversion has no library call.
+auto UnitToByte(float value) -> int {
+  return static_cast<int>(std::min(std::max(value, 0.0f), 1.0f) * 255.0f + 0.5f);
+}
+
 /// R, G, B of the display color at @p cb, @p cr with luma 0.5 and the weights @p luma, scaled so
 /// that the largest component is 1: the hue of a Vectorscope cell. A neutral cell is white.
 auto VectorscopeCellHue(float cb, float cr, const altraw::ScopeVectorscopeLuma& luma)
@@ -108,7 +114,7 @@ auto VectorscopeCellHue(float cb, float cr, const altraw::ScopeVectorscopeLuma& 
   const float          green = (kLuma - luma.red * red - luma.blue * blue) /
                       std::max(1.0f - luma.red - luma.blue, 1e-3f);
   std::array<float, 3> rgb   = {std::max(red, 0.0f), std::max(green, 0.0f), std::max(blue, 0.0f)};
-  const float          peak  = std::max({rgb[0], rgb[1], rgb[2], 1e-3f});
+  const float          peak  = std::max(std::max(rgb[0], rgb[1]), std::max(rgb[2], 1e-3f));
   for (float& component : rgb) {
     component /= peak;
   }
@@ -469,41 +475,41 @@ void EditorScopeItem::rebuild_waveform_image(const altraw::ScopeWaveformRenderDa
   const auto blue_chroma =
       parade ? tint_rgb(histogram_blue_color_) : TintChroma(histogram_blue_color_);
 
-  QImage     image(waveform.width, waveform.height, QImage::Format_ARGB32_Premultiplied);
+  // A cell is empty when the density of every channel is at or below this value (the square of
+  // the smallest visible density root). Most cells are empty, so the test comes before the roots.
+  constexpr float kEmptyDensity = 0.008f * 0.008f;
+  const auto      root          = [](float value) { return std::sqrt(std::min(value, 1.0f)); };
+
+  QImage          image(waveform.width, waveform.height, QImage::Format_ARGB32_Premultiplied);
   image.fill(Qt::transparent);
+  const float* cell = waveform.rgba.data();
   for (int y = 0; y < waveform.height; ++y) {
     auto* scanline = reinterpret_cast<QRgb*>(image.scanLine(y));
-    for (int x = 0; x < waveform.width; ++x) {
-      const size_t index =
-          (static_cast<size_t>(y) * static_cast<size_t>(waveform.width) + static_cast<size_t>(x)) *
-          4U;
-      const std::array<float, 3> density = {
-          std::sqrt(std::clamp(waveform.rgba[index], 0.0f, 1.0f)),
-          std::sqrt(std::clamp(waveform.rgba[index + 1U], 0.0f, 1.0f)),
-          std::sqrt(std::clamp(waveform.rgba[index + 2U], 0.0f, 1.0f))};
-      const float peak = std::max({density[0], density[1], density[2]});
-      if (peak <= 0.008f) {
-        scanline[x] = qRgba(0, 0, 0, 0);
+    for (int x = 0; x < waveform.width; ++x, cell += 4) {
+      const float peak_density = std::max(cell[0], std::max(cell[1], cell[2]));
+      if (!(peak_density > kEmptyDensity)) {
         continue;
       }
-
-      std::array<float, 3> mixed = {};
-      for (size_t component = 0; component < mixed.size(); ++component) {
-        mixed[component] = red_chroma[component] * density[0] +
-                           green_chroma[component] * density[1] +
-                           blue_chroma[component] * density[2];
-      }
+      const float red    = root(cell[0]);
+      const float green  = root(cell[1]);
+      const float blue   = root(cell[2]);
+      const float peak   = std::max(red, std::max(green, blue));
+      const auto  mix_of = [&](size_t component) {
+        return red_chroma[component] * red + green_chroma[component] * green +
+               blue_chroma[component] * blue;
+      };
+      const float mixed_red   = mix_of(0);
+      const float mixed_green = mix_of(1);
+      const float mixed_blue  = mix_of(2);
       // The waveform scales the mix to full brightness; the parade keeps the tint as it is (the
       // density-weighted mean of the tints, one tint in a cell of one channel).
       const float color_peak =
-          parade ? std::max(density[0] + density[1] + density[2], 0.001f)
-                 : std::max({mixed[0], mixed[1], mixed[2], 0.001f});
-      const auto  to_byte    = [color_peak](float value) {
-        return std::clamp(static_cast<int>(std::lround(value / color_peak * 255.0f)), 0, 255);
-      };
-      const int alpha = std::clamp(static_cast<int>(std::lround(peak * 210.0f)), 1, 210);
+          parade ? red + green + blue : std::max(mixed_red, std::max(mixed_green, mixed_blue));
+      const float scale = 1.0f / std::max(color_peak, 0.001f);
+      const int   alpha = std::max(static_cast<int>(peak * 210.0f + 0.5f), 1);
       scanline[x] =
-          qPremultiply(qRgba(to_byte(mixed[0]), to_byte(mixed[1]), to_byte(mixed[2]), alpha));
+          qPremultiply(qRgba(UnitToByte(mixed_red * scale), UnitToByte(mixed_green * scale),
+                             UnitToByte(mixed_blue * scale), alpha));
     }
   }
   waveform_image_ = std::move(image);
@@ -534,14 +540,14 @@ void EditorScopeItem::rebuild_vectorscope_image(
         continue;
       }
       // Each cell shows the hue it stands for, so a trace reads as the colors of the photograph.
-      const auto hue     = VectorscopeCellHue(static_cast<float>(x) / last - 0.5f, cr, vectorscope.luma);
-      const auto to_byte = [](float value) {
-        return std::clamp(static_cast<int>(std::lround(value * 255.0f)), 0, 255);
-      };
-      const int alpha = std::clamp(
-          static_cast<int>(std::lround(density * static_cast<float>(kVectorscopeTraceAlpha))), 1,
-          kVectorscopeTraceAlpha);
-      scanline[x] = qPremultiply(qRgba(to_byte(hue[0]), to_byte(hue[1]), to_byte(hue[2]), alpha));
+      const auto hue =
+          VectorscopeCellHue(static_cast<float>(x) / last - 0.5f, cr, vectorscope.luma);
+      const int alpha =
+          std::max(static_cast<int>(
+                       std::min(density, 1.0f) * static_cast<float>(kVectorscopeTraceAlpha) + 0.5f),
+                   1);
+      scanline[x] =
+          qPremultiply(qRgba(UnitToByte(hue[0]), UnitToByte(hue[1]), UnitToByte(hue[2]), alpha));
     }
   }
   vectorscope_image_ = std::move(image);

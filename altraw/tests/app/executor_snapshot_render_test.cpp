@@ -418,13 +418,14 @@ TEST_F(ExecutorSnapshotRenderTest, InteractiveRenderGivesTheCurveInputHistogramT
   auto       sink     = std::make_shared<RecordingHistogramSink>();
   const auto grade_id = loaded.source->Document().PrimaryGrade()->Id();
 
-  const auto render   = [&](const NodeId& requested) -> std::vector<CurveInputHistogram> {
+  const auto render   = [&](const NodeId& requested,
+                          bool          with_map = true) -> std::vector<CurveInputHistogram> {
     auto request                               = MakeRequest(executor, RenderCases().front());
     request.submission.metadata.image_identity = 77;
     request.submission.metadata.session_epoch  = 5;
     request.submission.metadata.presentation_request_id = 9;
     if (!requested.Empty()) {
-      request.curve_input_histogram = CurveInputHistogramRequest{requested, sink};
+      request.curve_input_histogram = CurveInputHistogramRequest{requested, sink, with_map};
     }
     const auto snapshot = loaded.source->Freeze();
     EXPECT_FALSE(RenderPixels(*executor, *snapshot, loaded.input, request).empty());
@@ -454,6 +455,13 @@ TEST_F(ExecutorSnapshotRenderTest, InteractiveRenderGivesTheCurveInputHistogramT
   }
   EXPECT_EQ(RendererStats(*executor, ExecutorRole::Interactive).pass.curve_input_histogram_execute,
             before.pass.curve_input_histogram_execute + 1);
+
+  // A request without the map gives the same counts and no map.
+  EXPECT_NE(histogram.input_map, nullptr);
+  const auto without_map = render(grade_id, false);
+  EXPECT_EQ(counts_of(without_map), histogram.counts);
+  ASSERT_EQ(without_map.size(), 1U);
+  EXPECT_EQ(without_map.front().input_map, nullptr);
 
   auto* curve = dynamic_cast<CurveModel*>(
       loaded.source->Document().PrimaryGrade()->FindAdjustmentByType(type_ids::Curve()));

@@ -73,8 +73,8 @@ class EditorCurveHistogramController final : public PlotHistogramSource {
     return histogram_;
   }
 
-  /// Curve input map of the current histogram; null without one, or when the backend writes no
-  /// map.
+  /// Curve input map of the current histogram; null without one, and for a frame of a drag while
+  /// no sample reads it (@ref SetReadsMapOfDragFrames).
   [[nodiscard]] auto input_map() const -> const std::shared_ptr<const altraw::CurveInputMap>& {
     return input_map_;
   }
@@ -87,6 +87,11 @@ class EditorCurveHistogramController final : public PlotHistogramSource {
 
   /// Grade and receiver to show while active with a Grade; nullopt otherwise.
   [[nodiscard]] auto request() const -> std::optional<altraw::CurveInputHistogramRequest>;
+
+  /// Whether the frames of a drag bring the curve input map too: while the color probe shows a
+  /// sample, its values follow the drag. The settled frame always brings the map, so a change
+  /// needs no render.
+  void               SetReadsMapOfDragFrames(bool reads);
 
   /// Receiver of the render results. Thread-safe; it stays valid after this object is destroyed
   /// and then drops what it receives.

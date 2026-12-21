@@ -109,6 +109,14 @@ auto EditorSessionRenderController::MakeRenderIntent(const EditorRenderCommand& 
     }
     if (!intent.comparison_frame) {
       intent.curve_input_histogram = curve_input_histogram_;
+      // The settled frame after a drag always has the map, so a receiver that reads no map now
+      // gets one before the pointer can reach the photo. Other interactive frames have no
+      // settled frame after them.
+      if (intent.curve_input_histogram &&
+          command.reason == EditorRenderReason::InteractiveAdjustment) {
+        intent.curve_input_histogram->with_map =
+            intent.curve_input_histogram->sink->ReadsMapOfDragFrames();
+      }
       // The point is UV over the edit frame: a frame of the uncropped source (Geometry panel)
       // does not sample it.
       if (pipeline_point_sample_ != nullptr && !pipeline_point_sample_->Delivered() &&

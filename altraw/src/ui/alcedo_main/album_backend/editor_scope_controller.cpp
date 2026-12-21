@@ -666,27 +666,29 @@ void EditorScopeController::scheduleSnapshotRefresh(int slot) {
 
   const auto                      analyzer          = tap.analyzer;
   const auto                      refresh_in_flight = tap.refresh_in_flight;
+  const auto                      shown_generation  = tap.snapshot.generation;
   QPointer<EditorScopeController> receiver(this);
-  scope_pool_.start([slot, analyzer, scope_frame, request, submit_new_frame,
+  scope_pool_.start([slot, analyzer, scope_frame, request, submit_new_frame, shown_generation,
                      expected_image_identity, expected_session_epoch, expected_request_revision,
                      refresh_in_flight, receiver]() {
     altraw::ScopeRenderSnapshot next_snapshot;
     try {
-      // Collect the latest completed output for the current image first; the
-      // frame submitted below completes on a later tick, so a tick that only
-      // submits must not drop an already-finished result.
-      const auto output = analyzer->GetLatestOutput();
-      if (output.generation != 0) {
-        next_snapshot = altraw::ReadScopeRenderSnapshot(output);
-      }
+      // An analyzer that completes the submitted frame at once gives its output in this task. The
+      // output of one that completes later comes with a later tick, which submits nothing.
       if (submit_new_frame) {
         analyzer->SubmitFrame(scope_frame, request);
+      }
+      // The output that the plots already show is not read again, so a photo at rest costs only
+      // this check at each tick.
+      const auto output = analyzer->GetLatestOutput();
+      if (output.generation != 0 && output.generation != shown_generation) {
+        next_snapshot = altraw::ReadScopeRenderSnapshot(output);
       }
     } catch (...) {
       next_snapshot = {};
     }
 
-    if (!receiver) {
+    if (!receiver || next_snapshot.generation == 0) {
       refresh_in_flight->store(false);
       return;
     }
@@ -695,7 +697,7 @@ void EditorScopeController::scheduleSnapshotRefresh(int slot) {
         [slot, receiver, next_snapshot = std::move(next_snapshot), expected_image_identity,
          expected_session_epoch, expected_request_revision, refresh_in_flight]() mutable {
           refresh_in_flight->store(false);
-          if (!receiver || next_snapshot.generation == 0) {
+          if (!receiver) {
             return;
           }
           (void)receiver->publishSnapshot(slot, std::move(next_snapshot), expected_image_identity,

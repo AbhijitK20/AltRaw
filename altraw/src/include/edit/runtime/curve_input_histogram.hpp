@@ -246,9 +246,8 @@ struct CurveInputHistogram {
   /// kCurveInputHistogramValueCount counts (red, green, blue). Empty when the render did not
   /// evaluate the Color Grade: the plan does not have it.
   std::vector<std::uint32_t>           counts;
-  /// The curve input map of the same samples; null when the backend writes no map (CUDA,
-  /// OpenCL) or the render did not evaluate the Color Grade. Shared, so a copy of the result is
-  /// cheap.
+  /// The curve input map of the same samples; null when the request asked for none or the render
+  /// did not evaluate the Color Grade. Shared, so a copy of the result is cheap.
   std::shared_ptr<const CurveInputMap> input_map = nullptr;
 
   [[nodiscard]] auto                   Evaluated() const -> bool { return !counts.empty(); }
@@ -263,7 +262,12 @@ struct CurveInputHistogram {
 class ICurveInputHistogramSink {
  public:
   virtual ~ICurveInputHistogramSink()                                    = default;
-  virtual void PublishCurveInputHistogram(CurveInputHistogram histogram) = 0;
+  virtual void               PublishCurveInputHistogram(CurveInputHistogram histogram) = 0;
+
+  /// Whether the receiver reads the curve input map of the frames of a drag. False leaves the map
+  /// out of these frames: it is 8 bytes per sample, and each frame copies it to the
+  /// host. The settled frame after the drag always has the map. Any thread can call it.
+  [[nodiscard]] virtual auto ReadsMapOfDragFrames() const -> bool { return true; }
 };
 
 /**
@@ -277,6 +281,8 @@ class ICurveInputHistogramSink {
 struct CurveInputHistogramRequest {
   NodeId                                    grade_id;
   std::shared_ptr<ICurveInputHistogramSink> sink;
+  /// Whether the result also has the curve input map.
+  bool                                      with_map               = true;
 
   auto operator==(const CurveInputHistogramRequest&) const -> bool = default;
 };
@@ -290,6 +296,8 @@ struct CurveInputHistogramRequest {
  */
 struct CurveInputHistogramRecord {
   NodeId                            grade_id;
+  /// Whether the grade pass also writes the curve input map.
+  bool                              with_map     = true;
   bool                              recorded     = false;
   std::uint64_t                     sample_count = 0;
   /// Set when the grade pass also wrote the curve input map (CurveInputMapId).

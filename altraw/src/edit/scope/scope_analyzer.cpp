@@ -7,7 +7,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
-#include <limits>
 #include <utility>
 #include <vector>
 
@@ -184,46 +183,29 @@ auto AverageTailRatio(const std::vector<uint32_t>& counts, int bins, int tail_bi
   return max_ratio;
 }
 
-auto NormalizeWaveformToUnitRange(const std::vector<float>& rgba, int width, int height)
+auto NormalizeWaveformCountsToUnitRange(const std::vector<uint32_t>& rgba, int width, int height)
     -> ScopeWaveformRenderData {
   ScopeWaveformRenderData data;
-  if (width <= 0 || height <= 0 ||
-      rgba.size() < static_cast<size_t>(width) * static_cast<size_t>(height) * 4U) {
+  const size_t            value_count =
+      width > 0 && height > 0 ? static_cast<size_t>(width) * static_cast<size_t>(height) * 4U : 0U;
+  if (value_count == 0U || rgba.size() < value_count) {
     return data;
   }
 
-  float        max_value   = 0.0f;
-  const size_t pixel_count = static_cast<size_t>(width) * static_cast<size_t>(height);
-  for (size_t pixel = 0; pixel < pixel_count; ++pixel) {
-    const size_t index = pixel * 4U;
-    max_value          = std::max({max_value, rgba[index], rgba[index + 1U], rgba[index + 2U]});
+  // The highest count of the three channels. The fourth count of a cell is not a channel.
+  uint32_t peak = 1U;
+  for (size_t i = 0; i < value_count; i += 4U) {
+    peak = std::max(peak, std::max(rgba[i], std::max(rgba[i + 1U], rgba[i + 2U])));
   }
-  if (max_value <= std::numeric_limits<float>::epsilon()) {
-    max_value = 1.0f;
-  }
-
-  data.width  = width;
-  data.height = height;
-  data.rgba.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4U, 0.0f);
-  for (size_t i = 0; i < data.rgba.size(); ++i) {
-    data.rgba[i] = std::clamp(rgba[i] / max_value, 0.0f, 1.0f);
+  const float scale = 1.0f / static_cast<float>(peak);
+  data.width        = width;
+  data.height       = height;
+  data.rgba.resize(value_count);
+  for (size_t i = 0; i < value_count; ++i) {
+    data.rgba[i] = std::min(static_cast<float>(rgba[i]) * scale, 1.0f);
   }
   data.valid = true;
   return data;
-}
-
-auto NormalizeWaveformCountsToUnitRange(const std::vector<uint32_t>& rgba, int width, int height)
-    -> ScopeWaveformRenderData {
-  if (width <= 0 || height <= 0 ||
-      rgba.size() < static_cast<size_t>(width) * static_cast<size_t>(height) * 4U) {
-    return {};
-  }
-
-  std::vector<float> waveform(rgba.size(), 0.0f);
-  for (size_t i = 0; i < rgba.size(); ++i) {
-    waveform[i] = static_cast<float>(rgba[i]);
-  }
-  return NormalizeWaveformToUnitRange(waveform, width, height);
 }
 
 /// Bytes of the packed RGBA8 Overview of @p output; 0 without a size.
