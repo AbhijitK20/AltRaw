@@ -63,6 +63,8 @@ auto PipelineCacheFolderOfProcess() -> ProcessPipelineCacheFolder& {
 // headers and their name macros are not included.
 constexpr const char* kWin32SurfaceExtensionName        = "VK_KHR_win32_surface";
 constexpr const char* kExternalMemoryWin32ExtensionName = "VK_KHR_external_memory_win32";
+[[maybe_unused]] constexpr const char* kExternalSemaphoreWin32ExtensionName =
+    "VK_KHR_external_semaphore_win32";
 // Linux: the window surfaces of the Qt platform plugins (Wayland, XCB), and the file descriptor
 // form of the frame image memory.
 [[maybe_unused]] constexpr const char* kWaylandSurfaceExtensionName = "VK_KHR_wayland_surface";
@@ -271,7 +273,7 @@ auto VulkanContext::CreateUnlocked(const VulkanInitializationOptions& options)
   std::unique_ptr<VulkanContext> context(new VulkanContext());
   context->CreateInstance(options);
   context->SelectPhysicalDevice(options);
-  context->CreatePipelineDevice(options.create_display_device);
+  context->CreatePipelineDevice(options);
 #if !defined(__APPLE__)
   // macOS has no display device: Qt Quick displays with Metal and imports the frame images of the
   // pipeline device as Metal textures (phase VK24).
@@ -499,7 +501,8 @@ void VulkanContext::SelectPhysicalDevice(const VulkanInitializationOptions& opti
   capabilities_              = std::move(devices[selected]);
 }
 
-void VulkanContext::CreatePipelineDevice(bool external_memory) {
+void VulkanContext::CreatePipelineDevice(const VulkanInitializationOptions& options) {
+  const bool external_memory = options.create_display_device || options.share_frames_with_direct3d;
   const auto family = FindPipelineQueueFamily(capabilities_);
   if (!family.has_value()) {
     // SelectVulkanDevice accepts only devices with this family.
@@ -551,6 +554,17 @@ void VulkanContext::CreatePipelineDevice(bool external_memory) {
     }
     pipeline_device_extensions_.emplace_back(kFrameImageMemoryExtensionName);
   }
+#if defined(_WIN32)
+  if (options.share_frames_with_direct3d) {
+    // The shared fences that order the pipeline and the Direct3D display (#1653).
+    if (!capabilities_.HasExtension(kExternalSemaphoreWin32ExtensionName)) {
+      throw std::runtime_error("Vulkan: device " + capabilities_.name + " has no " +
+                               kExternalSemaphoreWin32ExtensionName +
+                               "; the Direct3D display needs it for the shared fences.");
+    }
+    pipeline_device_extensions_.emplace_back(kExternalSemaphoreWin32ExtensionName);
+  }
+#endif
 #endif
   std::sort(pipeline_device_extensions_.begin(), pipeline_device_extensions_.end());
   std::vector<const char*> extension_names;

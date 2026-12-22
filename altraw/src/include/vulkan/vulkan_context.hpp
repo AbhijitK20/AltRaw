@@ -53,6 +53,10 @@ struct VulkanInitializationOptions {
   /// `VK_KHR_swapchain` and `VK_KHR_external_memory_win32`. The editor passes
   /// `QRhiVulkanInitParams::preferredExtensionsForImportedDevice()`.
   std::vector<std::string>                    display_device_extensions;
+  /// Windows: the pipeline device gets the Win32 external memory and semaphore extensions, so
+  /// that it writes textures of a Direct3D 11 device (`vulkan_direct3d_import.hpp`, #1653). Not
+  /// part of the application start: `EditorRhiHarness --display=direct3d11` sets it.
+  bool                                        share_frames_with_direct3d = false;
 
   /// The options of the application: `device_name_filter` from the environment variable
   /// `ALCEDO_VULKAN_DEVICE`, the validation layer in a debug build (`NDEBUG` not defined), and
@@ -302,7 +306,7 @@ class VulkanContext {
 
   void                     CreateInstance(const VulkanInitializationOptions& options);
   void                     SelectPhysicalDevice(const VulkanInitializationOptions& options);
-  void                     CreatePipelineDevice(bool external_memory);
+  void                     CreatePipelineDevice(const VulkanInitializationOptions& options);
   void                     CreateDisplayDevice(const VulkanInitializationOptions& options);
   void                     CreatePipelineAllocator();
   void                     CreateKernelObjects(const VulkanInitializationOptions& options);

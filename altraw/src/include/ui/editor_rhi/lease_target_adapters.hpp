@@ -138,8 +138,10 @@ class UnsupportedLeaseTargetAdapter final : public ILeaseTargetAdapter {
   std::string last_error_;
 };
 
-// The adapter of the editor: VulkanLeaseAdapter.
-[[nodiscard]] auto MakeLeaseTargetAdapter() -> std::unique_ptr<ILeaseTargetAdapter>;
+// The adapter for a viewport on @p rhi: Direct3DLeaseAdapter for a Direct3D 11 QRhi (#1653, the
+// harness only), VulkanLeaseAdapter for every other QRhi.
+[[nodiscard]] auto MakeLeaseTargetAdapter(const QRhi* rhi = nullptr)
+    -> std::unique_ptr<ILeaseTargetAdapter>;
 
 // Shared helpers used by DirectFrameSink (pipeline worker) without owning the
 // adapter instance. These look up resources from lease fields only. Vulkan:

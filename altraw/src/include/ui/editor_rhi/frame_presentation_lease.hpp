@@ -29,8 +29,9 @@ enum class LeasePixelFormat : std::uint8_t {
 
 enum class LeaseNativeHandleKind : std::uint8_t {
   None = 0,
-  MetalTexture,  // id<MTLTexture> of the frame image as an opaque pointer (macOS, phase VK24)
-  VulkanImage,   // VkImage of the display device
+  MetalTexture,       // id<MTLTexture> of the frame image as an opaque pointer (macOS, phase VK24)
+  VulkanImage,        // VkImage of the display device
+  Direct3D11Texture,  // ID3D11Texture2D of the device of Qt Quick (#1653, harness only)
 };
 
 // Writable resource handed to the producer. Distinct from the presentation
@@ -38,6 +39,9 @@ enum class LeaseNativeHandleKind : std::uint8_t {
 enum class LeaseWritableResourceKind : std::uint8_t {
   None = 0,
   VulkanImage,  // vulkan::VulkanPresentTarget* (the image of the pipeline device)
+  // vulkan::VulkanPresentTarget* of a Direct3DFrameTarget: the producer orders its write with
+  // the shared fences of the target, without a host wait (#1653, harness only).
+  VulkanImageDirect3D,
 };
 
 // DirectPresentQueue keeps these layer identities independent from the edit-viewer
@@ -198,6 +202,8 @@ struct LeaseReleaseState {
       return "metal_texture";
     case LeaseNativeHandleKind::VulkanImage:
       return "vulkan_image";
+    case LeaseNativeHandleKind::Direct3D11Texture:
+      return "direct3d11_texture";
   }
   return "unknown";
 }
@@ -208,6 +214,8 @@ struct LeaseReleaseState {
       return "none";
     case LeaseWritableResourceKind::VulkanImage:
       return "vulkan_image";
+    case LeaseWritableResourceKind::VulkanImageDirect3D:
+      return "vulkan_image_direct3d";
   }
   return "unknown";
 }
