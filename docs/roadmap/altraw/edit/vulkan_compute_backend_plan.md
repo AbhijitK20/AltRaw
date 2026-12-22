@@ -94,7 +94,7 @@ The plan author made these decisions. Each one agrees with A1 to A7.
 | B3 | The kernel language is Slang. The build compiles each kernel group to SPIR-V with `slangc`. VX1 confirmed this decision (section 9.1). | Slang includes the shared math headers, `film_print_math.h` included, with a macro layer of 28 lines. GLSL has no pointer syntax and cannot include that header. One Slang source can also give Metal Shading Language. |
 | B4 | The minimum is Vulkan 1.3. | Vulkan 1.3 includes dynamic rendering, synchronization2, and maintenance4 in the core. The two devices of the development computer report 1.4. |
 | B5 | Alcedo creates the `VkInstance` and two `VkDevice` objects on one `VkPhysicalDevice`: the display device and the pipeline device. Qt Quick receives the display device through `QQuickGraphicsDevice::fromDeviceObjects`. A frame image is allocated on the pipeline device with Win32 external memory and imported into the display device (zero copy). VX2 changed this decision from one device (section 9.2). | Qt calls `vkDeviceWaitIdle` on its device at each swapchain resize, before `beforeFrameBegin`. That call needs exclusive access to every queue of the device, so a pipeline queue on the same device races with it: the validation layer reports it with a second queue and with the queue mutex, and a run without the mutex crashed. On a second device Qt's call touches no pipeline queue. A device with one queue (Iris Xe) also needs no mutex, because each device gets its own `VkQueue`. One physical device keeps one memory heap and one budget. |
-| B6 | There is one editor pairing for Vulkan: Vulkan pipeline with Qt Quick Vulkan. A pairing of Vulkan compute with Direct3D 11 or OpenGL does not exist. | A mixed pairing brings back an interop API. This was not measured; [#1653](https://github.com/zidage/AltRaw/issues/1653) measures a Direct3D display (2026-12-21). |
+| B6 | There is one editor pairing for Vulkan: Vulkan pipeline with Qt Quick Vulkan. A pairing of Vulkan compute with Direct3D 11 or OpenGL does not exist. | A mixed pairing brings back an interop API. Section 9.8 has the measurement of a Direct3D 11 display ([#1653](https://github.com/zidage/AltRaw/issues/1653), 2026-12-21). Only `EditorRhiHarness` uses that pairing. |
 | B7 | Before VK18, the Vulkan backend is available to tests, export, thumbnails, and `alcedo-cli` only. These paths use the explicit host download that the current backends also have. | The display change is the only step that is not additive. It comes after all passes are equal. |
 | B8 | A Vulkan failure reports the real error. It does not select CUDA, OpenCL, or a host path. One exception (A8, user 2026-11-29): at the start of the application or the headless host, a saved or default Vulkan choice uses OpenCL when the Vulkan context cannot be created, and the log and the Settings page show the Vulkan error. `--editor-backend=vulkan` and a render failure keep the rule. VK22 removes the exception. | `AGENTS.md`, "No fallback without explicit authorization"; the exception is the authorization of A8. |
 | B9 | A Vulkan pass is complete when a test renders one input on Vulkan and on OpenCL and the difference is in the tolerance of the matching OpenCL test. The input has the value range of the input of that OpenCL test: a developed RAW image, or a synthetic image in the same range. | OpenCL is the backend that tests select through Auto. The comparison uses rendered values and a tolerance. It stores no expected pixels. VX1: an input with channel spreads of 4.4 stops gives differences above the grade tolerance between OpenCL on NVIDIA and OpenCL on Intel too (section 9.1). |
@@ -6275,6 +6275,90 @@ run, and its load changes with the other windows. A comparison of two builds mus
 **Export split.** `FullResolutionExportStaysInTheSubmissionBudget`, debug build, 6 processes: the
 largest submission of the first export was 5.8 to 6.5 ms (before: 7.8 to 29.1 ms in 12 processes).
 Two of the third exports had one submission of 9.1 and 10.5 ms, when the GPU lowered its clock.
+
+### 9.8 Direct3D display for the Vulkan pipeline (#1653, phase P1, 2026-12-21)
+
+**Purpose.** Measure Qt Quick on Direct3D 11 with the Vulkan pipeline (option A of
+[#1653](https://github.com/zidage/AltRaw/issues/1653)) before a change of the application.
+
+**Method.** `EditorRhiHarness --case=production-display-path` pans for 5 s and then shows a new
+pipeline frame for each display update for 5 s. `--display=direct3d11` selects the Direct3D
+display. A frame image is a shared RGBA16F texture of the Direct3D device, imported into the
+pipeline device (zero copy). Shared Direct3D fences, imported as timeline semaphores, are the only
+synchronization, and no thread waits for them. PresentMon 2.6.1 recorded the screen. The window is
+1600 x 952 (scale 2, RTX 3080 Laptop, 4K at 60 Hz) or 1600 x 832 (scale 1.5, Iris Xe, 1440p at
+240 Hz) and stays on top: DWM does not compose the frames of a covered window, and three pairs with
+a covered window showed only 16 to 33 frames for each second on both displays. Release build, one
+process at a time, three pairs in alternating order.
+
+**Result.** The images are correct on both GPUs, the validation layer reports nothing, and the
+present mode is "Composed: Flip". Option A does not reach the present-to-screen condition. Each
+cell has one value for each run; "Interval 0" is the Direct3D display with swap interval 0, which
+ran after the pairs.
+
+| Value (RTX 3080 Laptop, 60 Hz) | Condition | Vulkan (today) | Direct3D | Direct3D, interval 0 |
+| --- | --- | --- | --- | --- |
+| Present mode | Flip | Copy with GPU GDI | Composed: Flip | Composed: Flip |
+| Pan: dropped frames in 160 | 3 | 16.5; 0; 0.5 | 0; 0; 0 | 3.2; 1.6; 0 |
+| Update: dropped frames in 160 | 3 | 23.5; 0; 0.5 | 0; 0; 0 | 0; 0.5; 1.1 |
+| Pan: present to screen, median (ms) | 21 | 32.6; 32.7; 32.7 | 49.7; 49.6; 49.6 | 33.0; 32.8; 32.9 |
+| Update: present to screen, median (ms) | 21 | 32.5; 32.6; 32.5 | 32.9; 49.6; 49.5 | 32.9; 32.8; 32.8 |
+| Pan: GUI thread wait, 95th percentile (ms) | 1 | 0.60; 0.56; 0.52 | 0.66; 0.56; 0.58 | 0.47; 0.56; 0.57 |
+| DWM frames for each second before the run | | 45; 14; 14 | 47; 14; 14 | 24; 30; 53 |
+| DWM frames for each second in the run | | 51 to 60 | 53 to 59 | 58 to 60 |
+
+| Value (Iris Xe, 240 Hz) | Condition | Vulkan (today) | Direct3D | Direct3D, interval 0 |
+| --- | --- | --- | --- | --- |
+| Pan: frames that Qt presented for each second | | 155; 150; 144 | 57; 56; 58 | 247; 247 |
+| Pan: frames on the screen for each second | | 54; 54; 53 | 56; 54; 58 | 60; 58 |
+| Update: dropped frames in 160 | 3 | 30; 32; 36 | 2.4; 4.7; 4.8 | 26; 21 |
+| Pan: present to screen, median (ms) | 21 | 16.2; 18.7; 19.3 | 41.9; 39.8; 38.6 | 12.1; 20.1 |
+| Update: present to screen, median (ms) | 21 | 20.3; 20.4; 22.4 | 45.3; 45.5; 45.6 | 21.5; 28.7 |
+| Pan: GUI thread wait, 95th percentile (ms) | 1 | 4.9; 5.0; 5.8 | 15.9; 17.4; 15.0 | 0.58; 0.51 |
+| DWM frames for each second before the run | | 13; 14; 14 | 13; 14; 14 | 14; 60 |
+| DWM frames for each second in the run | | 48 to 55 | 51 to 58 | 48 to 59 |
+
+DWM composed at most 60 frames for each second on the 240 Hz display. A display that presents more
+frames than that has dropped frames because DWM takes only the newest one.
+
+In five more runs on the Iris Xe, three of them with interval 0, other windows kept the second
+monitor busy (DWM composed 30 to 46 frames for each second there). With interval 0 the median was 27 to 37 ms in
+the pan and 38 to 40 ms in the update part, and the GUI thread wait was 1.1 to 2.7 ms. The Vulkan
+display had 24.5 and 29.2 ms, and 4.6 ms. The Direct3D display with interval 1 had 66 and 82 ms,
+and 29 ms.
+
+**Cause of the latency.** The frame queue of the Direct3D swapchain adds one refresh (50 ms
+in place of 33 ms) and locks the GUI thread when the input is faster than DWM. `QT_D3D_MAX_FRAME_LATENCY=1` gave 33 ms on the 60 Hz display, but the GUI thread still waited
+14.9 ms on the 240 Hz display. Interval 0 removes both effects. The remaining 33 ms are two
+refreshes: Qt presents about 2 ms after the vertical blank, DWM composes at the next one, and the
+screen shows the result one refresh later.
+
+**Option D.** A program without Qt and Vulkan presented a swapchain of its own (one run for each
+row). Its two parts of 5 s have the same load.
+
+| Swapchain of its own | RTX 3080 Laptop, median (ms) | Iris Xe, median (ms) |
+| --- | --- | --- |
+| Interval 1, one frame in the queue, waitable object | 33.1; 49.6 | 22.4; 21.9 |
+| Interval 0, each of 130 frames for each second at its completion | 21.0; 22.4 | 10.6; 12.9 |
+
+A swapchain of its own gives no gain over the swapchain of Qt with the same interval. The gain of
+the second row comes from the time of the present: the newest frame is at most 8 ms old when DWM
+takes it. Neither monitor reports overlay planes (`IDXGIOutput2::SupportsOverlays`), so DWM composes
+each window. A DirectComposition visual had the same medians; PresentMon reported about half of its
+frames as dropped, and this was not examined.
+
+**Conclusions.**
+
+- The import, the fences, and the images are ready for a Windows display on Direct3D 11.
+- With interval 0, option A replaces the GPU GDI copy and keeps the GUI thread free on both GPUs.
+  It does not lower the latency on a 60 Hz display.
+- Present to screen of 21 ms on a 60 Hz display needs a present near the next vertical blank. That
+  is the frame clock of P3, not a property of the display API.
+- A texture that a submitted pipeline copy still reads must stay alive. A first version of the
+  harness destroyed its source texture before the copies were complete. The NVIDIA driver reset the
+  GPU (system event 153) and the desktop stopped for some minutes.
+
+Not measured: AMD, a maximized window, and the application itself.
 
 ## 10. Risks and stop conditions
 

@@ -4,7 +4,18 @@
 // The volk headers come before Qt: QRhi includes the Vulkan headers with VK_NO_PROTOTYPES.
 #if defined(_WIN32) && defined(HAVE_VULKAN)
 #include "edit/runtime/vulkan/vulkan_backend.hpp"
+#include "ui/editor_rhi/direct3d_lease_adapter.hpp"
+#include "vulkan/vulkan_context.hpp"
 #include "vulkan/vulkan_present_target.hpp"
+#include "vulkan/vulkan_result.hpp"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <array>
+#include <cstring>
+#include <deque>
 #endif
 
 #include <QtGui/rhi/qrhi.h>
@@ -13,8 +24,11 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QGuiApplication>
+#include <QQuickGraphicsDevice>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QScreen>
+#include <QSurfaceFormat>
 #include <QTimer>
 #include <QtQml>
 #include <algorithm>
@@ -68,6 +82,9 @@ enum class HarnessCase {
   // Back-to-back interactive frames from a worker thread: the producer wait for a display image
   // and the displayed update rate (#1267).
   ProductionUpdateRate,
+  // The pan of ProductionPanLatency and then the frames of ProductionUpdateRate in one window,
+  // with the QPC times of both parts for a PresentMon recording (#1653, phase P1).
+  ProductionDisplayPath,
 };
 
 void Log(const char* fmt, ...) {
@@ -122,6 +139,9 @@ auto ParseCase(std::string_view token) -> std::optional<HarnessCase> {
   if (token == "production-update-rate") {
     return HarnessCase::ProductionUpdateRate;
   }
+  if (token == "production-display-path") {
+    return HarnessCase::ProductionDisplayPath;
+  }
   return std::nullopt;
 }
 
@@ -143,6 +163,8 @@ auto CaseName(HarnessCase c) -> const char* {
       return "production-pan-latency";
     case HarnessCase::ProductionUpdateRate:
       return "production-update-rate";
+    case HarnessCase::ProductionDisplayPath:
+      return "production-display-path";
   }
   return "unknown";
 }
@@ -152,9 +174,19 @@ void PrintUsage() {
       "[--case=production-lease-presentation|production-continuous-submit|"
       "production-hide-show|production-minimize-restore|"
       "production-renderer-recreation|production-resize-latency|production-pan-latency|"
-      "production-update-rate] "
+      "production-update-rate|production-display-path] "
+      "[--display=vulkan|direct3d11] [--swap-interval=1|0 (direct3d11)] "
+      "[--screen=<part of a screen name>] "
       "[--pipeline-ms=6] [--pipeline-copies=0]");
 }
+
+/// The display of the frames, from --display; set once before the first window.
+auto Direct3DDisplay() -> bool& {
+  static bool enabled = false;
+  return enabled;
+}
+
+auto DisplayName() -> const char* { return Direct3DDisplay() ? "direct3d11" : "vulkan"; }
 
 /// Percentile @p q (0 to 1) of @p values (nearest rank); 0 for no values.
 auto Percentile(std::vector<double> values, double q) -> double {
@@ -200,9 +232,9 @@ auto ReportResizeLatency(ResizeLatencyRecord& record) -> int {
     period.push_back(static_cast<double>(record.frames[i].first - record.frames[i - 1].first) /
                      1e6);
   }
-  Log("EditorRhiHarness: resize latency backend=%s resizes=%zu matched=%zu p50=%.2f p95=%.2f "
+  Log("EditorRhiHarness: resize latency display=%s resizes=%zu matched=%zu p50=%.2f p95=%.2f "
       "p99=%.2f max=%.2f ms",
-      "vulkan", record.requests.size(), latency.size(), Percentile(latency, 0.5),
+      DisplayName(), record.requests.size(), latency.size(), Percentile(latency, 0.5),
       Percentile(latency, 0.95), Percentile(latency, 0.99), Percentile(latency, 1.0));
   Log("EditorRhiHarness: resize frames=%zu period p50=%.2f p99=%.2f max=%.2f ms; gui block "
       "p50=%.2f p95=%.2f max=%.2f ms",
@@ -260,7 +292,7 @@ auto ReportPanLatency(PanLatencyRecord& record) -> int {
     jitter.push_back(std::abs(content_step - frame_period));
     latency.push_back(static_cast<double>(frame.end - step_time) / 1e6);
   }
-  Log("EditorRhiHarness: pan backend=%s steps=%zu frames=%zu", "vulkan",
+  Log("EditorRhiHarness: pan display=%s steps=%zu frames=%zu", DisplayName(),
       record.step_times.size(), period.size());
   Log("EditorRhiHarness: pan frame period p50=%.2f p95=%.2f p99=%.2f max=%.2f ms",
       Percentile(period, 0.5), Percentile(period, 0.95), Percentile(period, 0.99),
@@ -316,11 +348,10 @@ auto ReportUpdateRate(UpdateRateRecord& record, int live_targets) -> int {
                                           [](double ms) { return ms > 16.0; });
   const auto      waited  = std::count_if(record.acquire.begin(), record.acquire.end(),
                                           [](double ms) { return ms > 1.0; });
-  Log("EditorRhiHarness: update-rate backend=%s seconds=%.2f submitted=%d failed=%d "
+  Log("EditorRhiHarness: update-rate display=%s seconds=%.2f submitted=%d failed=%d "
       "displayed=%lld (%.1f/s) live_targets=%d",
-      "vulkan", seconds, record.submitted, record.failed,
-      static_cast<long long>(updates), seconds > 0 ? static_cast<double>(updates) / seconds : 0.0,
-      live_targets);
+      DisplayName(), seconds, record.submitted, record.failed, static_cast<long long>(updates),
+      seconds > 0 ? static_cast<double>(updates) / seconds : 0.0, live_targets);
   Log("EditorRhiHarness: update-rate acquire p50=%.2f p95=%.2f max=%.2f ms, over 1 ms=%lld, "
       "over 16 ms=%lld",
       Percentile(record.acquire, 0.5), Percentile(record.acquire, 0.95),
@@ -330,35 +361,201 @@ auto ReportUpdateRate(UpdateRateRecord& record, int live_targets) -> int {
 }
 
 #if defined(_WIN32) && defined(HAVE_VULKAN)
-/// Writes @p fixture into the frame image @p target through the production present copy of the
-/// Vulkan backend (VulkanBackend::PresentTexture2D, phase VK18). GUI thread only.
-auto FillVulkanTarget(const altraw::vulkan::VulkanPresentTarget& target,
-                      const HarnessFixtureImage&                 fixture) -> bool {
-  struct Producer {
-    altraw::VulkanBackend        backend;
-    altraw::VulkanCommandContext context;
-  };
-  static std::unique_ptr<Producer> producer;
-  try {
-    if (!producer) {
-      producer = std::make_unique<Producer>();
+/// Copies a frame of the pipeline into a Direct3D 11 frame target (#1653). The submission waits on
+/// the GPU for the display frames that sampled the target and signals the write fence, so the
+/// thread waits for neither the display nor its own copy. One thread uses a producer.
+class Direct3DProducer {
+ public:
+  Direct3DProducer() {
+    VkCommandPoolCreateInfo pool{};
+    pool.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    pool.flags            = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    pool.queueFamilyIndex = context_.PipelineQueue().family_index;
+    altraw::vulkan::ThrowIfVulkanError(
+        functions_.vkCreateCommandPool(device_, &pool, nullptr, &pool_), "vkCreateCommandPool");
+    VkCommandBufferAllocateInfo allocate{};
+    allocate.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocate.commandPool        = pool_;
+    allocate.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocate.commandBufferCount = static_cast<std::uint32_t>(commands_.size());
+    altraw::vulkan::ThrowIfVulkanError(
+        functions_.vkAllocateCommandBuffers(device_, &allocate, commands_.data()),
+        "vkAllocateCommandBuffers");
+    VkFenceCreateInfo fence{};
+    fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    for (VkFence& complete : complete_) {
+      altraw::vulkan::ThrowIfVulkanError(
+          functions_.vkCreateFence(device_, &fence, nullptr, &complete), "vkCreateFence");
     }
-    auto texture = producer->backend.CreateTexture2D(static_cast<std::uint32_t>(fixture.width),
-                                                     static_cast<std::uint32_t>(fixture.height),
-                                                     altraw::TextureFormat::Rgba32f);
-    producer->backend.UploadTexture2D(
+  }
+
+  ~Direct3DProducer() {
+    (void)functions_.vkWaitForFences(device_, static_cast<std::uint32_t>(complete_.size()),
+                                     complete_.data(), VK_TRUE, kWaitNanoseconds);
+    for (VkFence complete : complete_) {
+      functions_.vkDestroyFence(device_, complete, nullptr);
+    }
+    functions_.vkDestroyCommandPool(device_, pool_, nullptr);
+  }
+
+  Direct3DProducer(const Direct3DProducer&)                    = delete;
+  auto operator=(const Direct3DProducer&) -> Direct3DProducer& = delete;
+
+  /// @p source: an image of the pipeline device in `VK_IMAGE_LAYOUT_GENERAL`, the size of
+  /// @p target, with every write to it complete.
+  void Present(VkImage source, altraw::editor_rhi::Direct3DFrameTarget& target) {
+    const std::size_t index = next_;
+    next_                   = (next_ + 1) % commands_.size();
+    altraw::vulkan::ThrowIfVulkanError(
+        functions_.vkWaitForFences(device_, 1, &complete_[index], VK_TRUE, kWaitNanoseconds),
+        "vkWaitForFences (Direct3D present)");
+    altraw::vulkan::ThrowIfVulkanError(functions_.vkResetFences(device_, 1, &complete_[index]),
+                                       "vkResetFences");
+    const VkCommandBuffer    command = commands_[index];
+    VkCommandBufferBeginInfo begin{};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    altraw::vulkan::ThrowIfVulkanError(functions_.vkBeginCommandBuffer(command, &begin),
+                                       "vkBeginCommandBuffer");
+    VkImageMemoryBarrier2 barrier{};
+    barrier.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    // The stage of the wait for the display frames, so the layout change comes after them.
+    barrier.srcStageMask        = VK_PIPELINE_STAGE_2_BLIT_BIT;
+    barrier.dstStageMask        = VK_PIPELINE_STAGE_2_BLIT_BIT;
+    barrier.dstAccessMask       = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    barrier.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
+    barrier.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image               = target.image;
+    barrier.subresourceRange    = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkDependencyInfo dependency{};
+    dependency.sType                   = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers    = &barrier;
+    functions_.vkCmdPipelineBarrier2(command, &dependency);
+    VkImageBlit region{};
+    region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.srcOffsets[1]  = {static_cast<std::int32_t>(target.width),
+                             static_cast<std::int32_t>(target.height), 1};
+    region.dstSubresource = region.srcSubresource;
+    region.dstOffsets[1]  = region.srcOffsets[1];
+    functions_.vkCmdBlitImage(command, source, VK_IMAGE_LAYOUT_GENERAL, target.image,
+                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
+    barrier.srcAccessMask       = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    barrier.dstStageMask        = VK_PIPELINE_STAGE_2_NONE;
+    barrier.dstAccessMask       = VK_ACCESS_2_NONE;
+    barrier.oldLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.newLayout           = VK_IMAGE_LAYOUT_GENERAL;
+    barrier.srcQueueFamilyIndex = context_.PipelineQueue().family_index;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+    functions_.vkCmdPipelineBarrier2(command, &dependency);
+    altraw::vulkan::ThrowIfVulkanError(functions_.vkEndCommandBuffer(command),
+                                       "vkEndCommandBuffer");
+
+    const std::uint64_t   written = target.written_value.load(std::memory_order_relaxed) + 1;
+    VkSemaphoreSubmitInfo wait{};
+    wait.sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+    wait.semaphore = target.display_frames;
+    wait.value     = target.reuse_after_frame.load(std::memory_order_acquire);
+    wait.stageMask = VK_PIPELINE_STAGE_2_BLIT_BIT;
+    VkSemaphoreSubmitInfo signal{};
+    signal.sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+    signal.semaphore = target.written;
+    signal.value     = written;
+    signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    VkCommandBufferSubmitInfo command_info{};
+    command_info.sType         = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+    command_info.commandBuffer = command;
+    VkSubmitInfo2 submit{};
+    submit.sType                    = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+    submit.waitSemaphoreInfoCount   = wait.value == 0 ? 0 : 1;
+    submit.pWaitSemaphoreInfos      = &wait;
+    submit.commandBufferInfoCount   = 1;
+    submit.pCommandBufferInfos      = &command_info;
+    submit.signalSemaphoreInfoCount = 1;
+    submit.pSignalSemaphoreInfos    = &signal;
+    context_.SubmitToPipelineQueue(submit, complete_[index]);
+    target.written_value.store(written, std::memory_order_release);
+  }
+
+ private:
+  static constexpr std::uint64_t kWaitNanoseconds = 5'000'000'000ULL;
+
+  altraw::vulkan::VulkanContext& context_         = altraw::vulkan::VulkanContext::Instance();
+  const VolkDeviceTable&         functions_       = context_.PipelineDeviceFunctions();
+  VkDevice                       device_          = context_.PipelineQueue().device;
+  VkCommandPool                  pool_            = VK_NULL_HANDLE;
+  std::array<VkCommandBuffer, 8> commands_{};
+  std::array<VkFence, 8>         complete_{};
+  std::size_t                    next_ = 0;
+};
+
+/// The frame copy of the display that the harness measures.
+struct FramePresenter {
+  altraw::VulkanBackend                        backend;
+  altraw::VulkanCommandContext                 context;
+  /// The frames that the copies read. A Direct3D copy is not complete when Present returns, so
+  /// they come before the producer, whose destructor waits for its copies.
+  std::deque<altraw::VulkanBackend::Texture2D> sources;
+  std::unique_ptr<Direct3DProducer>            direct3d;
+
+  explicit FramePresenter(bool direct3d_display)
+      : direct3d(direct3d_display ? std::make_unique<Direct3DProducer>() : nullptr) {}
+
+  /// The texture lives as long as the presenter.
+  auto Upload(const HarnessFixtureImage& fixture) -> const altraw::VulkanBackend::Texture2D& {
+    auto& texture = sources.emplace_back(backend.CreateTexture2D(
+        static_cast<std::uint32_t>(fixture.width), static_cast<std::uint32_t>(fixture.height),
+        altraw::TextureFormat::Rgba32f));
+    backend.UploadTexture2D(
         texture,
         std::span<const std::byte>(reinterpret_cast<const std::byte*>(fixture.data()),
                                    fixture.byte_size()),
-        producer->context);
-    producer->backend.PresentTexture2D(texture, target.image, target.width, target.height,
-                                       producer->context);
-    return true;
-  } catch (const std::exception& error) {
-    Log("FillVulkanTarget: %s", error.what());
-    return false;
+        context);
+    // The Direct3D copy is a submission of its own: the upload must be on the queue before it.
+    backend.SynchronizeRecordedWork(context);
+    return texture;
   }
+
+  void Present(const altraw::VulkanBackend::Texture2D& texture, void* image_array) {
+    auto& target = *static_cast<altraw::vulkan::VulkanPresentTarget*>(image_array);
+    if (direct3d) {
+      direct3d->Present(texture.Native(),
+                        static_cast<altraw::editor_rhi::Direct3DFrameTarget&>(target));
+      return;
+    }
+    backend.PresentTexture2D(texture, target.image, target.width, target.height, context);
+  }
+};
+
+/// The adapter of the Vulkan pipeline device, for the Direct3D 11 device of Qt Quick.
+auto StartDirect3DDisplay() -> std::pair<LUID, std::string> {
+  auto options = altraw::vulkan::VulkanInitializationOptions::FromEnvironment();
+  options.share_frames_with_direct3d = true;
+  const auto& capabilities =
+      altraw::vulkan::VulkanContext::InstanceOrCreate(options).Capabilities();
+  if (!capabilities.luid.has_value()) {
+    throw std::runtime_error("Vulkan device " + capabilities.name + " has no adapter LUID");
+  }
+  LUID luid{};
+  static_assert(sizeof(luid) == VK_LUID_SIZE);
+  std::memcpy(&luid, capabilities.luid->data(), sizeof(luid));
+  QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11);
+  return {luid, capabilities.name};
 }
+
+/// Logs the QueryPerformanceCounter value that PresentMon records with --qpc_time.
+void LogQpcMark(const char* name) {
+  LARGE_INTEGER value{};
+  LARGE_INTEGER frequency{};
+  QueryPerformanceCounter(&value);
+  QueryPerformanceFrequency(&frequency);
+  Log("EditorRhiHarness: qpc %s=%lld frequency=%lld", name, value.QuadPart, frequency.QuadPart);
+}
+#else
+void LogQpcMark(const char*) {}
 #endif
 
 auto FrameRoleForLeaseLayer(LeaseFrameLayer layer) -> altraw::FrameRole {
@@ -401,8 +598,17 @@ auto SubmitFixtureFrame(EditorViewportItem* item, const HarnessFixtureImage& fix
   bool filled = false;
   if (mapping.target_type == altraw::FrameWriteTargetType::VulkanImage && mapping.image_array) {
 #if defined(_WIN32) && defined(HAVE_VULKAN)
-    filled = FillVulkanTarget(
-        *static_cast<const altraw::vulkan::VulkanPresentTarget*>(mapping.image_array), fixture);
+    // GUI thread only.
+    static std::unique_ptr<FramePresenter> presenter;
+    try {
+      if (!presenter) {
+        presenter = std::make_unique<FramePresenter>(Direct3DDisplay());
+      }
+      presenter->Present(presenter->Upload(fixture), mapping.image_array);
+      filled = true;
+    } catch (const std::exception& error) {
+      Log("SubmitFixtureFrame: %s", error.what());
+    }
 #endif
   }
   sink->UnmapResource();
@@ -452,7 +658,7 @@ int main(int argc, char* argv[]) {
     pipeline_copies = std::max(0, std::atoi(std::string(*copies_arg).c_str()));
   }
 
-  Log("EditorRhiHarness: backend=vulkan case=%s raw_fixture=%s", CaseName(harness_case),
+  Log("EditorRhiHarness: case=%s raw_fixture=%s", CaseName(harness_case),
       SmallRealRawFixtureRelativePath().c_str());
 
   QGuiApplication app(argc, argv);
@@ -462,7 +668,28 @@ int main(int argc, char* argv[]) {
   app.setQuitOnLastWindowClosed(false);
   Log("EditorRhiHarness: QGuiApplication created");
 
-  const EditorStartupResult startup = ApplyEditorBackendBeforeWindow();
+  EditorStartupResult startup;
+  const std::string display = std::string(FindArgValue(argc, argv, "--display").value_or("vulkan"));
+#if defined(_WIN32) && defined(HAVE_VULKAN)
+  LUID adapter{};
+  if (display == "direct3d11") {
+    try {
+      auto [luid, name]                       = StartDirect3DDisplay();
+      adapter                                 = luid;
+      Direct3DDisplay()                       = true;
+      startup.ok                              = true;
+      startup.diagnostics.qt_graphics_api     = "direct3d11";
+      startup.diagnostics.adapter_description = name;
+    } catch (const std::exception& error) {
+      startup.error = error.what();
+    }
+  }
+#endif
+  if (display == "vulkan") {
+    startup = ApplyEditorBackendBeforeWindow();
+  } else if (!startup.ok && startup.error.empty()) {
+    startup.error = "--display=" + display + " is not available";
+  }
   if (!startup.ok) {
     Log("EditorRhiHarness: startup failed before window: %s", startup.error.c_str());
     return 10;
@@ -477,14 +704,53 @@ int main(int argc, char* argv[]) {
   altraw::editor_rhi::RegisterEditorViewportQmlTypes();
 
   QQuickWindow window;
+#if defined(_WIN32) && defined(HAVE_VULKAN)
+  if (Direct3DDisplay()) {
+    window.setGraphicsDevice(QQuickGraphicsDevice::fromAdapter(
+        static_cast<quint32>(adapter.LowPart), static_cast<qint32>(adapter.HighPart)));
+    // Interval 0: DWM takes the newest frame, and no frame waits in the queue of the swapchain.
+    if (FindArgValue(argc, argv, "--swap-interval").value_or("1") == "0") {
+      QSurfaceFormat format = window.requestedFormat();
+      format.setSwapInterval(0);
+      window.setFormat(format);
+    }
+  } else {
+    BindEditorGraphicsToWindow(&window, startup);
+  }
+#else
   BindEditorGraphicsToWindow(&window, startup);
+#endif
   window.setTitle(QStringLiteral("EditorRhiHarness"));
-  const bool pan_case    = harness_case == HarnessCase::ProductionPanLatency;
-  const bool update_case = harness_case == HarnessCase::ProductionUpdateRate;
+  const bool path_case   = harness_case == HarnessCase::ProductionDisplayPath;
+  const bool pan_case    = harness_case == HarnessCase::ProductionPanLatency || path_case;
+  const bool update_case = harness_case == HarnessCase::ProductionUpdateRate || path_case;
   if (pan_case || update_case) {
-    // A measurement window: no focus change on the user's desktop.
+    // A measurement window: no focus change on the user's desktop. It stays on top, because the
+    // desktop does not compose the frames of a window that another window covers.
     window.setFlag(Qt::WindowDoesNotAcceptFocus, true);
-    window.resize(1600, 1000);
+    window.setFlag(Qt::WindowStaysOnTopHint, true);
+    QScreen* screen = QGuiApplication::primaryScreen();
+    if (const auto name = FindArgValue(argc, argv, "--screen")) {
+      const auto screens = QGuiApplication::screens();
+      const auto it      = std::find_if(screens.begin(), screens.end(), [&](const QScreen* s) {
+        return s->name().contains(QString::fromStdString(std::string(*name)), Qt::CaseInsensitive);
+      });
+      if (it == screens.end()) {
+        for (const QScreen* s : screens) {
+          Log("EditorRhiHarness: screen %s", qPrintable(s->name()));
+        }
+        Log("EditorRhiHarness: no screen has the name of --screen");
+        return 11;
+      }
+      screen = *it;
+    }
+    const QRect area = screen->availableGeometry();
+    window.setScreen(screen);
+    window.setPosition(area.topLeft() + QPoint(40, 40));
+    window.resize(std::min(1600, area.width() - 80), std::min(1000, area.height() - 80));
+    Log("EditorRhiHarness: screen=%s refresh=%.1f window=%dx%d ratio=%.2f",
+        qPrintable(screen->name()), screen->refreshRate(), window.width(), window.height(),
+        screen->devicePixelRatio());
   } else {
     window.resize(960, 720);
   }
@@ -504,7 +770,7 @@ int main(int argc, char* argv[]) {
   // directly acquirable without a separate size request race.
   if (pan_case || update_case) {
     // The viewport of the editor: the whole window at the device pixel ratio.
-    production_viewport->setSize(QSizeF(1600, 1000));
+    production_viewport->setSize(QSizeF(window.size()));
   } else {
     production_viewport->setSize(QSizeF(64, 48));
     production_viewport->setFixedColorBufferWidth(64);
@@ -525,6 +791,9 @@ int main(int argc, char* argv[]) {
       pan_case      ? altraw::editor_rhi::MakeFp32Gradient(3840, 2560)
       : update_case ? altraw::editor_rhi::MakeFp32Gradient(2560, 1703)
                     : altraw::editor_rhi::MakeFp32Gradient(64, 48);
+  // The interactive frames of the second part of production-display-path.
+  const HarnessFixtureImage  interactive_fixture = altraw::editor_rhi::MakeFp32Gradient(2560, 1703);
+  const HarnessFixtureImage& update_fixture = path_case ? interactive_fixture : production_fixture;
 
   HarnessState state;
   state.window       = &window;
@@ -565,9 +834,10 @@ int main(int argc, char* argv[]) {
       // tree; treat that as a soft diagnostic here. Hard leak fail is reserved
       // for a rising counter across repeated cases in CI soak jobs.
       if (state.exit_code == 0) {
-        Log("EditorRhiHarness: PASS backend=vulkan case=%s", CaseName(state.harness_case));
+        Log("EditorRhiHarness: PASS display=%s case=%s", DisplayName(),
+            CaseName(state.harness_case));
       } else {
-        Log("EditorRhiHarness: FAIL code=%d backend=vulkan case=%s", state.exit_code,
+        Log("EditorRhiHarness: FAIL code=%d display=%s case=%s", state.exit_code, DisplayName(),
             CaseName(state.harness_case));
       }
       QCoreApplication::exit(state.exit_code);
@@ -612,8 +882,22 @@ int main(int argc, char* argv[]) {
           // Lease path is successful when a completed frame was accepted and the
           // consumer remains available with a live pool. Presentation status is
           // preferred but not required if the render thread already held the frame.
+          // The window must show the frame: its pixels at three points of the viewport differ from
+          // the window color.
+          const QImage image  = state.window->grabWindow();
+          const double ratio  = state.window->devicePixelRatio();
+          const QColor window = state.window->color();
+          int          drawn  = 0;
+          for (const double at : {0.25, 0.5, 0.75}) {
+            const QPoint point(static_cast<int>((prod->x() + at * prod->width()) * ratio),
+                               static_cast<int>((prod->y() + at * prod->height()) * ratio));
+            const QColor color = image.valid(point) ? image.pixelColor(point) : window;
+            Log("EditorRhiHarness: pixel at %.2f = %d %d %d", at, color.red(), color.green(),
+                color.blue());
+            drawn += color.rgb() != window.rgb() && color.rgb() != qRgb(0, 0, 0) ? 1 : 0;
+          }
           const bool ok = prod->liveTargetCount() > 0 && prod->presentationAvailable() &&
-                          continuous_ok >= 1;
+                          continuous_ok >= 1 && drawn == 3;
           finish(ok ? 0 : 20);
         });
         return;
@@ -814,11 +1098,15 @@ int main(int argc, char* argv[]) {
                        [&, prod, record, step_timer, block_timer, pan_start]() {
                          const qint64 now = record->clock.nsecsElapsed();
                          const double t   = static_cast<double>(now - *pan_start) / 1e9;
-                         if (t >= 8.0) {
+                         if (t >= (path_case ? 5.0 : 8.0)) {
                            step_timer->stop();
                            block_timer->stop();
+                           LogQpcMark("pan_end");
                            QTimer::singleShot(500, &app, [&, record]() {
-                             finish(ReportPanLatency(*record) > 0 ? 0 : 30);
+                             const bool shown = ReportPanLatency(*record) > 0;
+                             if (!shown || !path_case) {
+                               finish(shown ? 0 : 30);
+                             }
                            });
                            return;
                          }
@@ -841,6 +1129,7 @@ int main(int argc, char* argv[]) {
           return;
         }
         *pan_start = record->clock.nsecsElapsed();
+        LogQpcMark("pan_begin");
         block_timer->start(2);
         step_timer->start(4);
       });
@@ -864,8 +1153,9 @@ int main(int argc, char* argv[]) {
             }
           },
           Qt::DirectConnection);
-      auto worker = std::make_shared<std::thread>();
-      QTimer::singleShot(3000, &app, [&, prod, record, worker]() {
+      auto      worker      = std::make_shared<std::thread>();
+      const int update_from = path_case ? 9000 : 3000;
+      QTimer::singleShot(update_from, &app, [&, prod, record, worker]() {
         if (prod->liveTargetCount() < 1) {
           Log("EditorRhiHarness: update-rate case has no presented frame");
           finish(31);
@@ -875,30 +1165,18 @@ int main(int argc, char* argv[]) {
           std::lock_guard lock(record->mutex);
           record->run_begin = record->clock.nsecsElapsed();
         }
-        *worker = std::thread([record, prod, &production_fixture, pipeline_ms, pipeline_copies]() {
+        prod->setViewTransform(1.0f, 0.0f, 0.0f);
+        LogQpcMark("update_begin");
+        *worker = std::thread([record, prod, &update_fixture, pipeline_ms, pipeline_copies]() {
           auto*      sink   = prod->frameSink();
           const auto domain = altraw::FrameMemoryDomain::VulkanDevice;
 #if defined(_WIN32) && defined(HAVE_VULKAN)
-          std::unique_ptr<altraw::VulkanBackend>        backend;
-          std::unique_ptr<altraw::VulkanCommandContext> context;
-          std::optional<altraw::VulkanBackend::Texture2D> texture;
+          FramePresenter presenter(Direct3DDisplay());
+          const auto&    texture = presenter.Upload(update_fixture);
           std::optional<altraw::VulkanBackend::Texture2D> scratch;
-          {
-            backend = std::make_unique<altraw::VulkanBackend>();
-            context = std::make_unique<altraw::VulkanCommandContext>();
-            texture = backend->CreateTexture2D(static_cast<std::uint32_t>(production_fixture.width),
-                                               static_cast<std::uint32_t>(production_fixture.height),
-                                               altraw::TextureFormat::Rgba32f);
-            backend->UploadTexture2D(
-                *texture,
-                std::span<const std::byte>(
-                    reinterpret_cast<const std::byte*>(production_fixture.data()),
-                    production_fixture.byte_size()),
-                *context);
-            if (pipeline_copies > 0) {
-              scratch = backend->CreateTexture2D(texture->Width(), texture->Height(),
-                                                 altraw::TextureFormat::Rgba32f);
-            }
+          if (pipeline_copies > 0) {
+            scratch = presenter.backend.CreateTexture2D(texture.Width(), texture.Height(),
+                                                        altraw::TextureFormat::Rgba32f);
           }
 #endif
           std::uint64_t request_id = 100;
@@ -907,9 +1185,9 @@ int main(int argc, char* argv[]) {
 #if defined(_WIN32) && defined(HAVE_VULKAN)
             if (scratch.has_value()) {
               for (int i = 0; i < pipeline_copies; ++i) {
-                backend->CopyTexture2D(*texture, *scratch, *context);
+                presenter.backend.CopyTexture2D(texture, *scratch, presenter.context);
               }
-              backend->SynchronizeRecordedWork(*context);
+              presenter.backend.SynchronizeRecordedWork(presenter.context);
             }
 #endif
             altraw::FramePreviewMetadata meta;
@@ -919,7 +1197,7 @@ int main(int argc, char* argv[]) {
             ++request_id;
             const qint64 begin = record->clock.nsecsElapsed();
             sink->BindFrameSubmission({meta, altraw::FramePresentationMode::FullFrame});
-            sink->EnsureSize(production_fixture.width, production_fixture.height);
+            sink->EnsureSize(update_fixture.width, update_fixture.height);
             auto         mapping = sink->MapResourceForWrite(domain);
             const qint64 mapped  = record->clock.nsecsElapsed();
             if (!mapping) {
@@ -928,11 +1206,8 @@ int main(int argc, char* argv[]) {
               continue;
             }
 #if defined(_WIN32) && defined(HAVE_VULKAN)
-            if (texture.has_value() && mapping.image_array != nullptr) {
-              const auto& target =
-                  *static_cast<const altraw::vulkan::VulkanPresentTarget*>(mapping.image_array);
-              backend->PresentTexture2D(*texture, target.image, target.width, target.height,
-                                        *context);
+            if (mapping.image_array != nullptr) {
+              presenter.Present(texture, mapping.image_array);
             }
 #endif
             sink->UnmapResource();
@@ -944,7 +1219,8 @@ int main(int argc, char* argv[]) {
           record->done.store(true, std::memory_order_release);
         });
       });
-      QTimer::singleShot(8000, &app, [&, prod, record, worker]() {
+      QTimer::singleShot(update_from + 5000, &app, [&, prod, record, worker]() {
+        LogQpcMark("update_end");
         record->stop.store(true, std::memory_order_release);
         {
           std::lock_guard lock(record->mutex);
