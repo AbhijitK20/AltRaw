@@ -144,6 +144,8 @@ License text file: third_party_licenses/Tabler-Icons-LICENSE.txt
 Usage note: database-cog is bundled as a Project Maintenance UI icon. Its source stroke color
 and width are normalized to Alcedo's icon style; its path geometry is unchanged.
 Icon source: https://github.com/tabler/tabler-icons/blob/main/icons/outline/database-cog.svg
+Usage note: The temporary Photoshop tab uses the unmodified brand-adobe-photoshop outline.
+Icon source: https://github.com/tabler/tabler-icons/blob/main/icons/outline/brand-adobe-photoshop.svg
 
 20) OpenMP / OpenGL
 Status: Referenced by CMake as system/runtime/toolchain components. They are not mirrored here from GitHub in this folder.

@@ -39,6 +39,7 @@ class QQmlEngine;
 #include "ui/alcedo_main/album_backend/export_ai_denoise_control.hpp"
 #include "ui/alcedo_main/album_backend/export_queue.hpp"
 #include "ui/alcedo_main/album_backend/export_recipe_builder.hpp"
+#include "ui/alcedo_main/album_backend/photoshop_handoff.hpp"
 #include "ui/alcedo_main/album_backend/folder_controller.hpp"
 #include "ui/alcedo_main/album_backend/image_controller.hpp"
 #include "ui/alcedo_main/album_backend/import_export.hpp"
@@ -147,6 +148,7 @@ class ApplicationModuleHost final : public QObject {
   /// The export queue of the export panel.
   Q_PROPERTY(ExportQueue* exportQueue READ export_queue CONSTANT)
   /// Export option defaults, limits, and checks, and the export start of the panel.
+  Q_PROPERTY(PhotoshopHandoff* photoshop READ photoshop CONSTANT)
   Q_PROPERTY(ExportRecipeBuilder* exportRecipe READ export_recipe CONSTANT)
 
  public:
@@ -269,6 +271,7 @@ class ApplicationModuleHost final : public QObject {
     return library_mutations_.get();
   }
   [[nodiscard]] auto export_queue() -> ExportQueue* { return export_queue_.get(); }
+  [[nodiscard]] auto photoshop() -> PhotoshopHandoff* { return photoshop_.get(); }
   [[nodiscard]] auto export_recipe() -> ExportRecipeBuilder* { return export_recipe_.get(); }
   /// Phase 5A application-layer editor session (owned by the host, not QML).
   [[nodiscard]] auto editor_session_service() -> altraw::EditorSessionService* {
@@ -340,6 +343,7 @@ class ApplicationModuleHost final : public QObject {
   std::unique_ptr<SemanticGenerationController>        semantic_generation_;
   std::unique_ptr<ImportExportHandler>                 import_export_;
   std::unique_ptr<ExportQueue>                         export_queue_;
+  std::unique_ptr<PhotoshopHandoff>                    photoshop_;
   std::unique_ptr<ExportRecipeBuilder>                 export_recipe_;
   std::unique_ptr<NikonHeRecoveryController>           nikon_he_recovery_;
   std::unique_ptr<AdjustmentTransferController>        adjustment_transfer_;

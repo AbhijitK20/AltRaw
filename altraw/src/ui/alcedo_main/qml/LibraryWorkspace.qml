@@ -378,6 +378,10 @@ Item {
     Connections {
         target: host
         ignoreUnknownSignals: true
+        function onPhotoshopRequested(targets) {
+            host.libraryInspectorVisible = true
+            inspectorPanel.openPhotoshop(targets)
+        }
         function onLibraryInspectorVisibleChanged() {
             if (root.inspectorVisible !== host.libraryInspectorVisible) {
                 root.inspectorVisible = host.libraryInspectorVisible
@@ -1056,6 +1060,7 @@ RowLayout {
 
                 ColumnLayout {
                     objectName: "libraryInspectorFooter"
+                    visible: !inspectorPanel.handoffActive
                     Layout.fillWidth: true
                     Layout.topMargin: appTheme.spaceSm
                     Layout.leftMargin: 10 + appTheme.spaceMd

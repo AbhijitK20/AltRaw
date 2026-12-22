@@ -269,14 +269,13 @@ TEST(ExportRecipeBuilderTest, ApplyPresetKeepsTheDestination) {
             Builder::ToVariantMap(current));
 }
 
-// Plan section 3.1: each handoff profile is an SDR encoding at 100 nits; `drt` keeps the encoding
-// of the DRT of each photo.
-TEST(ExportRecipeBuilderTest, OutputColorIdsMapToTheSdrEncodingsOfTheHandoffProfiles) {
+TEST(ExportRecipeBuilderTest, ExplicitExportProfilesMapToSdrEncodings) {
   using ColorUtils::ColorSpace;
   using ColorUtils::EOTF;
-  EXPECT_EQ(Builder::HandoffOutputColors(),
-            (QStringList{QStringLiteral("srgb"), QStringLiteral("display_p3"),
-                         QStringLiteral("adobe_rgb"), QStringLiteral("prophoto")}));
+  EXPECT_EQ(
+      Builder::OutputColors(),
+      (QStringList{QStringLiteral("drt"), QStringLiteral("srgb"), QStringLiteral("display_p3"),
+                   QStringLiteral("adobe_rgb"), QStringLiteral("prophoto")}));
   EXPECT_EQ(Builder::OutputColors().front(), QStringLiteral("drt"));
   EXPECT_EQ(Builder::OutputColors().size(), 5);
 
@@ -312,12 +311,12 @@ TEST(ExportRecipeBuilderTest, OutputColorIdsMapToTheSdrEncodingsOfTheHandoffProf
   EXPECT_FALSE(Builder::HasSamePresetOptions(options, Builder::Defaults()));
 }
 
-// HP1, HP2, HD8: Display P3, 16 bits, no compression, `~/.alcedo/photoshop`, `{source}-AltRaw`.
-TEST(ExportRecipeBuilderTest, HandoffDefaultsAreDisplayP3SixteenBitTiffInTheHomeAlcedoFolder) {
+// HP1, HP2, HD8: per-photo DRT, 16 bits, no compression, `~/.alcedo/photoshop`, `{source}-AltRaw`.
+TEST(ExportRecipeBuilderTest, HandoffDefaultsKeepPhotoDrtAndUseSixteenBitTiff) {
   EXPECT_EQ(Builder::DefaultHandoffFolder(),
             QDir::cleanPath(QDir::homePath() + QStringLiteral("/.alcedo/photoshop")));
   const HandoffOptions defaults = Builder::HandoffDefaults();
-  EXPECT_EQ(defaults.output_color, QStringLiteral("display_p3"));
+  EXPECT_EQ(Builder::HandoffExportOptions(defaults).output_color, QStringLiteral("drt"));
   EXPECT_EQ(defaults.bit_depth, 16);
   EXPECT_EQ(defaults.tiff_compression, QStringLiteral("NONE"));
   EXPECT_EQ(defaults.out_dir, Builder::DefaultHandoffFolder());
@@ -328,7 +327,6 @@ TEST(ExportRecipeBuilderTest, HandoffDefaultsAreDisplayP3SixteenBitTiffInTheHome
 // HP6 and plan section 3.2: the fixed options of a handoff cannot come from the handoff options.
 TEST(ExportRecipeBuilderTest, HandoffExportOptionsFixTheFormatSizeProfileAndMetadata) {
   HandoffOptions handoff            = Builder::HandoffDefaults();
-  handoff.output_color              = QStringLiteral("prophoto");
   handoff.bit_depth                 = 8;
   handoff.tiff_compression          = QStringLiteral("ZIP");
   handoff.out_dir                   = QStringLiteral("D:/Handoff");
@@ -345,7 +343,7 @@ TEST(ExportRecipeBuilderTest, HandoffExportOptionsFixTheFormatSizeProfileAndMeta
   EXPECT_FALSE(options.subfolder_enabled);
   EXPECT_EQ(options.out_dir, QStringLiteral("D:/Handoff"));
   EXPECT_EQ(options.file_name_pattern, QStringLiteral("{source}-PS"));
-  EXPECT_EQ(options.output_color, QStringLiteral("prophoto"));
+  EXPECT_EQ(options.output_color, QStringLiteral("drt"));
   EXPECT_FALSE(Builder::Validate(options).has_value());
 
   // A blank destination is the default folder.
@@ -353,15 +351,9 @@ TEST(ExportRecipeBuilderTest, HandoffExportOptionsFixTheFormatSizeProfileAndMeta
   EXPECT_EQ(Builder::HandoffExportOptions(handoff).out_dir, Builder::DefaultHandoffFolder());
 }
 
-// HD3, HD4: only the four SDR profiles, 8 or 16 bits, and a valid name.
-TEST(ExportRecipeBuilderTest, HandoffRejectsDrtOutputThirtyTwoBitsAndInvalidNames) {
+TEST(ExportRecipeBuilderTest, HandoffRejectsInvalidBitDepthCompressionAndNames) {
   HandoffOptions options = Builder::HandoffDefaults();
-  options.output_color   = QStringLiteral("drt");
-  ASSERT_TRUE(Builder::ValidateHandoff(options).has_value());
-  EXPECT_EQ(Builder::ValidateHandoff(options)->field, QStringLiteral("output_color"));
-
-  options           = Builder::HandoffDefaults();
-  options.bit_depth = 32;
+  options.bit_depth      = 32;
   ASSERT_TRUE(Builder::ValidateHandoff(options).has_value());
   EXPECT_EQ(Builder::ValidateHandoff(options)->field, QStringLiteral("bit_depth"));
 
@@ -461,7 +453,7 @@ TEST_F(ExportRecipePresetSettingsTest, LastUsedOptionsAreRestoredWithoutTheDesti
   EXPECT_FALSE(restored.subfolder_enabled);
   EXPECT_EQ(Builder::MatchingPresetId(restored), QStringLiteral("builtin:social"));
 
-  // Invalid options are not stored, and an invalid stored entry gives the defaults.
+  // Invalid options are not stored.
   ExportRecipeOptions invalid = options;
   invalid.quality             = 0;
   Builder::SaveLastUsedOptions(invalid);
@@ -478,7 +470,6 @@ TEST_F(ExportRecipePresetSettingsTest, HandoffOptionsAreStoredApartFromTheLastEx
             Builder::HandoffToVariantMap(Builder::HandoffDefaults()));
 
   HandoffOptions options    = Builder::HandoffDefaults();
-  options.output_color      = QStringLiteral("adobe_rgb");
   options.bit_depth         = 8;
   options.tiff_compression  = QStringLiteral("LZW");
   options.out_dir           = QStringLiteral("D:/Retouch");
@@ -495,10 +486,13 @@ TEST_F(ExportRecipePresetSettingsTest, HandoffOptionsAreStoredApartFromTheLastEx
   invalid.bit_depth      = 32;
   Builder::SaveHandoffOptions(invalid);
   EXPECT_EQ(Builder::StoredHandoffOptions().bit_depth, 8);
-  QSettings{}.setValue(QStringLiteral("export/handoffOptions"),
-                       QVariantMap{{QStringLiteral("output_color"), QStringLiteral("drt")}});
-  EXPECT_EQ(Builder::HandoffToVariantMap(Builder::StoredHandoffOptions()),
-            Builder::HandoffToVariantMap(Builder::HandoffDefaults()));
+  auto legacy = Builder::HandoffToVariantMap(options);
+  EXPECT_FALSE(legacy.contains("output_color"));
+  legacy.insert("output_color", "display_p3");
+  QSettings{}.setValue(QStringLiteral("export/handoffOptions"), legacy);
+  const auto migrated = Builder::StoredHandoffOptions();
+  EXPECT_EQ(Builder::HandoffToVariantMap(migrated), Builder::HandoffToVariantMap(options));
+  EXPECT_EQ(Builder::HandoffExportOptions(migrated).output_color, QStringLiteral("drt"));
 }
 
 }  // namespace

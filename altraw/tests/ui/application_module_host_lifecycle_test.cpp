@@ -160,6 +160,7 @@ TEST_F(ApplicationModuleHostLifecycleTests,
         {"applicationClose", "altraw::ui::ApplicationCloseCoordinator*"},
         {"libraryMutations", "altraw::ui::LibraryMutationOperations*"},
         {"exportQueue", "altraw::ui::ExportQueue*"},
+        {"photoshop", "altraw::ui::PhotoshopHandoff*"},
         {"exportRecipe", "altraw::ui::ExportRecipeBuilder*"},
     };
     for (const auto& [name, type_name] : property_types) {

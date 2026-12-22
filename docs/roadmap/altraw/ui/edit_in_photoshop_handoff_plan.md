@@ -2,7 +2,8 @@
 
 Date: 2026-12-20
 
-Status: **in progress**. HO1 complete (2026-12-20); HO2 and HO3 not started.
+Status: **implemented**. HO1 complete (2026-12-20). HO2 and HO3 implemented (2026-12-22).
+Windows TIFF and ICC checks passed. macOS verification remains.
 
 Parent: [Roadmap](../../README.md).
 
@@ -34,7 +35,7 @@ The user approved these decisions on 2026-12-20.
 | --- | --- |
 | HD1 | The handoff is a mode of the export. It uses the export service and the export code; it does not get its own render path. |
 | HD2 | The command is in the image context menu. The handoff options appear on a hidden page in the export card area of the inspector, the same pattern as the Masks page of the adjustment stack. The panel layout is decided during implementation. |
-| HD3 | The transfer file is a TIFF, 8 or 16 bits, display-referred (after the DRT), with an SDR encoding and an embedded ICC profile. The user chooses the bit depth and the profile. |
+| HD3 | The transfer file is a TIFF, 8 or 16 bits, display-referred (after the DRT), with an SDR encoding and an embedded ICC profile. The user chooses the bit depth. Each photo keeps its committed DRT encoding. |
 | HD4 | No linear, PQ, HLG, 32-bit float, or EXR transfer file. Photoshop handles these inconsistently (section 2.3). Users who need such files use the normal export. |
 | HD5 | An HDR photo is not handed off. The handoff shows an error that names the photo. |
 | HD6 | The handoff does not read or change the Export Queue. |
@@ -48,7 +49,7 @@ The user approved these decisions on 2026-12-20.
 | Id | Decision | Reason |
 | --- | --- | --- |
 | HP1 | The default destination is `~/.alcedo/photoshop`. The folder is created on the first handoff. | The default LUT library is `~/.alcedo/luts` (`DefaultLutLibraryRoot`, `app/lut_library_service.cpp`). HD9. |
-| HP2 | The four profiles of section 3.1 are the only output colors of a handoff. The default is Display P3, 16 bits, no TIFF compression. | Each one is an SDR profile that Photoshop reads from an embedded ICC profile. Display P3 holds the gamut of most DRT renders, and Photoshop opens it without a conversion prompt when the color policy is "Preserve Embedded Profiles". |
+| HP2 | Use the committed DRT encoding of each SDR photo for its pixels and embedded ICC. Default to 16 bits and no TIFF compression. | The monitor transform belongs to the viewer. A batch may contain different color spaces and transfer curves. |
 | HP3 | A photo is an HDR photo for the handoff when its source is HDR (`ExifDisplayMetaData::is_hdr_`, the flag that makes the export write an UltraHDR JPEG) or when the DRT of its committed snapshot has ST 2084 or HLG output. | The first condition is known when the queue is built; the second is known only from the committed snapshot. Each one would give an HDR render. |
 | HP4 | In a handoff of several photos, the HDR photos are refused and the other photos export and open. A handoff with no exported file does not start Photoshop. | One HDR photo in a selection must not block the others. HD5: the error names each refused photo. |
 | HP5 | A taken file name gets the free-name rule of the export: `<stem> (1).tif`, `<stem> (2).tif`, ... (`ImportExportHandler::BuildExportQueue`). The commit keeps `ExportCollisionPolicy::FAIL`. | One rule for the export and the handoff. A file that the user edited in Photoshop is never replaced. |
@@ -115,22 +116,19 @@ For a display-referred file this is below visible steps.
 
 ### 3.1 Output colors
 
-| Profile id | Name | Encoding space | EOTF |
-| --- | --- | --- | --- |
-| `srgb` | sRGB | `ColorSpace::REC709` | `EOTF::SRGB_PIECEWISE` |
-| `display_p3` | Display P3 | `ColorSpace::P3_D65` | `EOTF::SRGB_PIECEWISE` |
-| `adobe_rgb` | Adobe RGB (1998) | `ColorSpace::ADOBE_RGB` | `EOTF::GAMMA_2_2` |
-| `prophoto` | ProPhoto RGB | `ColorSpace::PROPHOTO` | `EOTF::GAMMA_1_8` |
+The handoff always uses `drt`. ExportService resolves the primaries, transfer curve and peak
+luminance from each committed DRT via ExportColorProfileFromDrt. The render and TIFF writer
+receive the same encoding. For example, Rec.709 with gamma 2.2 and Rec.709 with the piecewise
+sRGB curve need distinct ICC profiles. The viewer applies monitor correction separately.
 
-The peak luminance is 100 nits for each one. `ExportRecipe::output_color_` carries the pair. When
-it is set, `ExportService` renders the DRT to this encoding and `ExportIccProfileResolver` builds
-the profile of the same pair; no new color code is needed.
+The handoff ignores a stored output_color from an earlier version and keeps the remaining
+settings. Explicit SDR profiles remain available in regular export.
 
 ### 3.2 Handoff options
 
 | Option | Values | Default | Stored |
 | --- | --- | --- | --- |
-| Profile | the four ids of section 3.1 | `display_p3` | yes |
+| Profile | per-photo DRT | per-photo DRT | fixed |
 | Bit depth | 8, 16 | 16 | yes |
 | TIFF compression | NONE, LZW, ZIP | NONE | yes |
 | Destination folder | any writable folder | `~/.alcedo/photoshop` | yes |
@@ -194,9 +192,11 @@ application selected by hand (HP11). With no stored choice, the newest installat
 - `ImageContextMenu` gets the action `edit-in-photoshop`, label **Edit in Photoshop...**, after
   the export entries. It is shown for the Library origin on Windows and macOS. It is disabled while
   `exportInFlight` is true.
-- `InspectorPanel` gets a fourth `StackLayout` page, `PhotoshopHandoffPanel`, with no tab. The
-  command sets the page, and **Close** returns to the page that was shown before.
-- The page reuses the controls of `ExportInspectorPanel` for the profile, bit depth, compression,
+- The Library image context menu is the only entry to the Photoshop page. Keep Album, Image
+  and Export visible. Append a temporary Photoshop InspectorTab with the Tabler
+  brand-adobe-photoshop SVG and a close icon under one active indicator. Switching pages preserves edits. Closing the active tab restores the last
+  permanent page. Closing an inactive tab leaves the current page selected.
+- The page reuses the controls of `ExportInspectorPanel` for bit depth, compression,
   destination, and file name. The primary button is **Open in Photoshop**.
 - Progress and errors use the export status and the error records.
 - Translations: `alcedo_main_en.ts` and `alcedo_main_zh_CN.ts`, edited by hand.
@@ -207,10 +207,10 @@ application selected by hand (HP11). With no stored choice, the newest installat
 
 ### HO1: Handoff export in the export layer
 
-- `ExportRecipeOptions` gets `output_color` (`drt` or a profile id of section 3.1); `drt` keeps
+- `ExportRecipeOptions` gets `output_color` (`drt` or an explicit SDR export profile); `drt` keeps
   the current behavior. `ExportRecipeBuilder` gets `ValidateHandoff`, `StartHandoff`, and the
   stored handoff options (HP7).
-- `ImportExportHandler` gets a handoff run: it sets `output_color_`, `refuse_hdr_output_`, the
+- `ImportExportHandler` gets a handoff run: it leaves `output_color_` unset and sets `refuse_hdr_output_`, the
   fixed options of section 3.2, and the default folder (HP1). It never calls `ExportQueue`.
 - The HDR refusal of section 3.4.
 - The signal `HandoffExportFinished(QStringList output_paths)` at the end of a handoff run.
@@ -229,7 +229,7 @@ application selected by hand (HP11). With no stored choice, the newest installat
 | Id | Decision | Reason |
 | --- | --- | --- |
 | HI1 | A handoff run does not change `ExportRunId`, `exportItemStatuses`, or `exportItemErrors`. It publishes only the export status text, the counts, and the error records. | `ExportQueue::ApplyExportState` removes each queue row that has the status `succeeded` in a new run. A handoff of a photo that is in the queue would remove its row (HD6). |
-| HI2 | The handoff options are a separate struct, `HandoffOptions` (profile, bit depth, compression, destination, name pattern). `ExportRecipeBuilder::HandoffExportOptions` adds the fixed options of section 3.2. | The fixed options cannot be given a value that is not allowed. |
+| HI2 | The handoff options are a separate struct, `HandoffOptions` (bit depth, compression, destination, name pattern). `ExportRecipeBuilder::HandoffExportOptions` adds the fixed options of section 3.2. | The fixed options cannot be given a value that is not allowed. |
 | HI3 | The default folder comes from `ExportRecipeBuilder::DefaultHandoffFolder`, not from the handler. A blank destination selects it. | The builder owns all option defaults. The plan text of HO1 put it in the handler. |
 | HI4 | An HDR source is refused in `BuildExportQueue` without an exception. An HDR DRT output is refused by `ExportService::EnqueueExportTask` with `ExportHdrRefusedError`. The refused names do not go into `first_error_`. | Only the service reads the committed snapshot. The record of section 3.4 lists the names. |
 | HI5 | The error category token is `handoff_hdr_refused`, scope function, no retry. The title is "HDR photos cannot be opened in Photoshop" (zh_CN translated). | Section 3.4. |
@@ -244,7 +244,7 @@ application selected by hand (HP11). With no stored choice, the newest installat
 ExportRecipeBuilder::StartHandoff(HandoffOptions, targets)
   -> ValidateHandoff -> HandoffExportOptions (TIFF, original pixels, ICC, metadata + location)
   -> ImportExportHandler::StartHandoffExportForTargets (refuse while exportInFlight)
-  -> StartExportRun(kind = Handoff) -> BuildExportQueue (outputColor -> ExportRecipe::output_color_,
+  -> StartExportRun(kind = Handoff) -> BuildExportQueue (outputColor = drt,
      refuseHdrOutput -> refuse_hdr_output_, free name "<stem> (1).tif")
   -> ExportService::EnqueueExportTask (committed snapshot; DRT HDR check)
   -> RenderQueuedExport (no queue row state) -> ExportService::ExportAll -> CommitExportFile (FAIL)
@@ -270,10 +270,10 @@ Export or handoff in flight
 
 | Criterion | Test | Target | Result |
 | --- | --- | --- | --- |
-| Profile ids map to the section 3.1 encodings; `drt` default; unknown id rejected | `OutputColorIdsMapToTheSdrEncodingsOfTheHandoffProfiles` | `ExportRecipeBuilderTest` | PASS |
-| HP1, HP2, HD8 defaults | `HandoffDefaultsAreDisplayP3SixteenBitTiffInTheHomeAlcedoFolder` | `ExportRecipeBuilderTest` | PASS |
+| Regular export profiles map to SDR encodings; `drt` default; unknown id rejected | `ExplicitExportProfilesMapToSdrEncodings` | `ExportRecipeBuilderTest` | PASS |
+| HP1, HP2, HD8 defaults | `HandoffDefaultsKeepPhotoDrtAndUseSixteenBitTiff` | `ExportRecipeBuilderTest` | PASS |
 | HP6 fixed options; blank folder is the default | `HandoffExportOptionsFixTheFormatSizeProfileAndMetadata` | `ExportRecipeBuilderTest` | PASS |
-| HD3, HD4 validation; a rejected handoff does not reach the handler | `HandoffRejectsDrtOutputThirtyTwoBitsAndInvalidNames` | `ExportRecipeBuilderTest` | PASS |
+| HD3, HD4 validation; a rejected handoff does not reach the handler | `HandoffRejectsInvalidBitDepthCompressionAndNames` | `ExportRecipeBuilderTest` | PASS |
 | HP7 separate key with the destination | `HandoffOptionsAreStoredApartFromTheLastExportOptions` | `ExportRecipeBuilderTest` | PASS |
 | 16-bit TIFF with the Display P3 profile | `HandoffRecipeWritesSixteenBitTiffWithTheDisplayP3Profile` | `ExportServiceTest` | PASS |
 | ST 2084 and HLG DRT output: `ExportHdrRefusedError`, nothing queued, no file | `HandoffRecipeRefusesDocumentsWithHdrDrtOutputAndQueuesNothing` | `ExportServiceTest` | PASS |
@@ -309,18 +309,86 @@ the Photoshop open are HO2 work.
 - Tests: the ordering of versions, the skip of missing executables, and the default choice, on
   parsed entries. The registry and LaunchServices reads are checked by hand on Windows and macOS.
 
+##### HO2 completion record (2026-12-22)
+
+**Status:** Implemented. Windows registry detection, export and launch passed. No macOS run.
+
+**Success:** PhotoshopHandoff.prepare reads the installed applications and the saved choice.
+PhotoshopHandoff.start calls ExportRecipeBuilder::StartHandoff. Only an accepted run connects
+to HandoffExportFinished for one delivery. PhotoshopLauncher gives the successful absolute
+paths to QProcess on Windows or NSWorkspace on macOS.
+
+**Failure:** A missing choice opens the application picker. Cancel starts no export.
+An empty result starts no application. A system error reports HandoffLaunchFailed with the
+application path and error text. The written files stay on disk.
+
+**Evidence:** PhotoshopLocatorTest passed 2/2. PhotoshopHandoffExportTest passed 4/4,
+including removal of the executable after selection. The manual test
+DISABLED_InstalledPhotoshopReceivesTheRenderedTiff passed separately on Windows with
+ALTRAW_PHOTOSHOP_TEST_FOLDER set to a dedicated output directory. Photoshop 2025 received
+the 4600 x 3064 TIFF through Camera Raw 17.0. TIFF tag 34675 matched all 480 bytes of
+upstream_displayp3_compat_v4.icc (description sP3C). Camera Raw showed ProPhoto RGB as
+its workflow output. The user accepts the embedded profile as the color check (section 5).
+
 ### HO3: Handoff UI
 
 - The menu action, the hidden inspector page, and the translations of section 3.6.
 - No automated test (pure UI). Manual check on Windows and macOS against section 5.
+
+##### HO3 completion record (2026-12-22)
+
+**Status:** Implemented. The Library image menu calls ResolveTargets once. The hidden
+inspector page shows the source file name or selection count and the application name. Close restores the
+previous page. The primary action starts the HO2 path. The depth and compression switches and
+progress bar use the export controls. Edit the name directly in one text field. The .tif
+suffix stays fixed. An unchanged source pattern still applies to each selected photo. The folder picker leaves the normal export
+destination alone.
+
+**Failure:** An active export disables the action. An invalid pattern disables the start button.
+The page shows the refusal or the export status and error details, including HDR names.
+A mixed selection sends only the successful paths.
+
+**Verification:** Rendered the panel with sample data in Chinese and English, including a
+300 px inspector. Compiled both translation files. Did not drive the full Library menu in
+the desktop app. The C++ tests exercised the handoff, collision handling, HDR refusal,
+queue isolation and settings. Windows Debug build passed. CTest ran 67 tests, 66 passed.
+The only failure was the existing LUT and preset service destruction order (#1172).
+The manual launch ran separately. Three other disabled export tests did not run.
+
+Commands for both phases:
+
+```text
+cmd /c scripts\msvc_env.cmd --build build/debug --target PhotoshopLocatorTest ErrorRecordTest ErrorRecordServiceTest ExportRecipeBuilderTest ApplicationModuleHostLifecycleTest PhotoshopHandoffExportTest ExportServiceTest ExportQueueTest alcedo_main --parallel 4
+ctest --test-dir build/debug -R '^(PhotoshopLocatorTest|PhotoshopHandoffExportTest|ErrorRecordTest|ErrorRecordServiceTest|ExportRecipeBuilderTest|ApplicationModuleHostLifecycleTest|ExportQueueTest|ExportServiceTest)\.' -j 1 --output-on-failure
+PhotoshopHandoffExportTest.exe --gtest_also_run_disabled_tests --gtest_filter=PhotoshopHandoffExportTest.DISABLED_InstalledPhotoshopReceivesTheRenderedTiff
+```
+
+**Inspector revision (2026-12-22).** Use SVG actions with tooltips and UI type for paths
+and file names. Keep the primary Open in Photoshop label. The Windows Debug app built.
+An isolated QML check with sample data verified initial hiding and return from all three
+tabs through the close action. The HTML mock also checked the context menu entry.
+The read-only color profile row above bit depth uses the editor catalog labels for the
+committed DRT encoding space and transfer curve. For multiple photos the header gives the
+count. A scrollable list replaces the single value in place. Each row pairs one source file
+name with its own encoding in selection order, including identical settings and skipped HDR
+photos. The shared InspectorList shows up to four rows at a time with file names at
+left and DRT values at right. Muted text alone identifies an HDR row.
+Isolated QML checks verified that the temporary tab retains edits across page switches,
+that closing it in the background keeps the current page, and that changing projects
+removes it. English and Chinese previews used a 300 px panel.
+
+**Size:** Each new source file is under 300 lines. The existing module host and Library shell
+only connect the new object and page. The panel owns the form and the launcher owns OS calls.
 
 ---
 
 ## 5. Done when
 
 - **Edit in Photoshop...** on a RAW photo writes `~/.alcedo/photoshop/<source>-AltRaw.tif`
-  (16 bits, Display P3) and opens it in Photoshop on Windows and on macOS. Photoshop reports the
-  embedded profile as Display P3.
+  (16 bits, per-photo DRT) and sends it to Photoshop on Windows and macOS. Check the embedded
+  TIFF ICC profile against the committed DRT encoding. Photoshop can open the TIFF in Camera Raw.
+  The Camera Raw workflow output does not determine the embedded profile. Direct entry into
+  the Photoshop document window is optional (user decision, 2026-12-22).
 - The command on an HDR photo writes no file, does not start Photoshop, and the error names the
   photo. In a selection of SDR and HDR photos, the SDR photos open and the error names the HDR
   photos.
@@ -362,13 +430,13 @@ the Photoshop open are HO2 work.
 | Handoff | An export run that writes transfer files and then opens them in Photoshop. |
 | Transfer file | The TIFF that a handoff writes. |
 | HDR photo | A photo with an HDR source, or whose committed DRT has ST 2084 or HLG output (HP3). |
-| Handoff page | The inspector page with no tab that holds the handoff options. |
+| Handoff page | The hidden inspector page that the Library image context menu opens. |
 
 | Parameter | Value |
 | --- | --- |
 | Default destination | `~/.alcedo/photoshop` |
 | Default file name pattern | `{source}-AltRaw` |
-| Default profile | `display_p3` |
+| Profile | Per-photo DRT |
 | Default bit depth | 16 |
 | Handoff settings key | `export/handoffOptions` |
 | Application settings key | `photoshop/application` |

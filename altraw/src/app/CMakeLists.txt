@@ -84,6 +84,17 @@ if(WIN32)
     )
 endif()
 
+def_library(PhotoshopLocator
+    SOURCES
+        "${ALCEDO_APP_ROOT}/photoshop_locator.cpp"
+        "${ALCEDO_INCLUDE_ROOT}/app/photoshop_locator.hpp"
+    PUBLIC_DEPS Qt6::Core
+)
+if(APPLE)
+    target_sources(PhotoshopLocator PRIVATE "${ALCEDO_APP_ROOT}/photoshop_launcher.mm")
+    target_link_libraries(PhotoshopLocator PRIVATE "-framework AppKit")
+endif()
+
 def_library(LegacyBundleName
     SOURCES
         "${ALCEDO_APP_ROOT}/legacy_bundle_name.cpp"

@@ -1142,164 +1142,140 @@ Item {
                             }
                         }
 
-                        Rectangle {
+                        InspectorList {
                             Layout.fillWidth: true
                             Layout.preferredHeight: root.queueListMaxHeight
-                            radius: appTheme.controlRadiusSmall
-                            color: appTheme.bgBaseColor
-                            border.width: 1
-                            border.color: appTheme.cardBorderColor
-                            clip: true
+                            listObjectName: "exportQueueList"
+                            model: root.visibleExportRows
 
-                            ListView {
-                                id: queueList
-                                objectName: "exportQueueList"
-                                anchors.fill: parent
-                                anchors.margins: appTheme.spaceXs
-                                clip: true
-                                spacing: appTheme.spaceXs
-                                model: root.visibleExportRows
-                                boundsBehavior: Flickable.StopAtBounds
-                                ScrollBar.vertical: ScrollBar {
-                                    policy: queueList.contentHeight > queueList.height
-                                            ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
-                                    contentItem: Rectangle {
-                                        implicitWidth: appTheme.spaceXs + 1
-                                        radius: appTheme.badgeRadius
-                                        color: root.withAlpha(appTheme.textMutedColor, 0.45)
+                            delegate: RowLayout {
+                                required property var modelData
+                                width: ListView.view ? ListView.view.width : 0
+                                height: Math.max(appTheme.iconButtonHitSize, implicitHeight)
+                                spacing: appTheme.spaceSm
+
+                                readonly property bool summaryRow: modelData.summaryRow === true
+                                readonly property string itemStatus: root.exportStatusForRow(
+                                    modelData.statusKey, summaryRow)
+
+                                Rectangle {
+                                    Layout.preferredWidth: appTheme.iconButtonHitSizeCompact
+                                    Layout.preferredHeight: appTheme.iconButtonHitSizeCompact
+                                    Layout.alignment: Qt.AlignVCenter
+                                    radius: appTheme.controlRadiusSmall
+                                    color: appTheme.cardSurfaceColor
+                                    border.width: 1
+                                    border.color: appTheme.cardBorderColor
+
+                                    ColorImage {
+                                        anchors.centerIn: parent
+                                        width: appTheme.iconSourceSizeCompact
+                                        height: appTheme.iconSourceSizeCompact
+                                        sourceSize.width: appTheme.iconSourceSizeCompact
+                                        sourceSize.height: appTheme.iconSourceSizeCompact
+                                        fillMode: Image.PreserveAspectFit
+                                        source: summaryRow
+                                                ? "qrc:/panel_icons/image.svg"
+                                                : (modelData.isHdr === true
+                                                   ? "qrc:/panel_icons/hdr.svg"
+                                                   : "qrc:/panel_icons/sdr.svg")
+                                        color: appTheme.iconColor
+                                        opacity: 0.9
                                     }
-                                    background: Item {}
                                 }
 
-                                delegate: RowLayout {
-                                    required property var modelData
-                                    width: ListView.view ? ListView.view.width : 0
-                                    height: Math.max(appTheme.iconButtonHitSize, implicitHeight)
-                                    spacing: appTheme.spaceSm
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.alignment: Qt.AlignVCenter
+                                    spacing: 2
 
-                                    readonly property bool summaryRow: modelData.summaryRow === true
-                                    readonly property string itemStatus: root.exportStatusForRow(
-                                        modelData.statusKey, summaryRow)
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: appTheme.spaceXs
 
-                                    Rectangle {
-                                        Layout.preferredWidth: appTheme.iconButtonHitSizeCompact
-                                        Layout.preferredHeight: appTheme.iconButtonHitSizeCompact
-                                        Layout.alignment: Qt.AlignVCenter
-                                        radius: appTheme.controlRadiusSmall
-                                        color: appTheme.cardSurfaceColor
-                                        border.width: 1
-                                        border.color: appTheme.cardBorderColor
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.label
+                                            wrapMode: Text.Wrap
+                                            color: appTheme.textColor
+                                            font.family: appTheme.dataFontFamily
+                                            font.pixelSize: appTheme.fontSizeCaption
+                                        }
 
-                                        ColorImage {
-                                            anchors.centerIn: parent
-                                            width: appTheme.iconSourceSizeCompact
-                                            height: appTheme.iconSourceSizeCompact
-                                            sourceSize.width: appTheme.iconSourceSizeCompact
-                                            sourceSize.height: appTheme.iconSourceSizeCompact
-                                            fillMode: Image.PreserveAspectFit
-                                            source: summaryRow
-                                                    ? "qrc:/panel_icons/image.svg"
-                                                    : (modelData.isHdr === true
-                                                       ? "qrc:/panel_icons/hdr.svg"
-                                                       : "qrc:/panel_icons/sdr.svg")
-                                            color: appTheme.iconColor
-                                            opacity: 0.9
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: appTheme.spaceXs
+                                        visible: !summaryRow
+
+                                        Rectangle {
+                                            Layout.preferredWidth: appTheme.spaceXs + 2
+                                            Layout.preferredHeight: appTheme.spaceXs + 2
+                                            radius: width / 2
+                                            color: root.exportStatusColor(itemStatus)
+                                        }
+
+                                        Label {
+                                            id: rowStatusLabel
+                                            readonly property string errorDetail: String(
+                                                root.errorForRow(modelData.statusKey).detail || "")
+                                            Layout.fillWidth: true
+                                            text: root.exportStatusText(itemStatus,
+                                                                        modelData.statusKey)
+                                            wrapMode: Text.Wrap
+                                            color: root.exportStatusColor(itemStatus)
+                                            font.family: appTheme.uiFontFamily
+                                            font.pixelSize: appTheme.fontSizeCaption
+
+                                            HoverHandler {
+                                                id: rowStatusHover
+                                            }
+
+                                            ToolTip.visible: rowStatusHover.hovered
+                                                             && errorDetail.length > 0
+                                            ToolTip.text: errorDetail
+                                            ToolTip.delay: 500
                                         }
                                     }
 
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        Layout.alignment: Qt.AlignVCenter
-                                        spacing: 2
+                                    // Turn Off AI Denoise of an item whose model run failed, and
+                                    // Manage for a missing model (AI Denoise plan, DN8).
+                                    RowLayout {
+                                        readonly property string errorCategory: String(
+                                            root.errorForRow(modelData.statusKey).category || "")
+                                        spacing: appTheme.spaceXs
+                                        visible: !summaryRow && itemStatus === "ai_denoise"
 
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: appTheme.spaceXs
-
-                                            Label {
-                                                Layout.fillWidth: true
-                                                text: modelData.label
-                                                wrapMode: Text.Wrap
-                                                color: appTheme.textColor
-                                                font.family: appTheme.dataFontFamily
-                                                font.pixelSize: appTheme.fontSizeCaption
-                                            }
-
+                                        DialogActionButton {
+                                            objectName: "exportQueueManageAiModelsButton"
+                                            visible: parent.errorCategory
+                                                     === "ai_denoise_model_not_installed"
+                                            kind: "normal"
+                                            text: qsTr("Manage")
+                                            buttonWidth: contentItem.implicitWidth + 2 * appTheme.spaceSm
+                                            buttonHeight: appTheme.iconButtonHitSizeCompact
+                                            buttonRadius: appTheme.controlRadiusSmall
+                                            font.pixelSize: appTheme.fontSizeCaption
+                                            onClicked: root.aiModelsPageRequested()
                                         }
 
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: appTheme.spaceXs
-                                            visible: !summaryRow
-
-                                            Rectangle {
-                                                Layout.preferredWidth: appTheme.spaceXs + 2
-                                                Layout.preferredHeight: appTheme.spaceXs + 2
-                                                radius: width / 2
-                                                color: root.exportStatusColor(itemStatus)
-                                            }
-
-                                            Label {
-                                                id: rowStatusLabel
-                                                readonly property string errorDetail: String(
-                                                    root.errorForRow(modelData.statusKey).detail || "")
-                                                Layout.fillWidth: true
-                                                text: root.exportStatusText(itemStatus,
-                                                                            modelData.statusKey)
-                                                wrapMode: Text.Wrap
-                                                color: root.exportStatusColor(itemStatus)
-                                                font.family: appTheme.uiFontFamily
-                                                font.pixelSize: appTheme.fontSizeCaption
-
-                                                HoverHandler {
-                                                    id: rowStatusHover
-                                                }
-
-                                                ToolTip.visible: rowStatusHover.hovered
-                                                                 && errorDetail.length > 0
-                                                ToolTip.text: errorDetail
-                                                ToolTip.delay: 500
-                                            }
-                                        }
-
-                                        // Turn Off AI Denoise of an item whose model run failed, and
-                                        // Manage for a missing model (AI Denoise plan, DN8).
-                                        RowLayout {
-                                            readonly property string errorCategory: String(
-                                                root.errorForRow(modelData.statusKey).category || "")
-                                            spacing: appTheme.spaceXs
-                                            visible: !summaryRow && itemStatus === "ai_denoise"
-
-                                            DialogActionButton {
-                                                objectName: "exportQueueManageAiModelsButton"
-                                                visible: parent.errorCategory
-                                                         === "ai_denoise_model_not_installed"
-                                                kind: "normal"
-                                                text: qsTr("Manage")
-                                                buttonWidth: contentItem.implicitWidth + 2 * appTheme.spaceSm
-                                                buttonHeight: appTheme.iconButtonHitSizeCompact
-                                                buttonRadius: appTheme.controlRadiusSmall
-                                                font.pixelSize: appTheme.fontSizeCaption
-                                                onClicked: root.aiModelsPageRequested()
-                                            }
-
-                                            DialogActionButton {
-                                                objectName: "exportQueueTurnOffAiDenoiseButton"
-                                                kind: "normal"
-                                                enabled: root.controlsEnabled
-                                                         && appModules.exportAiDenoise.running !== true
-                                                text: qsTr("Turn Off AI Denoise")
-                                                buttonWidth: contentItem.implicitWidth + 2 * appTheme.spaceSm
-                                                buttonHeight: appTheme.iconButtonHitSizeCompact
-                                                buttonRadius: appTheme.controlRadiusSmall
-                                                font.pixelSize: appTheme.fontSizeCaption
-                                                onClicked: {
-                                                    const elementId = Number(String(modelData.statusKey).split(":")[0])
-                                                    const result = appModules.exportAiDenoise
-                                                                   .turnOffForExportItem(elementId)
-                                                    if (result && result.started !== true && result.message)
-                                                        root.messageRequested(result.message)
-                                                }
+                                        DialogActionButton {
+                                            objectName: "exportQueueTurnOffAiDenoiseButton"
+                                            kind: "normal"
+                                            enabled: root.controlsEnabled
+                                                     && appModules.exportAiDenoise.running !== true
+                                            text: qsTr("Turn Off AI Denoise")
+                                            buttonWidth: contentItem.implicitWidth + 2 * appTheme.spaceSm
+                                            buttonHeight: appTheme.iconButtonHitSizeCompact
+                                            buttonRadius: appTheme.controlRadiusSmall
+                                            font.pixelSize: appTheme.fontSizeCaption
+                                            onClicked: {
+                                                const elementId = Number(String(modelData.statusKey).split(":")[0])
+                                                const result = appModules.exportAiDenoise
+                                                               .turnOffForExportItem(elementId)
+                                                if (result && result.started !== true && result.message)
+                                                    root.messageRequested(result.message)
                                             }
                                         }
                                     }

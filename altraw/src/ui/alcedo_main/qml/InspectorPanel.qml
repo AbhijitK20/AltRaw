@@ -1,16 +1,9 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl
 import QtQuick.Layouts
 
-// Inspector shell (Frontend 3). A low-emphasis horizontal tab strip at the top
-// switches the page stack between Album, Image, and Export — modeled on VSCode's
-// secondary-sidebar / editor-tab selection: all-caps text labels, equal weight,
-// evenly split across the full width (extensible — add a tab and the strip
-// redistributes), no icons, no card, no filled background, no rounded
-// rectangle. The active tab is white text with a refined text-width underline;
-// inactive tabs are muted gray. The whole content tree below swaps with the
-// tab (Album stats vs. Image tiles vs. Export settings).
-//
+// The Photoshop command adds a temporary tab beside the three permanent tabs.
 // `focusedImage` is the compact focused-image inspection DTO supplied by Main.qml.
 // The shell owns only navigation; ImageInspectorPanel / ExportInspectorPanel own
 // page layout and edit state.
@@ -24,11 +17,11 @@ Item {
 
     property var focusedImage: ({})
     // Phase 2: the interaction-policy controller (forwarded to ImageInspectorPanel
-    // so its edit controls can bind enabled to the focused-image policy gates).
+    // so its edit controls can bind enabled to the focused-image policy rules).
     property var interactionPolicy: null
     property var selectionState: null
     property int selectedCount: 0
-    property int currentPage: 0  // 0 = Album, 1 = Image, 2 = Export
+    property int currentPage: 0  // 0 = Album, 1 = Image, 2 = Export, 3 = Photoshop
     signal ratingRequested(int rating)
     signal descriptionSaveRequested(string caption)
     signal ratingReasonSaveRequested(string reasons)
@@ -43,6 +36,34 @@ Item {
 
     function withAlpha(color, alpha) {
         return Qt.rgba(color.r, color.g, color.b, alpha)
+    }
+
+    readonly property bool handoffActive: currentPage === 3
+    property bool handoffOpen: false
+    property int returnPage: 0
+    onCurrentPageChanged: {
+        if (currentPage !== 3)
+            returnPage = currentPage
+    }
+
+    function openPhotoshop(targets) {
+        handoff.loadTargets(targets)
+        handoffOpen = true
+        currentPage = 3
+    }
+
+    function closePhotoshop() {
+        if (handoffActive)
+            currentPage = returnPage
+        handoffOpen = false
+        handoff.targets = []
+    }
+
+    Connections {
+        target: appModules.project
+        function onProjectChanged() {
+            root.closePhotoshop()
+        }
     }
 
     function openExportPage() {
@@ -64,50 +85,88 @@ Item {
 
     // Nested inline component (matches the Main.qml CaptionButton pattern;
     // file-level inline components are rejected by this qmlcachegen).
-    // Low-emphasis tab: text only, no background/border. Active = white text +
-    // underline; inactive = muted text, brightens on hover. Fills its share of
-    // the strip width so N tabs redistribute evenly (extensible navbar).
     component InspectorTab: Item {
         id: tab
         property string label: ""
+        property url iconSource
+        readonly property bool hasIcon: iconSource.toString().length > 0
         property bool active: false
+        property bool compact: false
+        property bool closable: false
         signal clicked()
+        signal closeRequested()
 
-        implicitWidth: tabLabel.implicitWidth + 28  // minimum; fillWidth stretches it
+        implicitWidth: titleRow.implicitWidth + (compact ? 6 : 28)
         implicitHeight: 36
-
-        Label {
-            id: tabLabel
-            anchors.centerIn: parent
-            text: tab.label
-            color: tab.active
-                   ? appTheme.textColor
-                   : (tabMouseArea.containsMouse ? appTheme.textColor : appTheme.textMutedColor)
-            font.family: appTheme.uiFontFamily
-            font.pixelSize: 11
-            font.weight: tab.active ? 700 : 600
-            font.letterSpacing: 1.4
-            font.capitalization: Font.AllUppercase
-        }
-
-        // Underline beneath the active tab — text-width (capped at tab width),
-        // centered, project white. Refined rather than a heavy full-bleed bar.
-        Rectangle {
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 2
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: Math.min(parent.width, tabLabel.implicitWidth + 24)
-            height: 2
-            color: appTheme.textColor
-            visible: tab.active
-        }
+        Accessible.role: Accessible.PageTab
+        Accessible.name: label
+        Accessible.selected: active
+        Accessible.onPressAction: clicked()
 
         MouseArea {
             id: tabMouseArea
             anchors.fill: parent
+            enabled: !tab.active || tab.hasIcon
             cursorShape: Qt.PointingHandCursor
             hoverEnabled: true
             onClicked: tab.clicked()
+        }
+
+        Row {
+            id: titleRow
+            anchors.centerIn: parent
+            spacing: appTheme.spaceXs
+
+            ColorImage {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: tab.hasIcon
+                source: tab.iconSource
+                width: appTheme.iconOpticalSizeCompact
+                height: width
+                sourceSize: Qt.size(width, height)
+                color: tabLabel.color
+                ToolTip.visible: iconHover.hovered
+                ToolTip.text: tab.label
+                HoverHandler { id: iconHover }
+            }
+
+            Label {
+                id: tabLabel
+                visible: !tab.hasIcon
+                anchors.verticalCenter: parent.verticalCenter
+                text: tab.label
+                color: tab.active || tabMouseArea.containsMouse
+                       ? appTheme.textColor : appTheme.textMutedColor
+                font.family: appTheme.uiFontFamily
+                font.pixelSize: appTheme.fontSizeCaption
+                font.weight: tab.active ? 700 : 600
+                font.letterSpacing: tab.compact ? 0.5 : 1.4
+                font.capitalization: Font.AllUppercase
+            }
+
+            IconActionButton {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: tab.closable
+                width: appTheme.inspectorHeaderActionSize
+                height: width
+                compact: true
+                glyphSizeOverride: 12
+                fillIdle: "transparent"
+                iconColorDefault: appTheme.textMutedColor
+                iconSrc: "qrc:/panel_icons/close.svg"
+                actionName: qsTr("Close Photoshop tab")
+                onClicked: tab.closeRequested()
+            }
+        }
+
+        Rectangle {
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 2
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Math.min(parent.width, titleRow.implicitWidth + (tab.compact ? 6 : 24))
+            height: 2
+            color: appTheme.textColor
+            visible: tab.active
         }
     }
 
@@ -115,16 +174,17 @@ Item {
         anchors.fill: parent
         spacing: 0
 
-        // ── Horizontal tab strip: tabs evenly split the full width ──
+        // ── Horizontal tab strip: permanent tabs share the remaining space ──
         RowLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
+            Layout.leftMargin: root.handoffOpen ? appTheme.spaceXs : 16
+            Layout.rightMargin: root.handoffOpen ? appTheme.spaceXs : 16
             Layout.topMargin: 4
             Layout.bottomMargin: 4
             spacing: 0
 
             InspectorTab {
+                compact: root.handoffOpen
                 Layout.fillWidth: true
                 label: qsTr("Album")
                 active: root.currentPage === 0
@@ -132,6 +192,7 @@ Item {
             }
 
             InspectorTab {
+                compact: root.handoffOpen
                 Layout.fillWidth: true
                 label: qsTr("Image")
                 active: root.currentPage === 1
@@ -139,10 +200,22 @@ Item {
             }
 
             InspectorTab {
+                compact: root.handoffOpen
                 Layout.fillWidth: true
                 label: qsTr("Export")
                 active: root.currentPage === 2
                 onClicked: root.currentPage = 2
+            }
+
+            InspectorTab {
+                visible: root.handoffOpen
+                compact: true
+                closable: true
+                label: "Photoshop"
+                iconSource: "qrc:/panel_icons/brand-adobe-photoshop.svg"
+                active: root.handoffActive
+                onClicked: root.currentPage = 3
+                onCloseRequested: root.closePhotoshop()
             }
         }
 
@@ -186,6 +259,15 @@ Item {
                 pageActive: root.currentPage === 2
                 onAiModelsPageRequested: root.aiModelsPageRequested()
                 onMessageRequested: function(message) { root.messageRequested(message) }
+            }
+
+            PhotoshopHandoffPanel {
+                id: handoff
+                Layout.bottomMargin: 10 + appTheme.spaceMd
+                Layout.leftMargin: appTheme.spaceMd
+                Layout.rightMargin: appTheme.spaceMd
+                Layout.fillWidth: true
+                Layout.fillHeight: true
             }
         }
     }
