@@ -9,10 +9,10 @@
 namespace altraw {
 
 /**
- * @brief Monotonic nanosecond clock for Interactive consume pacing.
+ * @brief Monotonic nanosecond clock of the input times and of the render durations.
  *
- * Production uses the steady clock. Tests inject a manual clock so 5/16/22 ms
- * cycles are proven by timestamp, not wall-clock sleeps.
+ * Production uses the steady clock. Tests inject a manual clock, so they set
+ * the durations without a wait.
  *
  * @thread_safety Implementations used by the session owner must be safe to read
  *                from that owner thread. The steady clock is thread-safe.

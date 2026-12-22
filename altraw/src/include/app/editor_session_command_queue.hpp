@@ -4,7 +4,6 @@
 #pragma once
 
 #include <atomic>
-#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -231,13 +230,6 @@ class IEditorSessionCommandExecutor {
   /// inline from this method.
   virtual void               Post(std::function<void()> task) = 0;
 
-  /// Post work to the owning thread after `delay` has elapsed. Implementations
-  /// that have no timer may park the task for explicit test-driven delivery
-  /// (manual executor) or deliver it on their own schedule; they must still
-  /// never invoke `task` inline from this method.
-  virtual void               PostDelayed(std::function<void()>    task,
-                                         std::chrono::nanoseconds delay) = 0;
-
   /// True when the caller is already running on the owning thread.
   [[nodiscard]] virtual auto IsOwnerThread() const -> bool    = 0;
 
@@ -248,42 +240,29 @@ class IEditorSessionCommandExecutor {
 };
 
 /// Deterministic executor used by unit and integration tests. Posted work runs
-/// only when `DrainOne` or `DrainAll` is called from the owner thread. Delayed
-/// work is parked separately: tests deliver it explicitly through
-/// `DrainDelayedOne` / `DrainDelayedAll` after advancing their manual clock, so
-/// a parked deadline never fires implicitly inside `DrainAll`.
+/// only when `DrainOne` or `DrainAll` is called from the owner thread.
 class EditorSessionManualCommandExecutor final : public IEditorSessionCommandExecutor {
  public:
   EditorSessionManualCommandExecutor();
 
   void               Post(std::function<void()> task) override;
-  void               PostDelayed(std::function<void()>    task,
-                                 std::chrono::nanoseconds delay) override;
   [[nodiscard]] auto IsOwnerThread() const -> bool override;
 
   /// Run one posted task and return false when no task is pending.
   auto               DrainOne() -> bool;
   /// Run all currently posted work, including work posted by a drained task.
   void               DrainAll();
-  /// Run one parked delayed task and return false when none is parked.
-  auto               DrainDelayedOne() -> bool;
-  /// Run all currently parked delayed work.
-  void               DrainDelayedAll();
   [[nodiscard]] auto pending() const -> std::size_t;
-  [[nodiscard]] auto pending_delayed() const -> std::size_t;
 
  private:
   mutable std::mutex                mutex_;
   std::queue<std::function<void()>> pending_;
-  std::queue<std::function<void()>> delayed_;
   std::thread::id                   owner_thread_;
 };
 
 /// Production session-owner executor. A dedicated thread runs admitted work in
-/// admission order; `PostDelayed` waits on a condition variable until the
-/// deadline elapses, so interactive pacing deadlines no longer depend on the
-/// GUI thread's timer or event-loop availability. `Stop` lets the thread
-/// finish due work and exit; destruction joins.
+/// admission order. `Stop` lets the thread finish the posted work and exit;
+/// destruction joins.
 class EditorSessionThreadedCommandExecutor final : public IEditorSessionCommandExecutor {
  public:
   EditorSessionThreadedCommandExecutor();
@@ -294,33 +273,21 @@ class EditorSessionThreadedCommandExecutor final : public IEditorSessionCommandE
       -> EditorSessionThreadedCommandExecutor&                                      = delete;
 
   void               Post(std::function<void()> task) override;
-  void               PostDelayed(std::function<void()>    task,
-                                 std::chrono::nanoseconds delay) override;
   [[nodiscard]] auto IsOwnerThread() const -> bool override;
   /// Stops the worker and joins it. Safe to call from any thread except the
-  /// worker itself; pending tasks whose deadline has elapsed still run.
+  /// worker itself; tasks that were posted before still run.
   void               Shutdown() override;
 
-  /// Stop waiting for future work. The thread runs every task whose deadline
-  /// has already elapsed, then exits. Tasks posted after the thread exits are
-  /// discarded with the executor.
+  /// Stop waiting for future work. The thread runs every posted task, then
+  /// exits. Tasks posted after the thread exits are discarded with the executor.
   void               Stop();
 
  private:
-  struct ScheduledTask {
-    std::chrono::steady_clock::time_point deadline;
-    std::uint64_t                         sequence = 0;
-    std::function<void()>                 task;
-  };
-
-  void               Run();
-  void               ScheduleLocked(ScheduledTask scheduled);
+  void                              Run();
 
   mutable std::mutex            mutex_;
   std::condition_variable       cv_;
-  // Min-heap ordered by (deadline, sequence); front is the earliest deadline.
-  std::vector<ScheduledTask>    scheduled_;
-  std::uint64_t                 next_sequence_ = 0;
+  std::queue<std::function<void()>> pending_;
   bool                          stopping_      = false;
   // Initialized before thread_: Run() stores the worker id on the new thread, and a later
   // member initializer would overwrite it, leaving no thread as the owner.
@@ -363,10 +330,9 @@ class EditorSessionCommandQueue final {
   /// runs the task inline, including when called from the owner thread.
   void               PostCompletion(Task task);
 
-  /// Post a completion that the owner thread runs after `delay` elapses.
-  /// Interactive pacing deadlines use this path so the session owner, not a
-  /// GUI-thread timer, decides when the next serial consume happens.
-  void               PostCompletionDelayed(Task task, std::chrono::nanoseconds delay);
+  /// @ref PostCompletion for a caller that can outlive this queue. The tasks of a stopped queue
+  /// are dropped.
+  [[nodiscard]] auto         CompletionPoster() const -> std::function<void(Task)>;
 
   /// Stop admitting user commands while allowing already-posted completion
   /// work to finish during shutdown.

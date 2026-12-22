@@ -23,8 +23,8 @@
 #include "app/version_name_rules.hpp"
 #include "edit/frame_presentation_types.hpp"
 #include "edit/input/ai_denoise_error.hpp"
-#include "edit/runtime/render_progress.hpp"
 #include "edit/operators/utils/color_utils.hpp"
+#include "edit/runtime/render_progress.hpp"
 #include "type/hash_type.hpp"
 #include "ui/alcedo_main/album_backend/album_catalog.hpp"
 #include "ui/alcedo_main/album_backend/editor_node_controller.hpp"
@@ -32,6 +32,7 @@
 #include "ui/alcedo_main/album_backend/interaction_policy_controller.hpp"
 #include "ui/edit_viewer/frame_sink.hpp"
 #include "ui/editor_rhi/direct_frame_sink.hpp"
+#include "ui/editor_rhi/display_frame_clock.hpp"
 #include "ui/editor_rhi/editor_interaction_controller.hpp"
 #include "ui/editor_rhi/editor_viewport_item.hpp"
 #include "utils/diagnostics/preview_performance.hpp"
@@ -382,6 +383,7 @@ void EditorSessionController::SetSessionBackend(altraw::IEditorSessionBackend* s
   if (session_backend_) {
     session_backend_->SetGeometryOverlayActive(active_adjustment_panel_ ==
                                                QLatin1String("geometry"));
+    SyncDisplayFrameClock();
     InstallBackendNotifier();
     SyncIdentityFromBackend();
     ApplyActionAvailability();
@@ -1618,9 +1620,14 @@ void EditorSessionController::bindPresentationViewport(QObject* viewportItem) {
     QObject::disconnect(viewport_destroyed_connection_);
     viewport_destroyed_connection_ = {};
   }
+  if (viewport_window_connection_) {
+    QObject::disconnect(viewport_window_connection_);
+    viewport_window_connection_ = {};
+  }
   // The frame in flight to the previous viewport completes before its target goes.
   UnregisterPresentationTarget();
   presentation_viewport_ = viewportItem;
+  SyncDisplayFrameClock();
   if (auto* item = qobject_cast<editor_rhi::EditorViewportItem*>(viewportItem)) {
     // The viewport item names its target (#1326); the scope observes it.
     const auto target_id =
@@ -1638,6 +1645,8 @@ void EditorSessionController::bindPresentationViewport(QObject* viewportItem) {
             UnregisterPresentationTarget();
           }
         });
+    viewport_window_connection_ =
+        connect(item, &QQuickItem::windowChanged, this, [this] { SyncDisplayFrameClock(); });
     SyncViewportIdentity();
     photo_slot_geometry_connection_ =
         connect(item, &editor_rhi::EditorViewportItem::PresentedFrameGeometryChanged, this,
@@ -1845,14 +1854,28 @@ void EditorSessionController::unbindPresentationViewport() {
     // target can go without waiting for the GUI thread.
     item->suspendPresentation();
   }
+  if (viewport_window_connection_) {
+    QObject::disconnect(viewport_window_connection_);
+    viewport_window_connection_ = {};
+  }
   UnregisterPresentationTarget();
   presentation_viewport_.clear();
+  SyncDisplayFrameClock();
   if (session_backend_) {
     session_backend_->SetPresentationSinkId(0);
     // No viewport is bound; a later binding reports its own suspension.
     session_backend_->SetPresentationSuspended(false);
   }
   emit PresentationBindingChanged();
+}
+
+void EditorSessionController::SyncDisplayFrameClock() {
+  if (session_backend_ == nullptr) {
+    return;
+  }
+  const auto* item = qobject_cast<editor_rhi::EditorViewportItem*>(presentation_viewport_.data());
+  session_backend_->SetDisplayFrameClock(
+      item != nullptr ? editor_rhi::DisplayFrameClockOf(item->window()) : nullptr);
 }
 
 void EditorSessionController::SetWorkspacePresentationActive(bool active) {

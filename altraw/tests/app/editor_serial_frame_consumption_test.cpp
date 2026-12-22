@@ -1,20 +1,21 @@
 //  Copyright 2026 Yurun Zi
 //  SPDX-License-Identifier: Apache-2.0
 
+#include <gtest/gtest.h>
+
+#include <memory>
+#include <string>
+
 #include "app/editor_monotonic_clock.hpp"
 #include "app/editor_render_coordinator.hpp"
 #include "app/editor_session_bootstrap.hpp"
 #include "app/editor_session_command_queue.hpp"
 #include "app/editor_session_service.hpp"
-#include "support/editor_session_command_queue_test_support.hpp"
 #include "support/editor_parameter_write_test.hpp"
+#include "support/editor_session_command_queue_test_support.hpp"
 #include "support/latch_blocked_pipeline_scheduler_port.hpp"
+#include "support/manual_display_frame_clock.hpp"
 #include "support/manual_monotonic_clock.hpp"
-
-#include <gtest/gtest.h>
-
-#include <memory>
-#include <string>
 
 namespace altraw {
 namespace {
@@ -39,8 +40,6 @@ class SerialFrameConsumptionTest : public ::testing::Test {
         pipeline_, history_, tasks_, latch_, checkpoint_store_);
     service_ = runtime_->service.get();
     service_->SetMonotonicClock(clock_);
-    service_->SetAdmissionDeadlineHandler(
-        [this](std::int64_t delay_ns) { last_deadline_delay_ns_ = delay_ns; });
     service_->SetPresentationSinkId(1);
     service_->SetPresentationSize(640, 480);
   }
@@ -87,8 +86,7 @@ class SerialFrameConsumptionTest : public ::testing::Test {
   std::shared_ptr<test::LatchBlockedPipelineSchedulerPort> latch_;
   std::shared_ptr<ManualEditorClock>                       clock_;
   std::unique_ptr<EditorSessionRuntime>                    runtime_;
-  EditorSessionService*                                    service_                = nullptr;
-  std::int64_t                                             last_deadline_delay_ns_ = 0;
+  EditorSessionService*                                    service_ = nullptr;
 };
 
 TEST_F(SerialFrameConsumptionTest, ReleaseBeforeFirstPreviewCommitsFinalValuesOnce) {
@@ -106,54 +104,81 @@ TEST_F(SerialFrameConsumptionTest, ReleaseBeforeFirstPreviewCommitsFinalValuesOn
   EXPECT_TRUE(service_->PeekPendingInput().sequences.empty());
 }
 
-TEST_F(SerialFrameConsumptionTest, InteractiveCycleUsesRemainingTimeWithinSixteenMilliseconds) {
+TEST_F(SerialFrameConsumptionTest, DisplayFrameTakesTheNewestInputAtItsStart) {
   OpenInteractive();
+  const auto display_clock = std::make_shared<test::ManualDisplayFrameClock>();
+  service_->SetDisplayFrameClock(display_clock);
   const auto scheduled_open = latch_->scheduled().size();
-  clock_->clock.set_ns(0);
   EnqueueExposure(0.10f);
   ConsumeQueued();
+  EnqueueExposure(0.20f);
+  ConsumeQueued();
+  EXPECT_FALSE(latch_->running()) << "the render waits for the display clock";
+  EXPECT_EQ(display_clock->request_count(), 1);
+
+  display_clock->StartRender();
+  service_->DrainCommandQueueForTests();
   ASSERT_TRUE(latch_->running());
   EXPECT_EQ(latch_->scheduled().size(), scheduled_open + 1);
-  ASSERT_EQ(service_->serial_frame_admission().interactive_start_times_ns().size(), 1u);
-  EXPECT_EQ(service_->serial_frame_admission().interactive_start_times_ns().front(), 0);
+  ASSERT_TRUE(history_->last_captured_patch.write.has_value());
+  EXPECT_EQ(altraw::test::ScalarValue(*history_->last_captured_patch.write), 0.20f)
+      << "the render has the input that arrived during the wait";
 
-  EnqueueExposure(0.20f);
-  service_->DrainCommandQueueForTests();
-  EXPECT_EQ(latch_->scheduled().size(), scheduled_open + 1);
-  EXPECT_EQ(latch_->rejected_while_running(), 0);
-  EXPECT_TRUE(service_->serial_frame_admission().HoldsOwnership());
-
-  clock_->clock.set_ns(5'000'000);
+  // The next frame asks for its start when the render ends, with the measured duration.
+  EnqueueExposure(0.30f);
+  clock_->clock.set_ns(clock_->NowNs() + 5'000'000);
   latch_->Complete(true);
   service_->DrainCommandQueueForTests();
   EXPECT_FALSE(runtime_->coordinator->has_inflight());
-  EXPECT_EQ(last_deadline_delay_ns_, 11'000'000);
-  EXPECT_EQ(service_->serial_frame_admission().interactive_complete_times_ns().size(), 1u);
-  EXPECT_EQ(latch_->scheduled().size(), scheduled_open + 1);
-
-  clock_->clock.set_ns(16'000'000);
-  service_->TryConsumePendingInput();
-  ASSERT_TRUE(latch_->running());
-  ASSERT_EQ(service_->serial_frame_admission().interactive_start_times_ns().size(), 2u);
-  EXPECT_EQ(service_->serial_frame_admission().interactive_start_times_ns().back(), 16'000'000);
+  EXPECT_EQ(display_clock->request_count(), 2);
+  EXPECT_EQ(display_clock->render_ns(), 5'000'000);
+  display_clock->StartRender();
+  service_->DrainCommandQueueForTests();
+  EXPECT_TRUE(latch_->running());
 }
 
-TEST_F(SerialFrameConsumptionTest, OverBudgetInteractiveCycleStartsNextOnlyAfterCompletion) {
+TEST_F(SerialFrameConsumptionTest, ReleaseRendersWithoutTheStartOfTheDisplayClock) {
   OpenInteractive();
-  clock_->clock.set_ns(0);
+  const auto display_clock = std::make_shared<test::ManualDisplayFrameClock>();
+  service_->SetDisplayFrameClock(display_clock);
   EnqueueExposure(0.10f);
   ConsumeQueued();
+  ASSERT_FALSE(latch_->running());
+  EnqueueExposure(0.40f, true);
+  ConsumeQueued();
   ASSERT_TRUE(latch_->running());
-  EnqueueExposure(0.30f);
-  clock_->clock.set_ns(22'000'000);
+  EXPECT_EQ(latch_->scheduled().back().intent.quality, EditorRenderQuality::Quality);
+
+  // The start that nobody waits for any more renders nothing.
+  const auto scheduled = latch_->scheduled().size();
   latch_->Complete(true);
   service_->DrainCommandQueueForTests();
-  ASSERT_TRUE(latch_->running());
-  ASSERT_EQ(service_->serial_frame_admission().interactive_start_times_ns().size(), 2u);
-  EXPECT_EQ(service_->serial_frame_admission().interactive_start_times_ns().back(), 22'000'000);
+  display_clock->StartRender();
+  service_->DrainCommandQueueForTests();
+  EXPECT_EQ(latch_->scheduled().size(), scheduled);
+  EXPECT_FALSE(service_->serial_frame_admission().HoldsOwnership());
 }
 
-TEST_F(SerialFrameConsumptionTest, QualityReleaseBypassesPacingAfterCurrentFrameCompletes) {
+TEST_F(SerialFrameConsumptionTest, RenderStartAfterTheSessionIsGoneDoesNothing) {
+  OpenInteractive();
+  const auto display_clock = std::make_shared<test::ManualDisplayFrameClock>();
+  service_->SetDisplayFrameClock(display_clock);
+  EnqueueExposure(0.10f);
+  ConsumeQueued();
+  ASSERT_EQ(display_clock->request_count(), 1);
+  const auto executor =
+      std::dynamic_pointer_cast<EditorSessionManualCommandExecutor>(service_->command_executor());
+  ASSERT_NE(executor, nullptr);
+  const auto scheduled = latch_->scheduled().size();
+  service_             = nullptr;
+  runtime_.reset();
+
+  display_clock->StartRender();
+  executor->DrainAll();
+  EXPECT_EQ(latch_->scheduled().size(), scheduled);
+}
+
+TEST_F(SerialFrameConsumptionTest, QualityReleaseRendersAfterTheCurrentFrameCompletes) {
   OpenInteractive();
   clock_->clock.set_ns(0);
   EnqueueExposure(0.10f);
@@ -237,10 +262,9 @@ TEST_F(SerialFrameConsumptionTest, UndoAndCheckoutRunWhileAFrameIsInFlight) {
   EXPECT_FALSE(runtime_->coordinator->has_inflight());
 }
 
-TEST_F(SerialFrameConsumptionTest, DeadlineWithEmptyQueueDoesNotScheduleAnEmptyFrame) {
+TEST_F(SerialFrameConsumptionTest, ConsumeOfAnEmptyQueueSchedulesNoFrame) {
   OpenInteractive();
   const auto scheduled_before = latch_->scheduled().size();
-  clock_->clock.set_ns(16'000'000);
   service_->TryConsumePendingInput();
   EXPECT_EQ(latch_->scheduled().size(), scheduled_before);
   EXPECT_FALSE(runtime_->coordinator->has_inflight());

@@ -15,6 +15,9 @@ set(EDITOR_RHI_BACKEND_TYPE_SRCS
 )
 set(EDITOR_RHI_STARTUP_SRCS
     "${ALCEDO_EDITOR_RHI_ROOT}/editor_startup.cpp"
+    "${ALCEDO_EDITOR_RHI_ROOT}/display_frame_clock.cpp"
+    "${ALCEDO_INCLUDE_ROOT}/ui/editor_rhi/display_frame_clock.hpp"
+    "${ALCEDO_INCLUDE_ROOT}/ui/editor_rhi/display_frame_schedule.hpp"
 )
 
 def_library(EditorRhiBackendTypes
@@ -116,6 +119,9 @@ def_library(EditorRhiViewport
         opencv_core
     PRIVATE_DEPS AppDiagnostics EditorBackendStartCheck
 )
+if(WIN32)
+    target_link_libraries(EditorRhiViewport PRIVATE dwmapi dxgi)
+endif()
 if(ALCEDO_VULKAN_ENABLED)
     # The Vulkan pairing of the editor (#1036): the frame images of VulkanContext as Direct3D 11
     # textures of Qt Quick (Windows, #1653), as Metal textures (macOS, phase VK24, through
@@ -161,6 +167,9 @@ def_library(EditorRhiHarnessLib
         Qt6::ShaderTools
     PRIVATE_DEPS EditorBackendStartCheck
 )
+if(WIN32)
+    target_link_libraries(EditorRhiHarnessLib PRIVATE dwmapi dxgi)
+endif()
 if(APPLE)
     set_source_files_properties(
         "${ALCEDO_EDITOR_RHI_ROOT}/editor_startup.cpp"

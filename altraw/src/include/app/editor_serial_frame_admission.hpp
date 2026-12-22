@@ -6,10 +6,9 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <vector>
 
-#include "app/editor_interactive_pacing.hpp"
+#include "app/editor_display_frame_clock.hpp"
 #include "app/editor_monotonic_clock.hpp"
 
 namespace altraw {
@@ -17,25 +16,25 @@ namespace altraw {
 /**
  * @brief One-writer admission for consume/apply/render cycles.
  *
- * Owns whether a pending-input consume cycle is in flight and the Interactive
- * 16 ms cadence. Does not own the pending-input queue, history, or coordinator.
+ * Owns whether a pending-input consume cycle is in flight and the start of each Interactive cycle
+ * on the display frames. Does not own the pending-input queue, history, or coordinator.
  *
- * @thread_safety Session owner thread only for cycle state. The
- * deadline-handler slot itself is mutex-protected so the facade can rebind it
- * from the GUI thread while the owner arms deadlines concurrently.
+ * @thread_safety Session owner thread only.
  */
 class EditorSerialFrameAdmission {
  public:
-  using DeadlineHandler = std::function<void(std::int64_t delay_ns)>;
-
   EditorSerialFrameAdmission();
 
-  void SetClock(std::shared_ptr<IEditorMonotonicClock> clock);
-  void SetDeadlineHandler(DeadlineHandler handler);
+  void               SetClock(std::shared_ptr<IEditorMonotonicClock> clock);
 
-  /// Copy of the installed handler. Owner-side callers use this so the
-  /// std::function is never invoked while a GUI rebind mutates the slot.
-  [[nodiscard]] auto DeadlineHandlerSnapshot() const -> DeadlineHandler;
+  /// The display frames that start the Interactive cycles. Without a clock (no window shows the
+  /// frames) an Interactive cycle starts at once. A start that the previous clock still owes
+  /// arrives and starts the next Interactive cycle.
+  void               SetDisplayFrameClock(std::shared_ptr<IEditorDisplayFrameClock> display_clock);
+
+  /// @p handler runs on a thread of the display clock, possibly after this object is destroyed. It
+  /// posts @ref NoteRenderStart and the next consume to the session owner.
+  void               SetRenderStartHandler(std::function<void()> handler);
 
   [[nodiscard]] auto clock() const -> const std::shared_ptr<IEditorMonotonicClock>& {
     return clock_;
@@ -52,63 +51,56 @@ class EditorSerialFrameAdmission {
   /**
    * @brief Try to start one consume/render cycle.
    *
-   * Interactive cycles honor remaining 16 ms wait and schedule a deadline
-   * wakeup when not yet eligible. Non-Interactive cycles bypass that wait.
+   * An Interactive cycle needs the start of a display frame: without one this function requests it
+   * from the display clock, and the render start handler brings the next consume. Non-Interactive
+   * cycles start at once.
    *
-   * @return false when ownership is already held or Interactive pacing must wait.
+   * @return false when ownership is already held or an Interactive cycle waits for its start.
    */
   auto TryBeginCycle(bool interactive) -> bool;
+
+  /// The display clock called the requested start: the next Interactive cycle can begin.
+  void               NoteRenderStart();
 
   /// Remember the coordinator request id that releases this cycle.
   void NoteScheduledRequest(std::uint64_t request_id);
 
-  /// Failed apply/route: drop ownership without consuming the Interactive budget.
+  /// Failed apply/route: drop ownership. The next Interactive cycle uses the same start.
   void AbortCycle();
 
   /**
    * @brief Release ownership when @p request_id matches the inflight consume.
    *
-   * Published Interactive cycles start the 16 ms cadence. Abandoned
-   * (failed/cancelled) cycles release ownership without that wait so the next
-   * batch can start as soon as the owner is free.
+   * The duration of a published Interactive cycle tells the display clock how early the next one
+   * starts. An abandoned (failed/cancelled) Interactive cycle leaves its start to the next one, so
+   * the next batch begins as soon as the owner is free.
    *
    * @return true when this completion ended the current cycle.
    */
   auto CompleteIfMatches(std::uint64_t request_id, bool published_frame = true) -> bool;
 
-  /// Drop Interactive cadence after Undo, Checkout, or other owner work.
-  void ResetPacingAfterNonInteractiveWork();
-
-  [[nodiscard]] auto InteractiveWaitNs() const -> std::int64_t;
-
-  /// If Interactive work is waiting on cadence, arm the deadline handler once.
-  void RequestInteractiveDeadlineIfNeeded();
-
   [[nodiscard]] auto interactive_start_times_ns() const -> const std::vector<std::int64_t>& {
     return interactive_start_times_ns_;
   }
-  [[nodiscard]] auto interactive_complete_times_ns() const -> const std::vector<std::int64_t>& {
-    return interactive_complete_times_ns_;
-  }
-  [[nodiscard]] auto last_deadline_delay_ns() const -> std::int64_t {
-    return last_deadline_delay_ns_;
-  }
-  /// Zero when no Interactive cadence is armed. Same clock as @ref NowNs.
-  [[nodiscard]] auto next_interactive_eligible_ns() const -> std::int64_t {
-    return pacing_.next_interactive_eligible_ns().value_or(0);
-  }
+  /// Zero before the first start from a display clock. Same clock as @ref NowNs.
+  [[nodiscard]] auto last_render_start_ns() const -> std::int64_t { return last_render_start_ns_; }
 
  private:
-  std::shared_ptr<IEditorMonotonicClock> clock_;
-  mutable std::mutex                     deadline_handler_mutex_;
-  DeadlineHandler                        deadline_handler_;
-  EditorInteractivePacing                pacing_;
-  bool                                   holding_ownership_     = false;
-  bool                                   cycle_is_interactive_  = false;
-  std::uint64_t                          inflight_request_id_   = 0;
-  std::int64_t                           last_deadline_delay_ns_ = 0;
-  std::vector<std::int64_t>              interactive_start_times_ns_;
-  std::vector<std::int64_t>              interactive_complete_times_ns_;
+  void                                      ReleaseCycle();
+
+  std::shared_ptr<IEditorMonotonicClock>    clock_;
+  std::shared_ptr<IEditorDisplayFrameClock> display_clock_;
+  std::function<void()>                     render_start_handler_;
+  RecentMaximumDuration                     render_durations_;
+  /// The display clock has a request that it has not answered yet.
+  bool                                      render_start_requested_ = false;
+  /// The display clock gave a start that no Interactive cycle has used yet.
+  bool                                      render_start_ready_     = false;
+  std::int64_t                              last_render_start_ns_   = 0;
+  bool                                      holding_ownership_      = false;
+  bool                                      cycle_is_interactive_   = false;
+  std::uint64_t                             inflight_request_id_    = 0;
+  std::vector<std::int64_t>                 interactive_start_times_ns_;
 };
 
 }  // namespace altraw
