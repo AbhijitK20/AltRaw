@@ -23,9 +23,10 @@ namespace altraw::scope::vulkan_detail {
 /**
  * @brief The final display image of a Vulkan frame (`GpuBackend::Vulkan`, phase VK17).
  *
- * An RGBA32F image of the pipeline device in `VK_IMAGE_LAYOUT_GENERAL`. The producer submits the
- * commands that write it to the pipeline queue before it hands the frame over; the analyzer's
- * copy is a later submission of the same queue, and its first barrier covers those writes.
+ * An image of the pipeline device (RGBA32F; RGBA16F for a staged frame) in
+ * `VK_IMAGE_LAYOUT_GENERAL`. The producer submits the commands that write it to the pipeline queue
+ * before it hands the frame over; the analyzer's copy is a later submission of the same queue, and
+ * its first barrier covers those writes.
  * @ref keep_alive holds the owner of the image for the life of the frame view.
  */
 struct VulkanImageResource {

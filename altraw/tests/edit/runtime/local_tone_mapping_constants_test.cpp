@@ -82,7 +82,6 @@ TEST(LocalToneMappingConstantsMatchRuntime, BuildSamplesCoversConfiguredGammaDom
   const auto& mid = samples[samples.size() / 2];
   EXPECT_FLOAT_EQ(mid.target, tone::ApplyReferenceCurve(mid.gamma, 0.75f, 0.65f));
   EXPECT_FLOAT_EQ(mid.beta, tone::ToneBeta(mid.gamma, 0.75f, 0.65f));
-  EXPECT_FLOAT_EQ(mid.alpha, tone::DetailAlpha(mid.gamma, 0.75f, 0.65f));
 }
 
 TEST(LocalToneMappingConstantsMatchRuntime, ReferenceCurvePreservesExpectedToneDirections) {
@@ -98,11 +97,8 @@ TEST(LocalToneMappingConstantsMatchRuntime, ReferenceCurvePreservesExpectedToneD
   EXPECT_TRUE(std::isfinite(combined));
 }
 
-TEST(LocalToneMappingConstantsMatchRuntime, DetailAlphaAndToneBetaStayBounded) {
+TEST(LocalToneMappingConstantsMatchRuntime, ToneBetaStaysBounded) {
   for (float l = tone::kGammaMinL; l <= tone::kGammaMaxL; l += 0.11f) {
-    EXPECT_FLOAT_EQ(tone::DetailAlpha(l, 1.0f, 0.0f), 1.0f);
-    EXPECT_FLOAT_EQ(tone::DetailAlpha(l, tone::kShadowLiftAmountLimit, 1.0f), 1.0f);
-
     const float beta = tone::ToneBeta(l, 1.0f, 1.0f);
     EXPECT_GE(beta, tone::kToneBetaMin);
     EXPECT_LE(beta, tone::kToneBetaMax);

@@ -217,7 +217,6 @@ auto IsLlfSubStage(diag::PreviewSubStageKind kind) -> bool {
     case diag::PreviewSubStageKind::LlfExtract:
     case diag::PreviewSubStageKind::LlfPyramid:
     case diag::PreviewSubStageKind::LlfRemap:
-    case diag::PreviewSubStageKind::LlfSelect:
     case diag::PreviewSubStageKind::LlfCollapse:
     case diag::PreviewSubStageKind::LlfApply:
     case diag::PreviewSubStageKind::LlfSampleCanonical:

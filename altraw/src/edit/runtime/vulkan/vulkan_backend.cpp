@@ -42,6 +42,8 @@ auto VulkanFormatOf(TextureFormat format) -> VkFormat {
       return VK_FORMAT_R32G32B32A32_SFLOAT;
     case TextureFormat::R16u:
       return VK_FORMAT_R16_UINT;
+    case TextureFormat::Rgba16f:
+      return VK_FORMAT_R16G16B16A16_SFLOAT;
   }
   throw std::invalid_argument("VulkanBackend: unknown texture format");
 }
@@ -1038,6 +1040,19 @@ void VulkanBackend::DownloadTexture2D(const Texture2D& texture, std::span<std::b
   DestroyCompletedRetired();
 }
 
+void VulkanBackend::RecordFormatConversion(VkCommandBuffer command_buffer, VkImage src, VkImage dst,
+                                           VkImageLayout dst_layout, std::uint32_t width,
+                                           std::uint32_t height) const {
+  const VkOffset3D extent{static_cast<std::int32_t>(width), static_cast<std::int32_t>(height), 1};
+  VkImageBlit      region{};
+  region.srcSubresource = ColorLayers();
+  region.srcOffsets[1]  = extent;
+  region.dstSubresource = ColorLayers();
+  region.dstOffsets[1]  = extent;
+  functions_->vkCmdBlitImage(command_buffer, src, VK_IMAGE_LAYOUT_GENERAL, dst, dst_layout, 1,
+                             &region, VK_FILTER_NEAREST);
+}
+
 void VulkanBackend::PresentTexture2D(const Texture2D& src, VkImage target,
                                      std::uint32_t target_width, std::uint32_t target_height,
                                      CommandContext& command_context) {
@@ -1057,7 +1072,7 @@ void VulkanBackend::PresentTexture2D(const Texture2D& src, VkImage target,
   barrier.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
   barrier.srcStageMask        = VK_PIPELINE_STAGE_2_NONE;
   barrier.srcAccessMask       = VK_ACCESS_2_NONE;
-  barrier.dstStageMask        = VK_PIPELINE_STAGE_2_COPY_BIT;
+  barrier.dstStageMask        = VK_PIPELINE_STAGE_2_BLIT_BIT;
   barrier.dstAccessMask       = VK_ACCESS_2_TRANSFER_WRITE_BIT;
   // The producer writes the whole image: the earlier content (released to the display device)
   // is not kept, so no ownership acquire is needed.
@@ -1073,16 +1088,12 @@ void VulkanBackend::PresentTexture2D(const Texture2D& src, VkImage target,
   dependency.pImageMemoryBarriers    = &barrier;
   functions_->vkCmdPipelineBarrier2(command_buffer, &dependency);
 
-  VkImageCopy region{};
-  region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  region.extent         = {src.Width(), src.Height(), 1};
-  functions_->vkCmdCopyImage(command_buffer, src.Native(), VK_IMAGE_LAYOUT_GENERAL, target,
-                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+  RecordFormatConversion(command_buffer, src.Native(), target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                         src.Width(), src.Height());
 
   // Release to the display device (plan section 4.2): the image goes to
   // SHADER_READ_ONLY_OPTIMAL, the layout that the acquire of the display device and Qt use.
-  barrier.srcStageMask        = VK_PIPELINE_STAGE_2_COPY_BIT;
+  barrier.srcStageMask        = VK_PIPELINE_STAGE_2_BLIT_BIT;
   barrier.srcAccessMask       = VK_ACCESS_2_TRANSFER_WRITE_BIT;
   barrier.dstStageMask        = VK_PIPELINE_STAGE_2_NONE;
   barrier.dstAccessMask       = VK_ACCESS_2_NONE;

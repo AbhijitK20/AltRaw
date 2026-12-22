@@ -1,15 +1,14 @@
 //  Copyright 2026 Yurun Zi
 //  SPDX-License-Identifier: Apache-2.0
 
-#include "edit/runtime/frame_scene_binding.hpp"
 #include "edit/runtime/scene_work_image_pair.hpp"
-
-#include <cstdint>
-#include <stdexcept>
-#include <vector>
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <stdexcept>
+
+#include "edit/runtime/frame_scene_binding.hpp"
 #include "edit/runtime/texture_format.hpp"
 
 namespace altraw {
@@ -35,6 +34,16 @@ struct HostSceneWorkBackend {
     [[nodiscard]] auto Bytes() const -> std::size_t { return bytes_; }
     [[nodiscard]] auto ResourceId() const -> std::uint64_t { return resource_id_; }
     [[nodiscard]] auto Empty() const -> bool { return resource_id_ == 0; }
+    [[nodiscard]] auto TrySetExtent(std::uint32_t width, std::uint32_t height) -> bool {
+      if (static_cast<std::size_t>(width) * height *
+              TextureFormatBytesPerPixel(TextureFormat::Rgba32f) >
+          bytes_) {
+        return false;
+      }
+      width_  = width;
+      height_ = height;
+      return true;
+    }
 
    private:
     std::uint32_t width_       = 0;
@@ -52,108 +61,100 @@ struct HostSceneWorkBackend {
   }
 };
 
-TEST(SceneWorkImagePair, SceneWorkPairOwnsExactlyTwoRgba32fImages) {
+using Pair = SceneWorkImagePair<HostSceneWorkBackend>;
+
+TEST(SceneWorkImagePair, TheFirstAccessCreatesAMember) {
   HostSceneWorkBackend backend;
-  SceneWorkImagePair<HostSceneWorkBackend> pair;
+  Pair                 pair;
   pair.Ensure(backend, ImageExtent{16, 9});
+  EXPECT_EQ(backend.create_count, 0U);
+  EXPECT_EQ(pair.CurrentBytes(), 0U);
+
+  auto& first = pair.Member(SceneWorkMember::Member0);
+  EXPECT_EQ(backend.create_count, 1U);
+  EXPECT_EQ(pair.MemberCount(), 1U);
+  EXPECT_EQ(pair.CurrentBytes(), Pair::PairBytes(ImageExtent{16, 9}) / 2);
+  EXPECT_EQ(first.Width(), 16U);
+  EXPECT_EQ(first.Height(), 9U);
+  EXPECT_EQ(first.Format(), TextureFormat::Rgba32f);
+
+  auto& second = pair.Member(SceneWorkMember::Member1);
   EXPECT_EQ(pair.MemberCount(), 2U);
+  EXPECT_NE(first.ResourceId(), second.ResourceId());
+  EXPECT_EQ(&pair.Member(SceneWorkMember::Member0), &first);
   EXPECT_EQ(backend.create_count, 2U);
-  EXPECT_EQ(pair.Member(SceneWorkMember::Member0).Width(), 16U);
-  EXPECT_EQ(pair.Member(SceneWorkMember::Member0).Height(), 9U);
-  EXPECT_EQ(pair.Member(SceneWorkMember::Member0).Format(), TextureFormat::Rgba32f);
-  EXPECT_EQ(pair.Member(SceneWorkMember::Member1).Format(), TextureFormat::Rgba32f);
-  EXPECT_NE(pair.Member(SceneWorkMember::Member0).ResourceId(),
-            pair.Member(SceneWorkMember::Member1).ResourceId());
 }
 
-TEST(SceneWorkImagePair, SameExtentRendersReuseSceneWorkAllocations) {
+TEST(SceneWorkImagePair, AccessWithoutAnExtentThrows) {
   HostSceneWorkBackend backend;
-  SceneWorkImagePair<HostSceneWorkBackend> pair;
-  pair.Ensure(backend, ImageExtent{8, 8});
-  const auto first_ids = std::vector<std::uint64_t>{
-      pair.Member(SceneWorkMember::Member0).ResourceId(),
-      pair.Member(SceneWorkMember::Member1).ResourceId()};
-  pair.Ensure(backend, ImageExtent{8, 8});
-  pair.Ensure(backend, ImageExtent{8, 8});
+  Pair                 pair;
+  EXPECT_THROW((void)pair.Member(SceneWorkMember::Member0), std::runtime_error);
+  EXPECT_THROW(pair.Ensure(backend, ImageExtent{0, 4}), std::runtime_error);
+}
+
+// The frames of a drag and the settled frame after it take turns: the second turn creates nothing.
+TEST(SceneWorkImagePair, AlternatingExtentsKeepTheMemoryOfTheLargerOne) {
+  HostSceneWorkBackend backend;
+  Pair                 pair;
+  const ImageExtent    drag{8, 8};
+  const ImageExtent    settled{16, 16};
+  pair.Ensure(backend, drag);
+  const auto small_id = pair.Member(SceneWorkMember::Member0).ResourceId();
+  pair.Ensure(backend, settled);
+  const auto large_id = pair.Member(SceneWorkMember::Member0).ResourceId();
+  EXPECT_NE(large_id, small_id);
+  EXPECT_EQ(backend.create_count, 2U);
+  EXPECT_EQ(pair.CurrentBytes(), Pair::PairBytes(settled) / 2);
+
+  for (const auto extent : {drag, settled, drag, ImageExtent{4, 32}}) {
+    pair.Ensure(backend, extent);
+    auto& member = pair.Member(SceneWorkMember::Member0);
+    EXPECT_EQ(member.ResourceId(), large_id);
+    EXPECT_EQ(member.Width(), extent.width);
+    EXPECT_EQ(member.Height(), extent.height);
+  }
   EXPECT_EQ(backend.create_count, 2U);
   EXPECT_EQ(pair.AllocationCount(), 2U);
-  EXPECT_EQ(pair.Member(SceneWorkMember::Member0).ResourceId(), first_ids[0]);
-  EXPECT_EQ(pair.Member(SceneWorkMember::Member1).ResourceId(), first_ids[1]);
 }
 
-TEST(SceneWorkImagePair, ExtentChangeRecreatesBothSceneWorkImagesAfterGpuCompletion) {
+TEST(SceneWorkImagePair, ReleaseDropsTheBytesAndKeepsTheCounts) {
   HostSceneWorkBackend backend;
-  SceneWorkImagePair<HostSceneWorkBackend> pair;
-  pair.Ensure(backend, ImageExtent{7, 5});
-  const auto first0 = pair.Member(SceneWorkMember::Member0).ResourceId();
-  const auto first1 = pair.Member(SceneWorkMember::Member1).ResourceId();
-  pair.Ensure(backend, ImageExtent{11, 3});
-  EXPECT_EQ(backend.create_count, 4U);
-  EXPECT_EQ(pair.AllocationCount(), 4U);
-  EXPECT_EQ(pair.Extent().width, 11U);
-  EXPECT_EQ(pair.Extent().height, 3U);
-  EXPECT_NE(pair.Member(SceneWorkMember::Member0).ResourceId(), first0);
-  EXPECT_NE(pair.Member(SceneWorkMember::Member1).ResourceId(), first1);
-}
-
-TEST(SceneWorkImagePair, SceneWorkBytesAreIncludedInResourceMeasurements) {
-  HostSceneWorkBackend backend;
-  SceneWorkImagePair<HostSceneWorkBackend> pair;
-  const ImageExtent extent{32, 16};
+  Pair                 pair;
+  const ImageExtent    extent{32, 16};
   pair.Ensure(backend, extent);
-  const auto expected = SceneWorkImagePair<HostSceneWorkBackend>::PairBytes(extent);
-  EXPECT_EQ(expected, static_cast<std::size_t>(32) * 16 * 16 * 2);
-  EXPECT_EQ(pair.CurrentBytes(), expected);
-  EXPECT_EQ(pair.PeakBytes(), expected);
-  EXPECT_EQ(pair.AllocationCount(), 2U);
+  (void)pair.Member(SceneWorkMember::Member0);
+  (void)pair.Member(SceneWorkMember::Member1);
+  EXPECT_EQ(pair.CurrentBytes(), static_cast<std::size_t>(32) * 16 * 16 * 2);
   pair.Release();
   EXPECT_EQ(pair.CurrentBytes(), 0U);
-  EXPECT_EQ(pair.PeakBytes(), expected);
+  EXPECT_EQ(pair.PeakBytes(), static_cast<std::size_t>(32) * 16 * 16 * 2);
+  EXPECT_EQ(pair.AllocationCount(), 2U);
   EXPECT_EQ(pair.MemberCount(), 0U);
 }
 
-// #1615: a stage gives one member back for a time; the same extent brings it again and keeps the
-// other member.
-TEST(SceneWorkImagePair, ReleasedMemberComesAgainWithTheSameExtent) {
-  HostSceneWorkBackend                     backend;
-  SceneWorkImagePair<HostSceneWorkBackend> pair;
-  const ImageExtent                        extent{16, 8};
+// #1615: a stage gives one member back for a time. No pass can use the member until the next
+// Ensure; the other member stays.
+TEST(SceneWorkImagePair, AMemberThatWasGivenBackComesAgainAfterEnsure) {
+  HostSceneWorkBackend backend;
+  Pair                 pair;
+  const ImageExtent    extent{16, 8};
   pair.Ensure(backend, extent);
   const auto kept_id  = pair.Member(SceneWorkMember::Member0).ResourceId();
   const auto first_id = pair.Member(SceneWorkMember::Member1).ResourceId();
-  const auto bytes    = SceneWorkImagePair<HostSceneWorkBackend>::PairBytes(extent);
 
   pair.ReleaseMember(SceneWorkMember::Member1);
   EXPECT_TRUE(pair.Allocated());
   EXPECT_EQ(pair.MemberCount(), 1U);
-  EXPECT_EQ(pair.CurrentBytes(), bytes / 2);
-  EXPECT_EQ(pair.Member(SceneWorkMember::Member0).ResourceId(), kept_id);
+  EXPECT_EQ(pair.CurrentBytes(), Pair::PairBytes(extent) / 2);
   EXPECT_THROW((void)pair.Member(SceneWorkMember::Member1), std::runtime_error);
   // A second release of the member changes nothing.
   pair.ReleaseMember(SceneWorkMember::Member1);
-  EXPECT_EQ(pair.CurrentBytes(), bytes / 2);
+  EXPECT_EQ(pair.CurrentBytes(), Pair::PairBytes(extent) / 2);
 
   pair.Ensure(backend, extent);
-  EXPECT_EQ(backend.create_count, 3U);
-  EXPECT_EQ(pair.AllocationCount(), 3U);
-  EXPECT_EQ(pair.MemberCount(), 2U);
-  EXPECT_EQ(pair.CurrentBytes(), bytes);
-  EXPECT_EQ(pair.Member(SceneWorkMember::Member0).ResourceId(), kept_id);
   EXPECT_NE(pair.Member(SceneWorkMember::Member1).ResourceId(), first_id);
-  EXPECT_EQ(pair.Member(SceneWorkMember::Member1).Width(), 16U);
-}
-
-// #1615: another extent after a release creates both members.
-TEST(SceneWorkImagePair, ExtentChangeAfterAMemberReleaseCreatesBothMembers) {
-  HostSceneWorkBackend                     backend;
-  SceneWorkImagePair<HostSceneWorkBackend> pair;
-  pair.Ensure(backend, ImageExtent{16, 8});
-  pair.ReleaseMember(SceneWorkMember::Member0);
-  pair.Ensure(backend, ImageExtent{4, 4});
-  EXPECT_EQ(backend.create_count, 4U);
-  EXPECT_EQ(pair.MemberCount(), 2U);
-  EXPECT_EQ(pair.Member(SceneWorkMember::Member0).Width(), 4U);
-  EXPECT_EQ(pair.Member(SceneWorkMember::Member1).Width(), 4U);
+  EXPECT_EQ(pair.Member(SceneWorkMember::Member0).ResourceId(), kept_id);
+  EXPECT_EQ(backend.create_count, 3U);
 }
 
 TEST(FrameSceneBinding, DisabledAndZeroMixGradesAliasFrameInputWithoutCopy) {

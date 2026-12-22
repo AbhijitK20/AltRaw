@@ -79,7 +79,8 @@ struct VulkanDeviceCapabilities {
   [[nodiscard]] auto FormatFeatures(VkFormat format) const -> VkFormatFeatureFlags2;
 };
 
-/// The three image formats of the pipeline (plan section 4.2): RGBA32F, R32F, and R8.
+/// The image formats of the pipeline (plan section 4.2): RGBA32F, R32F, R8, and RGBA16F for the
+/// display-encoded frames.
 [[nodiscard]] auto PipelineImageFormats() -> std::span<const VkFormat>;
 
 /// The image formats of the other `TextureFormat` values: RGBA8 and R16 unsigned integer. A device

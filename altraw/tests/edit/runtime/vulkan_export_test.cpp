@@ -410,7 +410,7 @@ TEST_F(VulkanExportTest, RenderWithASinkWithoutAVulkanFrameImageFails) {
     (void)executor.Apply(*snapshot, input.encoded, request);
     FAIL() << "a Vulkan render into a sink without a Vulkan frame image did not fail";
   } catch (const std::runtime_error& error) {
-    EXPECT_NE(std::string(error.what()).find("Vulkan RGBA32F frame image"), std::string::npos)
+    EXPECT_NE(std::string(error.what()).find("Vulkan RGBA16F frame image"), std::string::npos)
         << error.what();
   }
   EXPECT_EQ(sink.requested_domain, FrameMemoryDomain::VulkanDevice);

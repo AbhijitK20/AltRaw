@@ -175,8 +175,8 @@ class BlockingSubmitAnalyzer final : public IScopeAnalyzer {
 };
 
 // Records the collect/submit call order and the generation each call produced
-// or consumed, so a test can prove the controller collects a completed result
-// before submitting the next frame (1-tick pipeline, no dropped results).
+// or consumed, so a test can prove the controller collects the output of a
+// frame in the pass that submits it.
 class SequencedAnalyzer final : public IScopeAnalyzer {
  public:
   void SubmitFrame(const FinalDisplayFrameView& frame, const ScopeRequest&) override {
@@ -648,7 +648,7 @@ TEST(EditorScopeControllerTest, LatestCompletedOutputIsPublishedWhenRenderGenera
   EXPECT_EQ(controller.scope_generation(), 10U);
 }
 
-TEST(EditorScopeControllerTest, RefreshCollectsLatestCompletedBeforeSubmittingNext) {
+TEST(EditorScopeControllerTest, RefreshCollectsTheOutputOfTheFrameItSubmits) {
   auto                  analyzer = std::make_shared<SequencedAnalyzer>();
   EditorScopeController controller(analyzer);
   controller.SetImageIdentity(18, 4);
@@ -674,18 +674,21 @@ TEST(EditorScopeControllerTest, RefreshCollectsLatestCompletedBeforeSubmittingNe
 
   submit_frame(10);
   wait_for([&] { return analyzer->call_log().size() >= 2U; });
-  // The controller collects a completed result before submitting the next
-  // frame, so the first analyzer call is "collect" (not "submit").
+  // The first pass submits the frame and collects its output: the plots do not wait for a later
+  // tick.
   ASSERT_GE(analyzer->call_log().size(), 2U);
-  EXPECT_EQ(analyzer->call_log().front(), "collect");
+  EXPECT_EQ(analyzer->call_log().at(0), "submit");
+  EXPECT_EQ(analyzer->call_log().at(1), "collect");
+  EXPECT_EQ(analyzer->collected_gens().front(), analyzer->submitted_gens().front());
 
-  // A second frame and poll: the result submitted on the first tick is
-  // collected on the second tick (1-tick pipeline, no dropped result).
-  submit_frame(11);
-  wait_for([&] { return analyzer->call_log().size() >= 4U; });
-  ASSERT_GE(analyzer->submitted_gens().size(), 1U);
+  // A tick without a new frame collects again (an analyzer may complete later) and submits nothing.
+  wait_for([&] { return analyzer->collected_gens().size() >= 2U; });
   ASSERT_GE(analyzer->collected_gens().size(), 2U);
-  EXPECT_EQ(analyzer->collected_gens().at(1), analyzer->submitted_gens().front());
+  EXPECT_EQ(analyzer->submitted_gens().size(), 1U);
+
+  submit_frame(11);
+  wait_for([&] { return analyzer->submitted_gens().size() >= 2U; });
+  EXPECT_EQ(analyzer->submitted_gens().size(), 2U);
   controller.set_visual_active(false);
 }
 

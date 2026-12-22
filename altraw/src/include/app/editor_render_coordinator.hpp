@@ -10,7 +10,6 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 #include "app/editor_render_intent.hpp"
@@ -130,10 +129,6 @@ class EditorRenderCoordinator final : public IEditorRenderSubmitPort {
     std::scoped_lock lock(mutex_);
     return last_scheduled_request_id_;
   }
-  [[nodiscard]] auto results() const -> std::vector<EditorRenderResult> {
-    std::scoped_lock lock(mutex_);
-    return results_;
-  }
   /// Aggregate busy/reason/rejection summary for QML without exposing pipeline tasks.
   [[nodiscard]] auto diagnostics() const -> EditorRenderCoordinatorDiagnostics override {
     std::scoped_lock                   lock(mutex_);
@@ -163,6 +158,8 @@ class EditorRenderCoordinator final : public IEditorRenderSubmitPort {
   struct PendingEntry {
     EditorRenderRequest request;
     std::uint64_t       scheduler_job_id = 0;
+    /// The Cancelled result of the running request was emitted: its completion emits nothing.
+    bool                cancelled        = false;
   };
 
   auto AcceptOrReject(const EditorRenderIntent& intent, std::string* message) const -> bool;
@@ -216,9 +213,7 @@ class EditorRenderCoordinator final : public IEditorRenderSubmitPort {
   /// does not start in the gap.
   bool                                                       region_hold_ = false;
   std::optional<PendingEntry>                                inflight_;
-  std::vector<EditorRenderResult>                            results_;
   std::vector<EditorRenderResult>                            pending_delivery_;
-  std::unordered_set<std::uint64_t>                          terminal_request_ids_;
   struct PendingIdleCallback {
     std::uint64_t       image_load_request_id = 0;
     SessionIdleCallback callback;

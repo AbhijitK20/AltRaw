@@ -23,11 +23,12 @@ namespace altraw::vulkan::primary_grade_neighbor_kernels {
 inline constexpr std::string_view kBlurHorizontal = "primary_grade_neighbor_blur_h_scene_rgba32f";
 /// The vertical blur of the scratch image, the adjustment, and the optional (masked) mix.
 inline constexpr std::string_view kApplyVertical  = "primary_grade_neighbor_apply_v_scene_rgba32f";
-/// Workgroup 8 x 8 x 1 of both kernels (the OpenCL local size).
-inline constexpr uint32_t         kGroupSize      = 8;
-/// The largest vertical radius: the workgroup tile of the vertical kernel holds the color of
-/// kGroupSize x (kGroupSize + 2 x kMaxRadius) texels (12 864 bytes, inside the Vulkan minimum of
-/// 16 KiB of workgroup memory).
+/// The texels of a workgroup along the blur: x of the horizontal kernel, y of the vertical kernel.
+inline constexpr uint32_t         kGroupAlong     = 32;
+/// The texels of a workgroup across the blur.
+inline constexpr uint32_t         kGroupAcross    = 8;
+/// The largest radius: the workgroup tile holds the color of kGroupAcross x (kGroupAlong + 2 x
+/// kMaxRadius) texels (15 168 bytes, inside the Vulkan minimum of 16 KiB of workgroup memory).
 inline constexpr uint32_t         kMaxRadius      = 63;
 /// The RGBA32F storage image of a cached source image (set 0); a dummy when the source is a
 /// scene-work buffer.

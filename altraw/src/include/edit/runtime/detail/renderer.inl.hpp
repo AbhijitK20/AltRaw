@@ -458,7 +458,9 @@ auto Renderer<Backend>::RenderImageOnce(const PipelineGraphSnapshot&        snap
   }
   std::optional<CurveInputHistogramRecord> histogram;
   if (request.curve_input_histogram.has_value()) {
-    histogram.emplace(CurveInputHistogramRecord{request.curve_input_histogram->grade_id});
+    histogram.emplace(
+        CurveInputHistogramRecord{.grade_id = request.curve_input_histogram->grade_id,
+                                  .with_map = request.curve_input_histogram->with_map});
   }
   // The copies of the histogram for the host, recorded before the frame is presented.
   std::optional<decltype(QueueCurveInputHistogramRead(
@@ -513,12 +515,11 @@ auto Renderer<Backend>::RenderImageOnce(const PipelineGraphSnapshot&        snap
     if (persistence != ResultPersistenceScope::SensorDevelopOnly) {
       return;
     }
+    // The sink and the scope tap have copies of the frame. No later render reads the images of a
+    // settled frame, so their memory goes back to the device now, not at the next render.
     render_device->WaitIdle();
-    if (request.sink == nullptr) {
-      render_device->Workspace().Images().DiscardUnpublished();
-    } else {
-      render_device->Workspace().Images().ReleaseUnpublishedExcept(output_id);
-    }
+    render_device->Workspace().Images().DiscardUnpublished();
+    render_device->Workspace().Textures().ReleaseUnleasedUnusedSizes();
   };
 
   // The probed coverage follows its photo frame: same identity, same geometry.

@@ -355,7 +355,7 @@ auto DirectFrameSink::MapResourceForWrite(FrameMemoryDomain preferred_domain) ->
 
   FrameWriteMapping mapping{};
   mapping.row_bytes     = static_cast<size_t>(begun->width) * sizeof(float) * 4ULL;
-  mapping.pixel_format  = FramePixelFormat::RGBA32F;
+  mapping.pixel_format  = FramePixelFormat::RGBA16F;
   mapping.native_object = begun->native.native_handle;
 
   if (begun->native.writable_kind == LeaseWritableResourceKind::VulkanImage) {

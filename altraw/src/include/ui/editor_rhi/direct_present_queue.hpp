@@ -288,6 +288,7 @@ struct DirectPresentSlotInfo {
   bool          supersedable  = false;
   /// Available with an image of another size that last held a frame of the role of the new
   /// frame. Frames of that role now have the new size, so none uses the image again (#1269).
+  /// Also the spare image of the settled frame, when another slot has an image of its size.
   bool          stale_image   = false;
 };
 

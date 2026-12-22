@@ -52,6 +52,7 @@ auto VulkanKernelCatalog() -> std::vector<VulkanKernelDescriptor> {
       lens_calib_kernels::WarpDescriptor(),
       geometry_camera_kernels::GeometryResampleDescriptor(),
       geometry_camera_kernels::CameraColorDescriptor(),
+      geometry_camera_kernels::GeometryCameraDescriptor(),
       display_to_ap1_kernels::LinearizeRasterDescriptor(),
       display_to_ap1_kernels::DisplayToAp1Descriptor(display_to_ap1_kernels::kDisplayToAp1),
       display_to_ap1_kernels::DisplayToAp1Descriptor(display_to_ap1_kernels::kDisplayToAp0Linear),

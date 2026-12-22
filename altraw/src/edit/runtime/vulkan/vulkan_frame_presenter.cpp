@@ -29,7 +29,7 @@ namespace {
 
 /// The frame image of @p mapping, or null when the mapping is not a Vulkan frame image.
 auto VulkanTargetOf(const FrameWriteMapping& mapping) -> const vulkan::VulkanPresentTarget* {
-  if (mapping.pixel_format != FramePixelFormat::RGBA32F ||
+  if (mapping.pixel_format != FramePixelFormat::RGBA16F ||
       mapping.memory_domain != FrameMemoryDomain::VulkanDevice ||
       mapping.target_type != FrameWriteTargetType::VulkanImage || mapping.image_array == nullptr) {
     return nullptr;
@@ -109,7 +109,7 @@ void FramePresenter<VulkanBackend>::Present(VulkanRenderDevice& device,
     }
     const auto* target = mapping ? VulkanTargetOf(mapping) : nullptr;
     if (target == nullptr) {
-      throw std::runtime_error("VulkanRenderer: sink did not provide a Vulkan RGBA32F frame image");
+      throw std::runtime_error("VulkanRenderer: sink did not provide a Vulkan RGBA16F frame image");
     }
     const auto present_start = now();
     device.Workspace().Device().PresentTexture2D(texture, target->image, target->width,
@@ -224,7 +224,7 @@ auto FramePresenter<VulkanBackend>::PresentMaskCoverage(
   try {
     const auto* frame = VulkanTargetOf(mapping);
     if (frame == nullptr) {
-      throw std::runtime_error("Mask coverage display: the target is not a Vulkan RGBA32F image");
+      throw std::runtime_error("Mask coverage display: the target is not a Vulkan RGBA16F image");
     }
     device.Workspace().Device().PresentTexture2D(texture, frame->image, frame->width, frame->height,
                                                  device.CommandContext());

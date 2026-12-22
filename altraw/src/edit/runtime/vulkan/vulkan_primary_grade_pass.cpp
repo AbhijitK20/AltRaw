@@ -215,13 +215,13 @@ struct VulkanGradeOps : VulkanNeighborOps {
                     command_start, command_count, lut, mix, mask_id, width, height);
   }
 
-  /// The histogram kernel also writes the curve input map (#1388).
+  /// The histogram kernel also writes the curve input map (#1388), when it gets a map buffer.
   static constexpr bool kRecordsCurveInputMap = true;
 
   static void DispatchCurveInputHistogram(VulkanRenderDevice& device, const FrameSceneBinding& src,
                                           const VulkanBackend::Buffer& commands,
                                           std::uint32_t                command_count,
-                                          VulkanBackend::Buffer& counts, VulkanBackend::Buffer& map,
+                                          VulkanBackend::Buffer& counts, VulkanBackend::Buffer* map,
                                           std::uint32_t width, std::uint32_t height,
                                           std::uint32_t step) {
     const auto sampled_width = CurveInputHistogramSampledLength(width, step);
@@ -241,7 +241,7 @@ struct VulkanGradeOps : VulkanNeighborOps {
     push.commands         = commands.DeviceAddress();
     push.source           = source.buffer;
     push.counts           = counts.DeviceAddress();
-    push.map              = map.DeviceAddress();
+    push.map              = map != nullptr ? map->DeviceAddress() : 0;
     push.width            = width;
     push.step             = step;
     push.sampled_width    = sampled_width;

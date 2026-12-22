@@ -12,6 +12,9 @@
 // buffer). A kernel reads the buffer when its address is not 0, else the image of its binding.
 // GradeNeighborParams (adjustment_runtime.hpp, 320 bytes) is read by address arithmetic: a
 // pointer to a record struct crashes the Intel compiler (phase VK4 record).
+//
+// Both kernels copy the texels of their workgroup and its halo into a tile first. A workgroup is
+// long along the blur, so each texel is read by few workgroups.
 
 #include "vulkan/shader/math.slangh"
 
@@ -49,10 +52,12 @@ static const uint kSigmaXOffset   = 280u;
 static const uint kSigmaYOffset   = 284u;
 static const uint kRedshiftOffset = 288u;
 
-// GRADE_NEIGHBOR_MAX_TAPS - 1: the largest vertical radius, which sizes the workgroup tile.
-static const int  kMaxRadius = 63;
-static const uint kGroupEdge = 8u;
-static const uint kTileCount = kGroupEdge * (kGroupEdge + 2u * uint(kMaxRadius));
+// GRADE_NEIGHBOR_MAX_TAPS - 1: the largest radius, which sizes the workgroup tile.
+static const int  kMaxRadius   = 63;
+static const uint kGroupAlong  = 32u;  // the texels of a workgroup along the blur
+static const uint kGroupAcross = 8u;   // the texels of a workgroup across the blur
+static const uint kLanes       = kGroupAlong * kGroupAcross;
+static const uint kTileCount   = kGroupAcross * (kGroupAlong + 2u * uint(kMaxRadius));
 
 static uint  ParamUint(uint64_t params, uint offset) { return *((uint*)(params + offset)); }
 static float ParamFloat(uint64_t params, uint offset) { return *((float*)(params + offset)); }
@@ -66,22 +71,6 @@ static int GradeHalationRadius(float sigma) {
   return clamp(int(ceil(sigma * 3.0f)), 1, kMaxRadius);
 }
 
-static float GradeHalationWeight(int tap, float sigma) {
-  return tap == 0 ? 1.0f : AlcedoExp(-float(tap) / max(sigma, 1.0e-6f));
-}
-
-static float GradeHalationNormalization(int radius, float sigma) {
-  float sum = 1.0f;
-  for (int tap = 1; tap <= radius; ++tap) {
-    sum += 2.0f * GradeHalationWeight(tap, sigma);
-  }
-  return 1.0f / max(sum, 1.0e-6f);
-}
-
-static int GradeVerticalRadius(uint64_t params) {
-  return GradeHalationRadius(ParamFloat(params, kSigmaYOffset));
-}
-
 // A texel of a scene image with the coordinate clamped to the image: SceneTap of the OpenCL file.
 static float4 SceneTap(uint64_t buffer, RWTexture2D<float4> image, int2 coord, uint width,
                        uint height) {
@@ -93,77 +82,81 @@ static float4 SceneTap(uint64_t buffer, RWTexture2D<float4> image, int2 coord, u
   return image[uint2(x, y)];
 }
 
-// The horizontal blur of the source into blur_image: the exponential window of the Halation
-// (sigma_x).
+// The red, green, and blue of the workgroup and its halo in three planes (15 168 bytes, inside the
+// Vulkan minimum of 16 KiB), row-major along the blur: every adjustment reads only the color.
+groupshared float tile_r[kTileCount];
+groupshared float tile_g[kTileCount];
+groupshared float tile_b[kTileCount];
+
+static float3 TileAt(int index) { return float3(tile_r[index], tile_g[index], tile_b[index]); }
+
+static void StoreTile(uint index, float3 value) {
+  tile_r[index] = value.x;
+  tile_g[index] = value.y;
+  tile_b[index] = value.z;
+}
+
+// The exponential window of the Halation along the tile: the weight of tap n is exp(-n / sigma), a
+// power of the weight of tap 1, and the sum of the weights normalizes the result.
+static float3 GradeHalationWindow(int center, float sigma) {
+  const int   radius = GradeHalationRadius(sigma);
+  const float decay  = AlcedoExp(-1.0f / max(sigma, 1.0e-6f));
+  float       weight = 1.0f;
+  float       sum    = 1.0f;
+  float3      blur   = TileAt(center);
+  for (int tap = 1; tap <= radius; ++tap) {
+    const int offset = tap * int(kGroupAcross);
+    weight *= decay;
+    sum += 2.0f * weight;
+    blur += (TileAt(center - offset) + TileAt(center + offset)) * weight;
+  }
+  return blur / sum;
+}
+
+// The horizontal blur of the source into blur_image (sigma_x).
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(kGroupAlong, kGroupAcross, 1)]
 void primary_grade_neighbor_blur_h_scene_rgba32f(uint3 id: SV_DispatchThreadID,
+                                                 uint3 group: SV_GroupID,
+                                                 uint3 local_id: SV_GroupThreadID,
                                                  uniform NeighborBlurPushConstants push) {
+  const float sigma       = ParamFloat(push.params, kSigmaXOffset);
+  const int   radius      = GradeHalationRadius(sigma);
+  const uint  tile_texels = kGroupAcross * (kGroupAlong + 2u * uint(radius));
+  for (uint tile_index = local_id.y * kGroupAlong + local_id.x; tile_index < tile_texels;
+       tile_index += kLanes) {
+    const uint y = group.y * kGroupAcross + tile_index % kGroupAcross;
+    const int  x = int(group.x * kGroupAlong + tile_index / kGroupAcross) - radius;
+    StoreTile(tile_index, y < push.height ? SceneTap(push.source, source_image, int2(x, int(y)),
+                                                     push.width, push.height).xyz
+                                          : float3(0.0f));
+  }
+  GroupMemoryBarrierWithGroupSync();
   if (id.x >= push.width || id.y >= push.height) {
     return;
   }
-  const int2  gid    = int2(id.xy);
-  const float sigma  = ParamFloat(push.params, kSigmaXOffset);
-  const int   radius = GradeHalationRadius(sigma);
-  const float norm   = GradeHalationNormalization(radius, sigma);
-  float4      result = SceneTap(push.source, source_image, gid, push.width, push.height) * norm;
-  for (int tap = 1; tap <= radius; ++tap) {
-    const float weight = GradeHalationWeight(tap, sigma) * norm;
-    result += (SceneTap(push.source, source_image, gid + int2(tap, 0), push.width, push.height) +
-               SceneTap(push.source, source_image, gid - int2(tap, 0), push.width, push.height)) *
-              weight;
-  }
-  blur_image[id.xy] = result;
-}
-
-// The red, green, and blue of the horizontal result in three planes (12 864 bytes, inside the
-// Vulkan minimum of 16 KiB): every adjustment reads only the color of the vertical blur.
-groupshared float vertical_tile_r[kTileCount];
-groupshared float vertical_tile_g[kTileCount];
-groupshared float vertical_tile_b[kTileCount];
-
-static float3 TileAt(int index) {
-  return float3(vertical_tile_r[index], vertical_tile_g[index], vertical_tile_b[index]);
-}
-
-static float3 GradeHalationVertical(int center, uint64_t params) {
-  const float sigma  = ParamFloat(params, kSigmaYOffset);
-  const int   radius = GradeHalationRadius(sigma);
-  const float norm   = GradeHalationNormalization(radius, sigma);
-  float3      blur   = TileAt(center) * norm;
-  for (int tap = 1; tap <= radius; ++tap) {
-    const float weight = GradeHalationWeight(tap, sigma) * norm;
-    blur += (TileAt(center - tap * int(kGroupEdge)) + TileAt(center + tap * int(kGroupEdge))) *
-            weight;
-  }
-  return blur;
+  const int center  = int((local_id.x + uint(radius)) * kGroupAcross + local_id.y);
+  blur_image[id.xy] = float4(GradeHalationWindow(center, sigma), 1.0f);
 }
 
 // The vertical blur of blur_image in the workgroup tile, then Halation on the source, then the
 // optional (masked) mix with the mix source. The host sends no other behavior
 // (RequireVulkanNeighborhoodKernelBehavior).
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(kGroupAcross, kGroupAlong, 1)]
 void primary_grade_neighbor_apply_v_scene_rgba32f(uint3 id: SV_DispatchThreadID,
                                                   uint3 group: SV_GroupID,
                                                   uint3 local_id: SV_GroupThreadID,
                                                   uniform NeighborApplyPushConstants push) {
-  const int  radius      = GradeVerticalRadius(push.params);
-  const uint tile_height = kGroupEdge + 2u * uint(radius);
-  const uint local_index = local_id.y * kGroupEdge + local_id.x;
-  for (uint tile_index = local_index; tile_index < kGroupEdge * tile_height;
-       tile_index += kGroupEdge * kGroupEdge) {
-    const uint tile_x   = tile_index % kGroupEdge;
-    const uint tile_y   = tile_index / kGroupEdge;
-    const uint source_x = group.x * kGroupEdge + tile_x;
-    const int  source_y =
-        clamp(int(group.y * kGroupEdge + tile_y) - radius, 0, int(push.height) - 1);
-    const float4 value         = source_x < push.width
-                                     ? blur_image[uint2(source_x, uint(source_y))]
-                                     : float4(0.0f);
-    vertical_tile_r[tile_index] = value.x;
-    vertical_tile_g[tile_index] = value.y;
-    vertical_tile_b[tile_index] = value.z;
+  const float sigma       = ParamFloat(push.params, kSigmaYOffset);
+  const int   radius      = GradeHalationRadius(sigma);
+  const uint  tile_texels = kGroupAcross * (kGroupAlong + 2u * uint(radius));
+  for (uint tile_index = local_id.y * kGroupAcross + local_id.x; tile_index < tile_texels;
+       tile_index += kLanes) {
+    const uint x = group.x * kGroupAcross + tile_index % kGroupAcross;
+    const int  y = clamp(int(group.y * kGroupAlong + tile_index / kGroupAcross) - radius, 0,
+                         int(push.height) - 1);
+    StoreTile(tile_index, x < push.width ? blur_image[uint2(x, uint(y))].xyz : float3(0.0f));
   }
   GroupMemoryBarrierWithGroupSync();
   if (id.x >= push.width || id.y >= push.height) {
@@ -171,9 +164,9 @@ void primary_grade_neighbor_apply_v_scene_rgba32f(uint3 id: SV_DispatchThreadID,
   }
   const int2   gid    = int2(id.xy);
   const float4 source = SceneTap(push.source, source_image, gid, push.width, push.height);
-  const int    center = int((local_id.y + uint(radius)) * kGroupEdge + local_id.x);
+  const int    center = int((local_id.y + uint(radius)) * kGroupAcross + local_id.x);
   const float  amount   = ParamFloat(push.params, kAmountOffset);
-  const float3 blur     = GradeHalationVertical(center, push.params);
+  const float3 blur     = GradeHalationWindow(center, sigma);
   const float3 spill    = max(blur - source.xyz, float3(0.0f));
   const float3 redshift = float3(ParamFloat(push.params, kRedshiftOffset),
                                  ParamFloat(push.params, kRedshiftOffset + 4u),

@@ -246,8 +246,9 @@ inline auto PatchField(std::uint32_t width, std::uint32_t height, std::uint32_t 
 inline void ExpectMatchesReference(const std::vector<Rgba>& pixels,
                                    const std::vector<Rgb>&  expected) {
   ASSERT_EQ(pixels.size(), expected.size());
-  // The GPU reads float32 ACEScc and sums in float32.
-  auto tolerance = [](double value) { return 2.0e-4 * (1.0 + std::fabs(value)); };
+  // The GPU reads float32 ACEScc and sums in float32. The levels and the scatter image are RGBA16F:
+  // one step of a half is at most 2^-10 of the value.
+  auto tolerance = [](double value) { return 2.0e-4 + 0x1p-10 * std::fabs(value); };
   for (std::size_t i = 0; i < pixels.size(); ++i) {
     ASSERT_NEAR(pixels[i].r, expected[i].r, tolerance(expected[i].r)) << "pixel " << i;
     ASSERT_NEAR(pixels[i].g, expected[i].g, tolerance(expected[i].g)) << "pixel " << i;

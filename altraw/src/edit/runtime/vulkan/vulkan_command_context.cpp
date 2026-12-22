@@ -463,12 +463,24 @@ auto VulkanCommandContext::PlanBand(VulkanBackend& backend, const VulkanBandKey&
     unit     = split_->UnitNs(key);
     recorded = 0.0;
   }
+  // The bands of one key in a submission share the growth limit: a second band beside the first one
+  // has no newer measurement. A rest that an earlier band measured in full needs no limit.
+  const auto growth_room = [&] {
+    const auto measured = std::max<std::uint32_t>(1, split_->MeasuredUnits(key));
+    const auto limit    = VulkanSubmissionSplit::kBandGrowth * measured;
+    const auto used     = split_->RecordedUnits(key);
+    return remaining <= measured ? remaining : limit - std::min(limit, used);
+  };
+  if (growth_room() == 0) {
+    submit();
+    unit     = split_->UnitNs(key);
+    recorded = 0.0;
+  }
   *unit *= split_->Slowdown();
   // A unit above the fill time runs alone in its submission.
   const double room  = VulkanSubmissionSplit::kFillNs - recorded;
   const double fit   = *unit > 0.0 ? std::floor(room / *unit) : static_cast<double>(remaining);
-  const double ramp  = static_cast<double>(VulkanSubmissionSplit::kBandGrowth) *
-                      std::max<std::uint32_t>(1, split_->MeasuredUnits(key));
+  const double ramp  = static_cast<double>(growth_room());
   const auto   units = static_cast<std::uint32_t>(
       std::clamp(std::min(fit, ramp), 1.0, static_cast<double>(remaining)));
   return {units, false};

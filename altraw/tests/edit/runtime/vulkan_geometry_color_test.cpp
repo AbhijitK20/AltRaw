@@ -45,6 +45,7 @@
 #include "image/metadata_extractor.hpp"
 #include "image/raster_color_description.hpp"
 #include "raster_render_test_support.hpp"
+#include "vulkan/vulkan_api_counters.hpp"
 #include "vulkan_pass_test_support.hpp"
 #include "vulkan_workspace_test_support.hpp"
 
@@ -347,6 +348,54 @@ TEST_F(VulkanGeometryColorTest, GeometryResampleEqualsTheHostSample) {
     std::printf("geometry %s: host against Vulkan, largest %.3g\n",
                 bicubic ? "bicubic" : "bilinear", static_cast<double>(largest));
     EXPECT_LT(largest, kHostGeometryTolerance);
+  }
+}
+
+// A render that keeps no geometry result does the two passes in one dispatch.
+TEST_F(VulkanGeometryColorTest, OneDispatchForGeometryAndCameraColorGivesThePixelsOfTheTwoPasses) {
+  ImageGeometryParams image;
+  image.crop_rect        = NormalizedRect{0.25F, 0.25F, 0.50F, 0.50F};
+  image.rotation_degrees = 15.0F;
+  ViewRequest view;
+  view.visible_rect_in_edit_space = NormalizedRect{0.0F, 0.0F, 1.0F, 1.0F};
+  view.viewport_extent            = Extent2D{40, 30};
+  auto geometry =
+      ResolveRenderGeometry(MakeSourceGeometry({64, 48}, {64, 48}), image, view, {}, {});
+  auto document = CreateDefaultPipelineDocument();
+  gpu_dag_test::EnsureTestCameraProfile(document);
+  const auto    input = RawInputLoader::FromDirectRgb(gpu_dag_test::MakeF32RgbaPlane(64, 48),
+                                                      gpu_dag_test::FullSensor(64, 48));
+  RenderRequest request;
+  request.view = view;
+  for (const auto filter : {TextureFilter::Bilinear, TextureFilter::Bicubic}) {
+    SCOPED_TRACE(filter == TextureFilter::Bicubic ? "bicubic" : "bilinear");
+    geometry.filter = filter;
+    auto plan       = GraphCompiler::Compile(document, input.CompileSource(), request);
+    plan.geometry   = geometry;
+    plan.encode_geometry_resample = true;
+    const auto         two_passes = RenderVulkanRaw(plan, input, document).develop;
+
+    VulkanRenderDevice device;
+    device.BeginRender();
+    ExecuteVulkanDevelop(device, plan, input, document);
+    const auto before = vulkan::ReadVulkanApiCounters();
+    ExecuteVulkanGeometryCameraColor(device, plan, document);
+    EXPECT_EQ(vulkan::VulkanApiCounterDelta(before, vulkan::ReadVulkanApiCounters()).dispatches,
+              1U);
+    EXPECT_EQ(device.Workspace().Images().Find(plan.geometry_output), nullptr);
+    device.EndRender();
+    device.WaitIdle();
+    const auto one_dispatch = DownloadImage(device, plan.develop_output);
+
+    ASSERT_EQ(one_dispatch.size(), two_passes.size());
+    ASSERT_FALSE(one_dispatch.empty());
+    float largest = 0.0F;
+    for (std::size_t i = 0; i < one_dispatch.size(); ++i) {
+      ASSERT_TRUE(std::isfinite(one_dispatch[i])) << i;
+      largest = std::max(largest, std::fabs(one_dispatch[i] - two_passes[i]));
+    }
+    // The compiler may contract the arithmetic of the two kernels in different ways.
+    EXPECT_LT(largest, 2.0e-6F);
   }
 }
 

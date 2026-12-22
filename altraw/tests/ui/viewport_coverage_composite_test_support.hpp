@@ -334,7 +334,7 @@ class ViewportCompositeFixture : public CoverageChannelTest {
       // Vulkan: the import layout and the ownership acquire of the adapter (phase VK18).
       const int layout = adapter_->ImportedNativeLayout();
       photo.texture =
-          rhi_->newTexture(QRhiTexture::RGBA32F, QSize(frame->slot.width, frame->slot.height), 1);
+          rhi_->newTexture(QRhiTexture::RGBA16F, QSize(frame->slot.width, frame->slot.height), 1);
       EXPECT_TRUE(photo.texture->createFrom(
           {static_cast<quint64>(frame->slot.native.native_handle), layout}));
       EXPECT_TRUE(adapter_->NoteRendererImport(frame->slot.native.native_handle))

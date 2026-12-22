@@ -160,7 +160,6 @@ auto EditorRenderCoordinator::CancelPendingWhere(
     cancelled.intent     = entry.request.intent;
     cancelled.message    = message;
     Emit(std::move(cancelled));
-    terminal_request_ids_.insert(entry.request.request_id);
     ++count;
   };
   for (auto& slot : slots_) {
@@ -186,7 +185,7 @@ auto EditorRenderCoordinator::CancelInflightWhere(
     return 0;
   }
   const std::uint64_t request_id = inflight_->request.request_id;
-  if (terminal_request_ids_.count(request_id) != 0) {
+  if (inflight_->cancelled) {
     return 0;
   }
   if (inflight_->request.intent.cancellation) {
@@ -198,7 +197,7 @@ auto EditorRenderCoordinator::CancelInflightWhere(
   cancelled.intent     = inflight_->request.intent;
   cancelled.message    = message;
   Emit(std::move(cancelled));
-  terminal_request_ids_.insert(request_id);
+  inflight_->cancelled = true;
   return inflight_->scheduler_job_id;
 }
 
@@ -303,7 +302,6 @@ void EditorRenderCoordinator::NoteReplaced(const PendingEntry& replaced_entry,
     entry->request.intent.present_frame = true;
   }
   Emit(std::move(replaced));
-  terminal_request_ids_.insert(replaced_entry.request.request_id);
 }
 
 void EditorRenderCoordinator::Emit(EditorRenderResult result) {
@@ -349,9 +347,8 @@ void EditorRenderCoordinator::Emit(EditorRenderResult result) {
     default:
       break;
   }
-  results_.push_back(result);
   if (observer_) {
-    pending_delivery_.push_back(results_.back());
+    pending_delivery_.push_back(std::move(result));
   }
 }
 
@@ -508,13 +505,11 @@ auto EditorRenderCoordinator::CancelRequest(std::uint64_t request_id) -> bool {
     const auto       with_id = [request_id](const EditorRenderRequest& request) {
       return request.request_id == request_id;
     };
-    if (terminal_request_ids_.count(request_id) == 0) {
-      if (CancelPendingWhere(with_id, "Cancelled by request id") != 0) {
-        ScheduleNext();
-        did_cancel = true;
-      }
+    if (CancelPendingWhere(with_id, "Cancelled by request id") != 0) {
+      ScheduleNext();
+      did_cancel = true;
     }
-    if (!did_cancel && terminal_request_ids_.count(request_id) == 0 && inflight_ &&
+    if (!did_cancel && inflight_ && !inflight_->cancelled &&
         inflight_->request.request_id == request_id) {
       scheduler_job_to_cancel = CancelInflightWhere(with_id, "Cancelled in-flight by request id");
       did_cancel              = true;
@@ -612,7 +607,6 @@ void EditorRenderCoordinator::ScheduleNext() {
     failed.intent     = entry.request.intent;
     failed.message    = "Scheduler rejected the request";
     Emit(std::move(failed));
-    terminal_request_ids_.insert(entry.request.request_id);
     ScheduleNext();
     return;
   }
@@ -645,9 +639,7 @@ void EditorRenderCoordinator::NotifySchedulerCompleted(std::uint64_t request_id,
   {
     std::scoped_lock lock(mutex_);
     if (inflight_ && inflight_->request.request_id == request_id) {
-      completed_image_load_request_id =
-          inflight_->request.intent.image_load_request_id.value;
-      const bool already_terminal = terminal_request_ids_.count(request_id) != 0;
+      completed_image_load_request_id = inflight_->request.intent.image_load_request_id.value;
       const bool cancelled = inflight_->request.intent.cancellation &&
                              inflight_->request.intent.cancellation->IsCancelled();
       // A sink refusal while the viewport is minimized is not a render error.
@@ -665,9 +657,8 @@ void EditorRenderCoordinator::NotifySchedulerCompleted(std::uint64_t request_id,
       region_hold_ = success && inflight_->request.intent.region_target == 0 &&
                      inflight_->request.intent.quality == EditorRenderQuality::Interactive &&
                      editor_frames_since_region_ < kEditorFramesPerRegionTurn;
-      if (!already_terminal) {
+      if (!inflight_->cancelled) {
         Emit(std::move(completed));
-        terminal_request_ids_.insert(request_id);
       }
       inflight_.reset();
       // Defer the next ScheduleNext when the pipeline pool just handed a Ready

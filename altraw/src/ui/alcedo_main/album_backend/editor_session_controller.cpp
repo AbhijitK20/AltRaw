@@ -189,7 +189,11 @@ EditorSessionController::EditorSessionController(altraw::IEditorSessionBackend* 
     QSettings{}.setValue(QLatin1String(kColorProbeEnabledKey), color_probe_->enabled());
   });
   connect(color_probe_.get(), &EditorColorProbeModel::PointsChanged, scope_controller_.get(),
-          [this]() { scope_controller_->SetProbePoints(color_probe_->ProbePoints()); });
+          [this]() {
+            const auto points = color_probe_->ProbePoints();
+            curve_histogram_controller_->SetReadsMapOfDragFrames(!points.empty());
+            scope_controller_->SetProbePoints(points);
+          });
   connect(scope_controller_.get(), &EditorScopeController::ProbeReadingsReady, color_probe_.get(),
           [this](int slot, const std::vector<ColorProbeReading>& readings) {
             color_probe_->ApplyReadings(slot, readings);

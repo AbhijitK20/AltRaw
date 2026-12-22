@@ -73,7 +73,7 @@ class ILeaseTargetAdapter {
 /**
  * @brief The Vulkan pairing of the editor viewport (#1036, phase VK18, plan section 4.2).
  *
- * A target is a `vulkan::VulkanSharedFrameImage`: an RGBA32F image of the pipeline device with
+ * A target is a `vulkan::VulkanSharedFrameImage`: an RGBA16F image of the pipeline device with
  * exported memory, and an image of the display device (the device of Qt Quick) on the same
  * memory. `native_handle` is the display `VkImage`; `writable_resource` is the
  * `vulkan::VulkanPresentTarget` of the pipeline image.

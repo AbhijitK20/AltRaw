@@ -28,6 +28,7 @@
 #include <gtest/gtest.h>
 
 #include <QCoreApplication>
+#include <QFloat16>
 #include <QGuiApplication>
 #include <algorithm>
 #include <chrono>
@@ -486,7 +487,8 @@ class CoverageChannelTest : public ::testing::Test {
     return render_thread_.Post([this] { return producer_->Counters(); }).get();
   }
 
-  /// Test-only readback of a texture as RGBA32F texels, in the row order of the texture data.
+  /// Test-only readback of an RGBA16F texture as float texels, in the row order of the texture
+  /// data.
   auto ReadBack(QRhiTexture* texture) -> std::vector<float> {
     QRhiCommandBuffer* command_buffer = nullptr;
     if (rhi_->beginOffscreenFrame(&command_buffer) != QRhi::FrameOpSuccess) {
@@ -498,8 +500,10 @@ class CoverageChannelTest : public ::testing::Test {
     batch->readBackTexture(QRhiReadbackDescription(texture), &result);
     command_buffer->resourceUpdate(batch);
     rhi_->endOffscreenFrame();
-    std::vector<float> texels(static_cast<std::size_t>(result.data.size()) / sizeof(float));
-    std::memcpy(texels.data(), result.data.constData(), texels.size() * sizeof(float));
+    EXPECT_EQ(texture->format(), QRhiTexture::RGBA16F);
+    std::vector<float> texels(static_cast<std::size_t>(result.data.size()) / sizeof(qfloat16));
+    qFloatFromFloat16(texels.data(), reinterpret_cast<const qfloat16*>(result.data.constData()),
+                      static_cast<qsizetype>(texels.size()));
     return texels;
   }
 

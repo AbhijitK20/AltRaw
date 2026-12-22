@@ -34,7 +34,9 @@ EditorViewportItem::EditorViewportItem(QQuickItem* parent)
     : QQuickRhiItem(parent),
       coverage_queue_(std::make_shared<DirectPresentQueue>()),
       detail_coverage_queue_(std::make_shared<DirectPresentQueue>()) {
-  setColorBufferFormat(QQuickRhiItem::TextureFormat::RGBA32F);
+  // Qt Quick samples this buffer into a swapchain of 8 or 10 bits. It has the size of the window
+  // view: 65 MB for a 4K view.
+  setColorBufferFormat(QQuickRhiItem::TextureFormat::RGBA16F);
   setMirrorVertically(false);
   setAlphaBlending(false);
   for (int slot = 0; slot < kViewportPhotoSlotCount; ++slot) {

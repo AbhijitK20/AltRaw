@@ -75,8 +75,9 @@ class MaskRangeCoverageProbeTest : public ViewportCompositeFixture {
   }
 
   /**
-   * The displayed coverage holds the codes of @p r8: red is the same code / 255 (within 1e-6; the
-   * OpenCL division is not correctly rounded), green and blue 0, alpha 1.
+   * The displayed coverage holds the codes of @p r8: red is the same code / 255 within one step of
+   * a half float below 1 (the conversion of the frame image can round toward zero), green and blue
+   * 0, alpha 1.
    */
   void ExpectDisplayedCodes(const std::vector<std::uint8_t>& r8, const std::string& label,
                             const ViewportMaskCoverageLayer* layer = nullptr) {
@@ -88,7 +89,7 @@ class MaskRangeCoverageProbeTest : public ViewportCompositeFixture {
     for (std::size_t i = 0; i < r8.size() && failures < 8; ++i) {
       const float red = texels[i * 4];
       const bool  ok  = std::lround(red * 255.0f) == r8[i] &&
-                      std::abs(red - static_cast<float>(r8[i]) / 255.0f) <= 1e-6f &&
+                      std::abs(red - static_cast<float>(r8[i]) / 255.0f) <= 0x1p-11f &&
                       texels[i * 4 + 1] == 0.0f && texels[i * 4 + 2] == 0.0f &&
                       texels[i * 4 + 3] == 1.0f;
       if (!ok) {

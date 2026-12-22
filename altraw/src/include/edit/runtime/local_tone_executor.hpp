@@ -50,6 +50,9 @@ struct LocalTonePreparedMaps {
 /**
  * @brief Common LLF source/result reuse, pyramid order, remap/collapse, persist, and apply.
  *
+ * The layers of a level are the remapped source at that level, one plane for each sample. Level 0
+ * has no layers: its remap is a function of the source texel.
+ *
  * @tparam Ops Backend plane allocation, dispatch, canonical bind/publish, and copies.
  *         Pyramid levels above source.0/result.0 are scratch on every backend.
  */
@@ -111,10 +114,13 @@ class LocalToneExecutor {
     }
 
     using Plane = typename Ops::ScratchPlane;
+    const float shadow_amount    = ClampedLocalToneShadow(shadows_slider);
+    const float highlight_amount = ClampedLocalToneHighlight(highlights_slider);
+    const float sigma            = local_tone_mapping::SigmaR(shadow_amount, highlight_amount);
+    const auto  samples = local_tone_mapping::BuildSamples(shadow_amount, highlight_amount);
     std::array<Plane, local_tone_mapping::kMaxLevels> source{};
-    std::array<Plane, local_tone_mapping::kMaxLevels> remap_a{};
-    std::array<Plane, local_tone_mapping::kMaxLevels> remap_b{};
-    std::array<Plane, local_tone_mapping::kMaxLevels> result{};
+    std::array<Plane, local_tone_mapping::kMaxLevels> layers{};
+    Plane                                             result0{};
     for (int level = 0; level < decision.pyramid_level_count; ++level) {
       const auto bytes = static_cast<std::size_t>(decision.widths[level]) *
                          static_cast<std::size_t>(decision.heights[level]) * sizeof(float);
@@ -123,9 +129,11 @@ class LocalToneExecutor {
       } else {
         source[level] = Ops::AllocateScratchPlane(device, bytes);
       }
-      remap_a[level] = Ops::AllocateScratchPlane(device, bytes);
-      remap_b[level] = Ops::AllocateScratchPlane(device, bytes);
-      result[level]  = Ops::AllocateScratchPlane(device, bytes);
+      if (level == 0) {
+        result0 = Ops::AllocateScratchPlane(device, bytes);
+      } else {
+        layers[level] = Ops::AllocateScratchPlane(device, bytes * samples.size());
+      }
     }
     maps.result.transient_bytes =
         static_cast<std::uint32_t>(Ops::TransientBytes(device) - transient_mark);
@@ -147,50 +155,27 @@ class LocalToneExecutor {
       }
     }
 
-    const float shadow_amount    = ClampedLocalToneShadow(shadows_slider);
-    const float highlight_amount = ClampedLocalToneHighlight(highlights_slider);
-    const float sigma            = local_tone_mapping::SigmaR(shadow_amount, highlight_amount);
-    const auto  samples          = local_tone_mapping::BuildSamples(shadow_amount, highlight_amount);
-    for (int level = 0; level < decision.pyramid_level_count; ++level) {
-      Ops::FillZero(device, result[level]);
-    }
-    auto BuildRemap = [&](const local_tone_mapping::LlfSample& sample,
-                          std::array<Plane, local_tone_mapping::kMaxLevels>& levels) {
-      Ops::Remap(device, source[0], levels[0], decision, sample, sigma);
-      for (int level = 1; level < decision.pyramid_level_count; ++level) {
-        Ops::PyramidDown(device, levels[level - 1], levels[level], decision, level);
-      }
-    };
     {
       diag::PreviewSubStageInterval remap(diag::PreviewSubStageKind::LlfRemap);
       GpuWorkSample<Device> gpu(device);
-      BuildRemap(samples[0], remap_a);
-      BuildRemap(samples[1], remap_b);
-    }
-    {
-      diag::PreviewSubStageInterval select(diag::PreviewSubStageKind::LlfSelect);
-      GpuWorkSample<Device> gpu(device);
-      for (std::size_t pair = 0; pair + 1 < samples.size(); ++pair) {
-        for (int level = 0; level < decision.pyramid_level_count; ++level) {
-          const bool top = level + 1 == decision.pyramid_level_count;
-          Ops::Select(device, source[level], remap_a[level],
-                      top ? remap_a[level] : remap_a[level + 1], remap_b[level],
-                      top ? remap_b[level] : remap_b[level + 1], result[level], decision, level,
-                      samples[pair], samples[pair + 1], pair == 0, pair + 2 == samples.size(),
-                      top);
-        }
-        if (pair + 2 < samples.size()) {
-          std::swap(remap_a, remap_b);
-          BuildRemap(samples[pair + 2], remap_b);
-        }
+      Ops::UploadSamples(device, grade_id, samples);
+      if (decision.pyramid_level_count > 1) {
+        Ops::RemapDown(device, grade_id, source[0], layers[1], decision, samples.size(), sigma);
+      }
+      for (int level = 2; level < decision.pyramid_level_count; ++level) {
+        Ops::LayersDown(device, layers[level - 1], layers[level], decision, level, samples.size());
       }
     }
     {
       diag::PreviewSubStageInterval collapse(diag::PreviewSubStageKind::LlfCollapse);
       GpuWorkSample<Device> gpu(device);
-      for (int level = decision.pyramid_level_count - 2; level >= 0; --level) {
-        Ops::Collapse(device, result[level], result[level + 1], remap_a[level], decision, level);
-        std::swap(result[level], remap_a[level]);
+      // A level above 0 writes its result over its source plane: a texel reads only itself there.
+      const int                     top = decision.pyramid_level_count - 1;
+      for (int level = top; level >= 0; --level) {
+        Ops::Collapse(device, grade_id, source[level], layers[level],
+                      level == top ? Plane{} : layers[level + 1],
+                      level == top ? Plane{} : source[level + 1],
+                      level == 0 ? result0 : source[level], decision, level, samples.size(), sigma);
       }
     }
 
@@ -198,11 +183,11 @@ class LocalToneExecutor {
       if (!decision.reuse_source) {
         Ops::PersistCanonicalSource(device, source[0], source_id, decision, current_long_edge);
       }
-      Ops::PersistCanonicalResult(device, result[0], result_id, decision, current_long_edge);
+      Ops::PersistCanonicalResult(device, result0, result_id, decision, current_long_edge);
       maps.result.reference_resource_id = Ops::CanonicalResourceId(device, source_id);
     }
     maps.source0                 = source[0];
-    maps.result0                 = result[0];
+    maps.result0                  = result0;
     maps.result.rebuilt_reference = true;
     return maps;
   }

@@ -60,10 +60,10 @@ void Dispatch(VulkanRenderDevice& device, const vulkan::VulkanKernelDescriptor& 
                        WorkgroupsCovering(width, height, kernels::kGroupSize, kernels::kGroupSize));
 }
 
-void RequireRgba32f(const Texture& texture, ImageExtent extent, const char* label) {
-  if (texture.Format() != TextureFormat::Rgba32f || texture.Width() != extent.width ||
+void RequireRgba16f(const Texture& texture, ImageExtent extent, const char* label) {
+  if (texture.Format() != TextureFormat::Rgba16f || texture.Width() != extent.width ||
       texture.Height() != extent.height) {
-    Fail(std::string("the ") + label + " is not an RGBA32F image of its level");
+    Fail(std::string("the ") + label + " is not an RGBA16F image of its level");
   }
 }
 
@@ -96,13 +96,13 @@ void BuildScatter(VulkanRenderDevice& device, const VulkanSceneView& source,
   if (count == 0 || count > kDiffusionMaxLevels) {
     Fail("invalid scatter level count");
   }
-  RequireRgba32f(target, layout.extents[0], "scatter image");
+  RequireRgba16f(target, layout.extents[0], "scatter image");
 
   std::vector<ResourceLease<VulkanBackend>> leases;
   leases.reserve(2U * count);
   auto acquire = [&](ImageExtent extent) -> const Texture* {
     leases.push_back(
-        workspace.Textures().Acquire({extent.width, extent.height, TextureFormat::Rgba32f}));
+        workspace.Textures().Acquire({extent.width, extent.height, TextureFormat::Rgba16f}));
     return &leases.back().Texture();
   };
   std::vector<const Texture*> levels(count, nullptr);
@@ -130,7 +130,7 @@ void BuildScatter(VulkanRenderDevice& device, const VulkanSceneView& source,
     CopyAffine(push.base_to_render, mapping.base_to_render);
     const std::array<VulkanImageBinding, 2> images = {
         VulkanImageBinding{kernels::kSceneBinding, VulkanSceneImageBinding(backend, source)},
-        VulkanImageBinding{kernels::kOutputBinding, levels[0]}};
+        VulkanImageBinding{kernels::kLevelOutputBinding, levels[0]}};
     Dispatch(device, kKernel, images, push, base.width, base.height);
   }
   for (std::uint32_t index = 1; index < count; ++index) {
@@ -143,7 +143,7 @@ void BuildScatter(VulkanRenderDevice& device, const VulkanSceneView& source,
     push.dst_width                                 = CheckedInt(to.width, "level width");
     push.dst_height                                = CheckedInt(to.height, "level height");
     const std::array<VulkanImageBinding, 2> images = {
-        VulkanImageBinding{kernels::kOutputBinding, levels[index]},
+        VulkanImageBinding{kernels::kLevelOutputBinding, levels[index]},
         VulkanImageBinding{kernels::kCoarseBinding, levels[index - 1]}};
     Dispatch(device, kKernel, images, push, to.width, to.height);
   }
@@ -163,7 +163,7 @@ void BuildScatter(VulkanRenderDevice& device, const VulkanSceneView& source,
     push.coarse_weight = coarse_weight;
     push.level_weight  = layout.weights[index];
     const std::array<VulkanImageBinding, 3> images = {
-        VulkanImageBinding{kernels::kOutputBinding, accumulated[index]},
+        VulkanImageBinding{kernels::kLevelOutputBinding, accumulated[index]},
         VulkanImageBinding{kernels::kCoarseBinding, coarse},
         VulkanImageBinding{kernels::kLevelBinding, levels[index]}};
     Dispatch(device, kKernel, images, push, extent.width, extent.height);
@@ -239,7 +239,7 @@ auto ExecuteVulkanDiffusionFilter(VulkanRenderDevice& device, const ExecutionPla
   ResourceLease<VulkanBackend>* canonical    = nullptr;
   if (persist) {
     const auto needed =
-        invalidation.MakeImageRepresentation(scatter_id, base, TextureFormat::Rgba32f,
+        invalidation.MakeImageRepresentation(scatter_id, base, TextureFormat::Rgba16f,
                                              DiffusionScatterRequiredDetail(full_edit, long_edge));
     canonical =
         workspace.Images().BindValidResult(scatter_id, invalidation.RequiredRevision(scatter_id),
@@ -253,24 +253,24 @@ auto ExecuteVulkanDiffusionFilter(VulkanRenderDevice& device, const ExecutionPla
   std::optional<ResourceLease<VulkanBackend>> transient_scatter;
   if (decision.action == DiffusionScatterAction::SampleCanonical) {
     scatter = &canonical->Texture();
-    RequireRgba32f(*scatter, base, "published scatter image");
+    RequireRgba16f(*scatter, base, "published scatter image");
     ++device.PassStats().diffusion_scatter_sample;
   } else {
     const Texture* target = nullptr;
     if (decision.persist_canonical) {
       target =
           &workspace
-               .AcquireImageForWrite(scatter_id, {base.width, base.height, TextureFormat::Rgba32f})
+               .AcquireImageForWrite(scatter_id, {base.width, base.height, TextureFormat::Rgba16f})
                .Texture();
     } else {
       transient_scatter.emplace(
-          workspace.Textures().Acquire({base.width, base.height, TextureFormat::Rgba32f}));
+          workspace.Textures().Acquire({base.width, base.height, TextureFormat::Rgba16f}));
       target = &transient_scatter->Texture();
     }
     BuildScatter(device, source, layout, mapping, *target);
     if (decision.persist_canonical) {
       const auto published = invalidation.MakeImageRepresentation(
-          scatter_id, base, TextureFormat::Rgba32f, decision.current_long_edge);
+          scatter_id, base, TextureFormat::Rgba16f, decision.current_long_edge);
       workspace.Images().RecordUnpublished(scatter_id, invalidation.RequiredRevision(scatter_id),
                                            published, device.CommandContext().SubmissionId(),
                                            decision.current_long_edge);

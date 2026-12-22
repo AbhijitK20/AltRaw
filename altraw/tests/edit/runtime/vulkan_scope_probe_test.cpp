@@ -179,7 +179,9 @@ TEST_F(VulkanScopeProbeTest, HostCopyReadsWhatTheProbeKernelReads) {
             EXPECT_NEAR(host.red, kernel[i].red, 1e-5) << first + i;
             EXPECT_NEAR(host.green, kernel[i].green, 1e-5) << first + i;
             EXPECT_NEAR(host.blue, kernel[i].blue, 1e-5) << first + i;
-            EXPECT_NEAR(host.red, expected[0], 1e-5) << first + i;
+            // The staged frame holds half floats: one step below 1 at most, since the conversion
+            // can round toward zero.
+            EXPECT_NEAR(host.red, expected[0], 0x1p-11F + 1e-5F) << first + i;
           }
         }
       });

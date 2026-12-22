@@ -4,6 +4,7 @@
 #include "ui/alcedo_main/album_backend/editor_curve_histogram_controller.hpp"
 
 #include <QMetaObject>
+#include <atomic>
 #include <mutex>
 #include <utility>
 
@@ -29,11 +30,20 @@ class EditorCurveHistogramController::Mailbox final : public altraw::ICurveInput
     }
     // Qt drops the queued call when the owner is destroyed before it runs.
     QMetaObject::invokeMethod(
-        owner_, [owner = owner_, histogram = std::move(histogram)]() { owner->Accept(histogram); },
+        owner_, [owner = owner_, result = std::move(histogram)]() { owner->Accept(result); },
         Qt::QueuedConnection);
   }
 
+  [[nodiscard]] auto ReadsMapOfDragFrames() const -> bool override {
+    return reads_map_of_drag_frames_.load(std::memory_order_relaxed);
+  }
+
+  void SetReadsMapOfDragFrames(bool reads) {
+    reads_map_of_drag_frames_.store(reads, std::memory_order_relaxed);
+  }
+
  private:
+  std::atomic_bool                reads_map_of_drag_frames_{false};
   std::mutex                      mutex_;
   EditorCurveHistogramController* owner_ = nullptr;
 };
@@ -87,6 +97,10 @@ auto EditorCurveHistogramController::request() const
     return std::nullopt;
   }
   return altraw::CurveInputHistogramRequest{grade_id_, mailbox_};
+}
+
+void EditorCurveHistogramController::SetReadsMapOfDragFrames(bool reads) {
+  mailbox_->SetReadsMapOfDragFrames(reads);
 }
 
 auto EditorCurveHistogramController::sink() const

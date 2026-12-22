@@ -13,8 +13,14 @@
 
 namespace altraw::vulkan {
 
+/// The format of a frame image. A display has 8 or 10 bits for each channel, and the values
+/// are display-encoded: the 11-bit precision of a half float is above both, with values outside
+/// [0, 1] kept. The image has half the memory and the transfer of the RGBA32F render result.
+/// Vulkan requires sampling, linear filtering, and blits of this format on every device.
+inline constexpr VkFormat kFrameImageFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+
 /**
- * @brief One RGBA32F frame image of the editor viewport (plan section 4.2).
+ * @brief One RGBA16F frame image of the editor viewport (plan section 4.2).
  *
  * Windows (phase VK18): an image of the pipeline device and an image of the display device on the
  * same memory. The pipeline image has a dedicated allocation exported as
@@ -25,8 +31,8 @@ namespace altraw::vulkan {
  * (`VK_EXT_metal_objects`), which Qt Quick on Metal imports (zero copy). @ref display_image and
  * @ref display_memory stay empty.
  *
- * The images have `TRANSFER_DST`, `TRANSFER_SRC`, and `SAMPLED` usage and start in
- * `VK_IMAGE_LAYOUT_UNDEFINED`.
+ * The images have the format @ref kFrameImageFormat, `TRANSFER_DST`, `TRANSFER_SRC`, and `SAMPLED`
+ * usage and start in `VK_IMAGE_LAYOUT_UNDEFINED`.
  */
 struct VulkanSharedFrameImage {
   VkImage        pipeline_image  = VK_NULL_HANDLE;

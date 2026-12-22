@@ -281,6 +281,53 @@ TEST_F(VulkanScopeAnalyzerTest, NewestStagedFrameIsAnalyzedAgainForAnotherPlot) 
   backend.Wait(context);
 }
 
+// #1379: the scope worker and the render thread use the analyzer at the same time.
+TEST_F(VulkanScopeAnalyzerTest, AFrameStagedBeforeTheOutputIsReadGetsItsOwnOutput) {
+  constexpr int        kSize = 64;
+  std::vector<float>   pixels(static_cast<std::size_t>(kSize) * kSize * 4, 0.5F);
+  VulkanBackend        backend;
+  VulkanCommandContext context;
+  auto                 texture = backend.CreateTexture2D(kSize, kSize, TextureFormat::Rgba32f);
+  backend.UploadTexture2D(texture, std::as_bytes(std::span(pixels)), context);
+  backend.Submit(context);
+
+  auto                  analyzer = CreateVulkanScopeAnalyzer();
+  FinalDisplayFrameView frame;
+  auto                  image = std::make_shared<scope::vulkan_detail::VulkanImageResource>();
+  image->image                = texture.Native();
+  image->width                = kSize;
+  image->height               = kSize;
+  frame.image                 = SharedGpuImageHandle{GpuBackend::Vulkan,
+                                     image,
+                                     kSize,
+                                     kSize,
+                                     0,
+                                     FramePixelFormat::RGBA32F,
+                                     FrameWriteTargetType::LinearBuffer};
+  frame.width                 = kSize;
+  frame.height                = kSize;
+
+  const auto request          = MakeRequest(1);
+  auto       staged           = analyzer->StageFrame(frame, request);
+  uint64_t   generation       = 0;
+  // The render thread stages the next frame between the analysis of a frame and the read of its
+  // output, for more frames than the analyzer has slots.
+  for (int i = 0; i < 5; ++i) {
+    SCOPED_TRACE(i);
+    ASSERT_TRUE(static_cast<bool>(staged));
+    analyzer->SubmitFrame(staged, request);
+    staged            = analyzer->StageFrame(frame, request);
+    const auto output = analyzer->GetLatestOutput();
+    EXPECT_TRUE(output.histogram_valid);
+    EXPECT_TRUE(output.waveform_valid);
+    EXPECT_GT(output.generation, generation);
+    generation = output.generation;
+  }
+
+  analyzer->ReleaseResources();
+  backend.Wait(context);
+}
+
 /// One Vulkan analysis of a @p width x @p height RGBA32F image of a display encoded in @p space;
 /// @p read gets its output while the analyzer still holds it.
 void AnalyzeImageOnVulkan(const std::vector<float>& pixels, int width, int height,

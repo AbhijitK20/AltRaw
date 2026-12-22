@@ -21,7 +21,9 @@ namespace altraw::vulkan::geometry_camera_kernels {
 inline constexpr std::string_view kGeometryResample   = "geometry_resample_rgba32f";
 /// Camera RGB to ACEScc AP1: matrix, DNG profile tables, reference gamut compression.
 inline constexpr std::string_view kCameraColor        = "camera_color_acescc";
-/// Workgroup 16 x 16 x 1 for the two kernels.
+/// The two above in one dispatch, for a render that keeps no geometry result.
+inline constexpr std::string_view kGeometryCamera     = "geometry_camera_acescc";
+/// Workgroup 16 x 16 x 1 for the kernels.
 inline constexpr uint32_t         kGroupSize          = 16;
 /// The RGBA32F storage image that a kernel reads (set 0).
 inline constexpr uint32_t         kSourceBinding      = 0;
@@ -55,6 +57,15 @@ struct CameraColorPushConstants {
 };
 static_assert(sizeof(CameraColorPushConstants) == 24);
 
+/// Push constants of `geometry_camera_acescc` (scalar layout).
+struct GeometryCameraPushConstants {
+  VkDeviceAddress               camera_to_ap1 = 0;  ///< as CameraColorPushConstants
+  VkDeviceAddress               dng_profile   = 0;
+  GeometryResamplePushConstants geometry{};
+  uint32_t                      reserved = 0;
+};
+static_assert(sizeof(GeometryCameraPushConstants) == 80);
+
 [[nodiscard]] inline auto GeometryResampleDescriptor() -> VulkanKernelDescriptor {
   return {std::string(kGeometryResample),
           {{kSourceBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
@@ -68,6 +79,14 @@ static_assert(sizeof(CameraColorPushConstants) == 24);
           {{kSourceBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
            {kDestinationBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}},
           sizeof(CameraColorPushConstants),
+          {}};
+}
+
+[[nodiscard]] inline auto GeometryCameraDescriptor() -> VulkanKernelDescriptor {
+  return {std::string(kGeometryCamera),
+          {{kSourceBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
+           {kDestinationBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}},
+          sizeof(GeometryCameraPushConstants),
           {}};
 }
 

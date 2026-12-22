@@ -72,6 +72,19 @@ auto WindowsFramelessWindow::nativeEventFilter(const QByteArray& event_type, voi
     case WM_NCCALCSIZE:
       // Keep the native frame styles for DWM behavior, but make the complete
       // window rectangle available to the Qt Quick scene.
+      if (IsZoomed(hwnd)) {
+        // Windows places the resize border of a maximized window outside the monitor. A scene
+        // that covers this border reaches the adjacent monitor, and DWM then shows only a part
+        // of its frames when the two refresh rates differ. Both forms of lParam start with the
+        // proposed window rectangle, which becomes the client rectangle.
+        auto*       client = reinterpret_cast<RECT*>(native_message->lParam);
+        MONITORINFO monitor_info{};
+        monitor_info.cbSize = sizeof(monitor_info);
+        if (client &&
+            GetMonitorInfoW(MonitorFromRect(client, MONITOR_DEFAULTTONEAREST), &monitor_info)) {
+          *client = monitor_info.rcWork;
+        }
+      }
       *result = 0;
       return true;
 

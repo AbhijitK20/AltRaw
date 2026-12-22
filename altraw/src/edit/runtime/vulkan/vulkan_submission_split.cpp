@@ -209,6 +209,14 @@ auto VulkanSubmissionSplit::MeasuredUnits(const VulkanBandKey& key) const -> std
   return found == measured_units_.end() ? 0 : found->second;
 }
 
+auto VulkanSubmissionSplit::RecordedUnits(const VulkanBandKey& key) const -> std::uint32_t {
+  std::uint32_t units = 0;
+  for (const auto& slot : recording_slots_) {
+    units += slot.key == key ? slot.units : 0;
+  }
+  return units;
+}
+
 auto VulkanSubmissionSplit::UnitNs(const VulkanBandKey& key) const -> std::optional<double> {
   const auto found = unit_ns_.find(key);
   if (found == unit_ns_.end()) {

@@ -106,10 +106,25 @@ auto SelectDirectPresentWriteSlotGeneric(const DirectPresentSlotInfo* slot_infos
     return {pending, false};
   }
 
+  // No image of this size can be written: a slot without an image gets one, then the slot of a
+  // stale image. The image of another size goes last, since frames of that size use it again: the
+  // settled frame after each drag would otherwise need a new image (#1650).
+  if (!slot_infos[selected_slot].unavailable && !slot_infos[selected_slot].has_resource) {
+    return {selected_slot, true};
+  }
+  for (std::size_t i = 0; i < slot_count; ++i) {
+    if (!slot_infos[i].unavailable && !slot_infos[i].has_resource) {
+      return {static_cast<int>(i), true};
+    }
+  }
+  for (std::size_t i = 0; i < slot_count; ++i) {
+    if (!slot_infos[i].unavailable && slot_infos[i].stale_image) {
+      return {static_cast<int>(i), true};
+    }
+  }
   if (!slot_infos[selected_slot].unavailable) {
     return {selected_slot, true};
   }
-
   for (std::size_t i = 0; i < slot_count; ++i) {
     if (!slot_infos[i].unavailable) {
       return {static_cast<int>(i), true};
@@ -193,6 +208,22 @@ void DirectPresentQueue::RecycleSlotLocked(int index, bool queue_native_release)
 auto DirectPresentQueue::SelectWriteSlotLocked(int width, int height,
                                                std::optional<FrameRole> frame_role,
                                                bool may_supersede) -> PrepareResult {
+  // One settled frame is on the display at a time, so a second image of its size is only needed
+  // when settled frames follow each other. Frames of another size take that slot.
+  const auto has_spare_quality_image = [&](int index) {
+    const auto& slot = slots_[static_cast<std::size_t>(index)];
+    if (slot.image_role != FrameRole::QualityBase) {
+      return false;
+    }
+    for (int i = 0; i < kSlotCount; ++i) {
+      const auto& other = slots_[static_cast<std::size_t>(i)];
+      if (i != index && other.native.valid() && other.image_role == FrameRole::QualityBase &&
+          other.width == slot.width && other.height == slot.height) {
+        return true;
+      }
+    }
+    return false;
+  };
   std::array<DirectPresentSlotInfo, kSlotCount> infos{};
   for (int i = 0; i < kSlotCount; ++i) {
     const auto& slot = slots_[static_cast<std::size_t>(i)];
@@ -204,7 +235,7 @@ auto DirectPresentQueue::SelectWriteSlotLocked(int width, int height,
                         slot.preview_metadata.frame_role == *frame_role;
     info.stale_image = frame_role.has_value() && !info.unavailable && info.has_resource &&
                        (slot.width != width || slot.height != height) &&
-                       slot.image_role == frame_role;
+                       (slot.image_role == frame_role || has_spare_quality_image(i));
     // Ask only for an image that this write could use.
     if ((!info.unavailable || info.supersedable) && info.has_resource && slot.width == width &&
         slot.height == height) {
@@ -276,9 +307,6 @@ auto DirectPresentQueue::PrepareWrite(int width, int height, std::uint64_t sessi
     auto& reuse = slots_[static_cast<std::size_t>(result.reuse_slot)];
     reuse.session_epoch  = session_epoch;
     reuse.image_identity = image_identity;
-    if (frame_role.has_value()) {
-      reuse.image_role = frame_role;
-    }
     return result;
   }
   result.reuse_slot = -1;
@@ -287,10 +315,7 @@ auto DirectPresentQueue::PrepareWrite(int width, int height, std::uint64_t sessi
   if (!result.need_create && slot.native.valid() && slot.width == width && slot.height == height) {
     // Reusable exact-size target: stamp session identity for stale rejection.
     slot.session_epoch = session_epoch;
-    slot.image_identity   = image_identity;
-    if (frame_role.has_value()) {
-      slot.image_role = frame_role;
-    }
+    slot.image_identity = image_identity;
   } else {
     result.need_create = true;
   }
@@ -545,6 +570,7 @@ void DirectPresentQueue::NotifyReady(int slot_index, FramePresentationMode mode,
   slot.state             = SlotState::Ready;
   slot.presentation_mode = mode;
   slot.preview_metadata  = metadata;
+  slot.image_role        = metadata.frame_role;
   slot.geometry          = geometry;
   slot.sequence          = ++sequence_;
   if (metadata.frame_role == FrameRole::DetailPatch) {

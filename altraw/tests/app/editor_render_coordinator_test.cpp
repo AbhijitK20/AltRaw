@@ -88,10 +88,14 @@ class EditorRenderCoordinatorTest : public ::testing::Test {
   void SetUp() override {
     scheduler_   = std::make_shared<RecordingScheduler>();
     coordinator_ = std::make_unique<EditorRenderCoordinator>(scheduler_);
+    coordinator_->SetResultObserver(
+        [this](const EditorRenderResult& result) { results_.push_back(result); });
     coordinator_->SetActiveImageLoadRequest(1);
   }
 
   std::shared_ptr<RecordingScheduler>      scheduler_;
+  /// Each result that the coordinator published, in order.
+  std::vector<EditorRenderResult>          results_;
   std::unique_ptr<EditorRenderCoordinator> coordinator_;
 };
 
@@ -144,7 +148,7 @@ TEST_F(EditorRenderCoordinatorTest, SameQualitySlotSubmitReplacesPriorPending) {
   EXPECT_EQ(coordinator_->pending_count(), 1u);
 
   bool saw_replaced = false;
-  for (const auto& result : coordinator_->results()) {
+  for (const auto& result : results_) {
     if (result.kind == EditorRenderResultKind::Replaced &&
         result.request_id == pending_old.request_id) {
       saw_replaced = true;
@@ -294,7 +298,7 @@ TEST_F(EditorRenderCoordinatorTest, CancellationTokenStopsAnInflightRequestAndSt
   EXPECT_EQ(coordinator_->pending_count(), 0u);
 
   int cancellation_results = 0;
-  for (const auto& result : coordinator_->results()) {
+  for (const auto& result : results_) {
     if (result.request_id == inflight.request_id &&
         result.kind == EditorRenderResultKind::Cancelled) {
       ++cancellation_results;
@@ -410,7 +414,7 @@ TEST_F(EditorRenderCoordinatorTest, BlockingCompletionPublishesOneFrameReadyResu
   coordinator_->NotifySchedulerCompleted(accepted.request_id, true);
 
   std::vector<EditorRenderResultKind> kinds;
-  for (const auto& r : coordinator_->results()) {
+  for (const auto& r : results_) {
     if (r.request_id == accepted.request_id) {
       kinds.push_back(r.kind);
     }
@@ -428,7 +432,7 @@ TEST_F(EditorRenderCoordinatorTest, IgnoresDuplicateBlockingCompletion) {
   coordinator_->NotifySchedulerCompleted(accepted.request_id, true);
 
   int ready = 0;
-  for (const auto& r : coordinator_->results()) {
+  for (const auto& r : results_) {
     if (r.request_id != accepted.request_id) {
       continue;
     }
@@ -457,7 +461,7 @@ TEST_F(EditorRenderCoordinatorTest, CancelInflightStartsUnrelatedPendingRequest)
 
   // Only one cancel result for the inflight request.
   int cancel_count = 0;
-  for (const auto& r : coordinator_->results()) {
+  for (const auto& r : results_) {
     if (r.request_id == inflight.request_id && r.kind == EditorRenderResultKind::Cancelled) {
       ++cancel_count;
     }
@@ -465,7 +469,7 @@ TEST_F(EditorRenderCoordinatorTest, CancelInflightStartsUnrelatedPendingRequest)
   EXPECT_EQ(cancel_count, 1);
   // Late completion after cancel is ignored.
   coordinator_->NotifySchedulerCompleted(inflight.request_id, true);
-  for (const auto& r : coordinator_->results()) {
+  for (const auto& r : results_) {
     if (r.request_id == inflight.request_id) {
       EXPECT_NE(r.kind, EditorRenderResultKind::FrameReady);
     }
@@ -489,7 +493,7 @@ TEST_F(EditorRenderCoordinatorTest,
   EXPECT_FALSE(coordinator_->has_inflight());
 
   int cancelled = 0;
-  for (const auto& r : coordinator_->results()) {
+  for (const auto& r : results_) {
     if (r.kind == EditorRenderResultKind::Cancelled) {
       ++cancelled;
     }
@@ -539,7 +543,7 @@ TEST_F(EditorRenderCoordinatorTest, ForwardScheduleCompletionDrivesFrameReadyWit
   EXPECT_FALSE(coordinator_->has_inflight());
 
   int ready = 0;
-  for (const auto& r : coordinator_->results()) {
+  for (const auto& r : results_) {
     if (r.kind == EditorRenderResultKind::FrameReady && r.request_id == accepted.request_id) {
       ++ready;
     }
@@ -674,7 +678,7 @@ TEST_F(EditorRenderCoordinatorTest, BurstOfReplaceableIntentsKeepsNewestInteract
   EXPECT_EQ(coordinator_->pending_count(), 1u);
 
   int replaced = 0;
-  for (const auto& r : coordinator_->results()) {
+  for (const auto& r : results_) {
     if (r.kind == EditorRenderResultKind::Replaced) {
       ++replaced;
     }
@@ -872,7 +876,7 @@ TEST_F(EditorRenderCoordinatorTest, RegionTargetsAndTheEditorDetailEachKeepOnePe
   EXPECT_EQ(coordinator_->pending_count(), 3u);
 
   std::vector<std::uint64_t> replaced;
-  for (const auto& result : coordinator_->results()) {
+  for (const auto& result : results_) {
     if (result.kind == EditorRenderResultKind::Replaced) {
       replaced.push_back(result.request_id);
     }
@@ -979,7 +983,7 @@ TEST_F(EditorRenderCoordinatorTest, ImageSwitchCancelsTheRegionRequestsOfThePrev
   coordinator_->SetActiveImageLoadRequest(2);
 
   std::vector<std::uint64_t> cancelled;
-  for (const auto& result : coordinator_->results()) {
+  for (const auto& result : results_) {
     if (result.kind == EditorRenderResultKind::Cancelled) {
       cancelled.push_back(result.request_id);
     }
@@ -1006,7 +1010,7 @@ TEST_F(EditorRenderCoordinatorTest, ClosedRegionTargetLosesItsRequestsAndTheOthe
   coordinator_->CancelRegionTarget(7);
 
   std::vector<std::uint64_t> cancelled;
-  for (const auto& result : coordinator_->results()) {
+  for (const auto& result : results_) {
     if (result.kind == EditorRenderResultKind::Cancelled) {
       cancelled.push_back(result.request_id);
     }
@@ -1022,8 +1026,7 @@ TEST_F(EditorRenderCoordinatorTest, ClosedRegionTargetLosesItsRequestsAndTheOthe
   coordinator_->NotifySchedulerCompleted(running_a.request_id, false, "cancelled");
   EXPECT_EQ(coordinator_->last_scheduled_request_id(), waiting_b.request_id);
   // The return of the cancelled render publishes no second result for it.
-  const auto results = coordinator_->results();
-  EXPECT_EQ(std::count_if(results.begin(), results.end(),
+  EXPECT_EQ(std::count_if(results_.begin(), results_.end(),
                           [&](const EditorRenderResult& result) {
                             return result.request_id == running_a.request_id &&
                                    (result.kind == EditorRenderResultKind::Cancelled ||

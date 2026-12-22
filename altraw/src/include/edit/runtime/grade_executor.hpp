@@ -388,8 +388,9 @@ class GradeExecutor {
    *
    * Uploads @p offsets and zero counts, then Ops::DispatchCurveInputHistogram evaluates the
    * adjustments of those slots on the pixels of the sample grid (CurveInputHistogramSampleStep)
-   * and adds the bins. With RecordsCurveInputMap it also writes the values of the samples to the
-   * workspace value CurveInputMapId and sets @p histogram.map. @p scene is the Grade input with
+   * and adds the bins. With RecordsCurveInputMap and @p histogram.with_map it also writes the
+   * values of the samples to the workspace value CurveInputMapId and sets @p histogram.map.
+   * @p scene is the Grade input with
    * the Basic Tone offsets, or the output of the Local Laplacian stage with no offsets. The Grade
    * parameters must be uploaded. Changes no image and no result.
    */
@@ -415,14 +416,17 @@ class GradeExecutor {
     const auto height = Ops::BindingHeight(device, scene);
     const auto step   = CurveInputHistogramSampleStep(width, height);
     if constexpr (RecordsCurveInputMap<Ops>) {
-      const auto shape = CurveInputMapShapeOf(width, height);
-      auto&      map   = EnsureValueBuffer(
-          device, CurveInputMapId(grade.Id()),
-          std::max<std::size_t>(CurveInputMapBytes(shape), sizeof(std::uint32_t)));
+      typename Ops::Backend::Buffer* map = nullptr;
+      if (histogram.with_map) {
+        const auto shape = CurveInputMapShapeOf(width, height);
+        map              = &EnsureValueBuffer(
+            device, CurveInputMapId(grade.Id()),
+            std::max<std::size_t>(CurveInputMapBytes(shape), sizeof(std::uint32_t)));
+        histogram.map = shape;
+      }
       Ops::DispatchCurveInputHistogram(device, scene, order,
                                        static_cast<std::uint32_t>(offsets.size()), counts, map,
                                        width, height, step);
-      histogram.map = shape;
     } else {
       Ops::DispatchCurveInputHistogram(device, scene, order,
                                        static_cast<std::uint32_t>(offsets.size()), counts, width,

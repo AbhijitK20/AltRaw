@@ -49,14 +49,9 @@ struct LlfSample {
     float beta_;
     float beta;
   };
-  union {
-    float alpha_;
-    float alpha;
-  };
 
-  constexpr LlfSample(float gamma_value = 0.0f, float target_value = 0.0f, float beta_value = 1.0f,
-                      float alpha_value = 1.0f)
-      : gamma_(gamma_value), target_(target_value), beta_(beta_value), alpha_(alpha_value) {}
+  constexpr LlfSample(float gamma_value = 0.0f, float target_value = 0.0f, float beta_value = 1.0f)
+      : gamma_(gamma_value), target_(target_value), beta_(beta_value) {}
 };
 
 struct MaskDimensions {
@@ -155,11 +150,6 @@ inline auto EstimatePyramidBytes(int width, int height, float radius, std::size_
     h = std::max(1, (h + 1) / 2);
   }
   return total;
-}
-
-/** @brief Peak transient bytes for source, remap A/B, and result pyramids. */
-inline auto EstimateLlfTransientBytes(int width, int height, std::size_t alignment) -> std::size_t {
-  return 4U * EstimatePyramidBytes(width, height, kPyramidRadius, alignment);
 }
 
 inline auto SigmaR(float shadow_amount, float highlight_amount) -> float {
@@ -292,24 +282,34 @@ inline auto ApplyReferenceCurve(float reference_l, float shadow_amount, float hi
   return reference_l + delta_ev * kAcesccCodePerEv;
 }
 
-inline auto DetailAlpha(float reference_l, float shadow_amount, float highlight_amount) -> float {
-  (void)reference_l;
-  (void)shadow_amount;
-  (void)highlight_amount;
-  return 1.0f;
-}
-
 inline auto ToneBeta(float reference_l, float shadow_amount, float highlight_amount) -> float {
   const float lo = ApplyReferenceCurve(reference_l - kToneBetaEps, shadow_amount, highlight_amount);
   const float hi = ApplyReferenceCurve(reference_l + kToneBetaEps, shadow_amount, highlight_amount);
   return std::clamp((hi - lo) / (2.0f * kToneBetaEps), kToneBetaMin, kToneBetaMax);
 }
 
-inline auto BuildSamples(float shadow_amount, float highlight_amount) -> std::vector<LlfSample> {
-  const float sigma_r     = SigmaR(shadow_amount, highlight_amount);
+/** @brief Samples of the remap for one range sigma; their gammas have equal steps. */
+inline auto SampleCount(float sigma_r) -> int {
   const float sample_step = std::max(sigma_r * kGammaStepScale, kMinSampleStep);
-  const int   sample_count =
-      std::max(2, static_cast<int>(std::ceil((kGammaMaxL - kGammaMinL) / sample_step)) + 1);
+  return std::max(2, static_cast<int>(std::ceil((kGammaMaxL - kGammaMinL) / sample_step)) + 1);
+}
+
+/**
+ * @brief Peak transient bytes: the source pyramid, level 0 of the result, and one plane for each
+ *        sample at each level above 0.
+ */
+inline auto EstimateLlfTransientBytes(int width, int height, std::size_t alignment) -> std::size_t {
+  const auto        dims   = ComputeMaskDimensions(width, height, kReferenceMaskMaxLongEdge);
+  const std::size_t level0 = AlignUpBytes(
+      static_cast<std::size_t>(dims.width) * static_cast<std::size_t>(dims.height) * sizeof(float),
+      alignment);
+  const std::size_t pyramid = EstimatePyramidBytes(width, height, kPyramidRadius, alignment);
+  return pyramid + level0 +
+         static_cast<std::size_t>(SampleCount(SigmaR(0.0f, 0.0f))) * (pyramid - level0);
+}
+
+inline auto BuildSamples(float shadow_amount, float highlight_amount) -> std::vector<LlfSample> {
+  const int              sample_count = SampleCount(SigmaR(shadow_amount, highlight_amount));
   std::vector<LlfSample> samples;
   samples.reserve(static_cast<size_t>(sample_count));
   for (int i = 0; i < sample_count; ++i) {
@@ -317,8 +317,7 @@ inline auto BuildSamples(float shadow_amount, float highlight_amount) -> std::ve
         sample_count == 1 ? 0.0f : static_cast<float>(i) / static_cast<float>(sample_count - 1);
     const float gamma = Lerp(kGammaMinL, kGammaMaxL, t);
     samples.push_back({gamma, ApplyReferenceCurve(gamma, shadow_amount, highlight_amount),
-                       ToneBeta(gamma, shadow_amount, highlight_amount),
-                       DetailAlpha(gamma, shadow_amount, highlight_amount)});
+                       ToneBeta(gamma, shadow_amount, highlight_amount)});
   }
   return samples;
 }

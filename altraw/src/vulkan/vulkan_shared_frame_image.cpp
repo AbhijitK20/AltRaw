@@ -49,7 +49,7 @@ auto FrameImageCreateInfo(std::uint32_t width, std::uint32_t height, const void*
   info.sType       = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
   info.pNext       = external;
   info.imageType   = VK_IMAGE_TYPE_2D;
-  info.format      = VK_FORMAT_R32G32B32A32_SFLOAT;
+  info.format      = kFrameImageFormat;
   info.extent      = {width, height, 1};
   info.mipLevels   = 1;
   info.arrayLayers = 1;

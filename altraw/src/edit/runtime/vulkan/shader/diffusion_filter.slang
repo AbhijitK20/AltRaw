@@ -7,15 +7,19 @@
 //
 // A scene is a cached RGBA32F storage image or a scene-work member (an RGBA32F row-major buffer):
 // a kernel reads or writes the buffer when its address is not 0, else the image of its binding.
-// The pyramid levels and the scatter image are RGBA32F storage images. Texel `i` covers
-// [i, i + 1); every read clamps to the edge (the OpenCL sampler CLK_ADDRESS_CLAMP_TO_EDGE).
+// The pyramid levels and the scatter image are RGBA16F storage images: the scatter is a smooth
+// glow. Texel `i` covers [i, i + 1); every read clamps to the edge.
 
 #include "color/color_encoding_math.h"
 
 [[vk::binding(0, 0)]] [vk::image_format("rgba32f")] RWTexture2D<float4> scene_image;
 [[vk::binding(1, 0)]] [vk::image_format("rgba32f")] RWTexture2D<float4> output_image;
-[[vk::binding(2, 0)]] [vk::image_format("rgba32f")] RWTexture2D<float4> coarse_image;
-[[vk::binding(3, 0)]] [vk::image_format("rgba32f")] RWTexture2D<float4> level_image;
+[[vk::binding(2, 0)]] [vk::image_format("rgba16f")] RWTexture2D<float4> coarse_image;
+[[vk::binding(3, 0)]] [vk::image_format("rgba16f")] RWTexture2D<float4> level_image;
+[[vk::binding(4, 0)]] [vk::image_format("rgba16f")] RWTexture2D<float4> scatter_output_image;
+
+// The largest value of an RGBA16F texel.
+static const float kHalfMax = 65504.0f;
 
 // DecodePushConstants: 24 bytes.
 struct DecodePushConstants {
@@ -72,6 +76,12 @@ struct MixPushConstants {
 
 static float4* Float4At(uint64_t address) { return (float4*)address; }
 
+// The float nearest to @p value with the 10 mantissa bits of a half float. A device may truncate
+// when it stores a float to an RGBA16F image, and the levels would add up that loss.
+static float4 RoundToHalf(float4 value) {
+  return asfloat((asuint(value) + 0x1000u) & 0xffffe000u);
+}
+
 static float2 DiffusionTransform(float m0, float m1, float m2, float m3, float m4, float m5,
                                  float x, float y) {
   return float2(m0 * x + m1 * y + m2, m3 * x + m4 * y + m5);
@@ -95,25 +105,6 @@ static float4 CoarseFetch(int width, int height, int x, int y) {
   x = min(max(x, 0), width - 1);
   y = min(max(y, 0), height - 1);
   return coarse_image[uint2(uint(x), uint(y))];
-}
-
-// Bilinear sample of coarse_image with clamp-to-edge addressing (DiffusionBilinear).
-static float4 CoarseBilinear(int width, int height, float px, float py) {
-  const float  fx     = px - 0.5f;
-  const float  fy     = py - 0.5f;
-  const float  x0     = floor(fx);
-  const float  y0     = floor(fy);
-  const float  ax     = fx - x0;
-  const float  ay     = fy - y0;
-  const int    ix     = int(x0);
-  const int    iy     = int(y0);
-  const float4 a      = CoarseFetch(width, height, ix, iy);
-  const float4 b      = CoarseFetch(width, height, ix + 1, iy);
-  const float4 c      = CoarseFetch(width, height, ix, iy + 1);
-  const float4 d      = CoarseFetch(width, height, ix + 1, iy + 1);
-  const float4 top    = a * (1.0f - ax) + b * ax;
-  const float4 bottom = c * (1.0f - ax) + d * ax;
-  return top * (1.0f - ay) + bottom * ay;
 }
 
 // Bilinear sample of the ACEScc scene, decoded to linear AP1 per tap before interpolation.
@@ -224,12 +215,15 @@ void diffusion_filter_reduce_boost(uint3 id: SV_DispatchThreadID,
       sum += DiffusionBoostHighlights(linear, push.gain, push.low, push.high);
     }
   }
-  const float inv          = step * step;
-  output_image[id.xy]      = float4(sum.x * inv, sum.y * inv, sum.z * inv, 1.0f);
+  scatter_output_image[id.xy] =
+      RoundToHalf(float4(min(sum * (step * step), float3(kHalfMax)), 1.0f));
 }
 
 // The 13-tap downsample (Jimenez, SIGGRAPH 2014) of coarse_image (the finer level) into
-// output_image. Destination texel `x` spans source [2x, 2x + 2).
+// scatter_output_image. Destination texel `x` spans source [2x, 2x + 2). Each bilinear tap lies on
+// a texel corner and averages 2 x 2 texels, so the 13 taps are the sum of two separable filters
+// over 6 x 6 texels: (1 1 2 2 1 1) / 8 for the center, the edges, and the corners, with the weight
+// 1/2, and (0 1 1 1 1 0) / 4 for the inner taps, with the weight 1/2.
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void diffusion_filter_downsample(uint3 id: SV_DispatchThreadID,
@@ -239,22 +233,27 @@ void diffusion_filter_downsample(uint3 id: SV_DispatchThreadID,
   if (x >= push.dst_width || y >= push.dst_height) {
     return;
   }
-  const int    w       = push.src_width;
-  const int    h       = push.src_height;
-  const float  cx      = 2.0f * (float(x) + 0.5f);
-  const float  cy      = 2.0f * (float(y) + 0.5f);
-  const float4 center  = CoarseBilinear(w, h, cx, cy);
-  const float4 corners = CoarseBilinear(w, h, cx - 2.0f, cy - 2.0f) +
-                         CoarseBilinear(w, h, cx + 2.0f, cy - 2.0f) +
-                         CoarseBilinear(w, h, cx - 2.0f, cy + 2.0f) +
-                         CoarseBilinear(w, h, cx + 2.0f, cy + 2.0f);
-  const float4 edges   = CoarseBilinear(w, h, cx, cy - 2.0f) + CoarseBilinear(w, h, cx - 2.0f, cy) +
-                         CoarseBilinear(w, h, cx + 2.0f, cy) + CoarseBilinear(w, h, cx, cy + 2.0f);
-  const float4 inner   = CoarseBilinear(w, h, cx - 1.0f, cy - 1.0f) +
-                         CoarseBilinear(w, h, cx + 1.0f, cy - 1.0f) +
-                         CoarseBilinear(w, h, cx - 1.0f, cy + 1.0f) +
-                         CoarseBilinear(w, h, cx + 1.0f, cy + 1.0f);
-  output_image[id.xy] = center * 0.125f + corners * 0.03125f + edges * 0.0625f + inner * 0.125f;
+  float4 outer = float4(0.0f);
+  float4 inner = float4(0.0f);
+  for (int j = 0; j < 6; ++j) {
+    float4     row_outer = float4(0.0f);
+    float4     row_inner = float4(0.0f);
+    for (int i = 0; i < 6; ++i) {
+      const float4 value =
+          CoarseFetch(push.src_width, push.src_height, 2 * x - 2 + i, 2 * y - 2 + j);
+      row_outer += value * (i == 2 || i == 3 ? 0.25f : 0.125f);
+      row_inner += value * (i == 0 || i == 5 ? 0.0f : 0.25f);
+    }
+    outer += row_outer * (j == 2 || j == 3 ? 0.25f : 0.125f);
+    inner += row_inner * (j == 0 || j == 5 ? 0.0f : 0.25f);
+  }
+  scatter_output_image[id.xy] = RoundToHalf((outer + inner) * 0.5f);
+}
+
+// The weight of texel @p index (0 to 3) of the tent (1 2 1) / 4 over bilinear taps at the
+// fraction @p a.
+static float TentWeight(int index, float a) {
+  return 0.25f * (index == 0 ? 1.0f - a : (index == 1 ? 2.0f - a : (index == 2 ? 1.0f + a : a)));
 }
 
 // output = level_weight * level + coarse_weight * tent_upsample(coarse) at the level extent.
@@ -267,20 +266,23 @@ void diffusion_filter_upsample_accumulate(uint3 id: SV_DispatchThreadID,
   if (x >= push.width || y >= push.height) {
     return;
   }
-  const int    w       = push.coarse_width;
-  const int    h       = push.coarse_height;
-  const float  cx      = (float(x) + 0.5f) * 0.5f;
-  const float  cy      = (float(y) + 0.5f) * 0.5f;
-  const float4 center  = CoarseBilinear(w, h, cx, cy);
-  const float4 edges   = CoarseBilinear(w, h, cx - 1.0f, cy) + CoarseBilinear(w, h, cx + 1.0f, cy) +
-                         CoarseBilinear(w, h, cx, cy - 1.0f) + CoarseBilinear(w, h, cx, cy + 1.0f);
-  const float4 corners = CoarseBilinear(w, h, cx - 1.0f, cy - 1.0f) +
-                         CoarseBilinear(w, h, cx + 1.0f, cy - 1.0f) +
-                         CoarseBilinear(w, h, cx - 1.0f, cy + 1.0f) +
-                         CoarseBilinear(w, h, cx + 1.0f, cy + 1.0f);
-  const float4 tent    = (center * 4.0f + edges * 2.0f + corners) * (1.0f / 16.0f);
-  const float4 own     = level_image[id.xy];
-  output_image[id.xy]  = own * push.level_weight + tent * push.coarse_weight;
+  // The texel center lies at (x + 0.5) / 2 of the coarser level: the fraction of its bilinear read
+  // is 0.75 for an even and 0.25 for an odd coordinate. The nine taps read 4 x 4 texels.
+  const int   first_x = ((x - 1) >> 1) - 1;
+  const int   first_y = ((y - 1) >> 1) - 1;
+  const float ax      = (x & 1) == 0 ? 0.75f : 0.25f;
+  const float ay      = (y & 1) == 0 ? 0.75f : 0.25f;
+  float4      tent    = float4(0.0f);
+  for (int j = 0; j < 4; ++j) {
+    float4 row = float4(0.0f);
+    for (int i = 0; i < 4; ++i) {
+      row += CoarseFetch(push.coarse_width, push.coarse_height, first_x + i, first_y + j) *
+             TentWeight(i, ax);
+    }
+    tent += row * TentWeight(j, ay);
+  }
+  scatter_output_image[id.xy] =
+      RoundToHalf(level_image[id.xy] * push.level_weight + tent * push.coarse_weight);
 }
 
 // out = T * ((1 - s) * I + s * B); B is the scatter image (coarse_image) at the reference

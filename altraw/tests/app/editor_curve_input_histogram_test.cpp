@@ -25,6 +25,9 @@ using namespace coverage_preview_test;
 class UnusedHistogramSink final : public ICurveInputHistogramSink {
  public:
   void PublishCurveInputHistogram(CurveInputHistogram /*histogram*/) override {}
+  auto ReadsMapOfDragFrames() const -> bool override { return reads_map_of_drag_frames; }
+
+  bool reads_map_of_drag_frames = true;
 };
 
 class EditorCurveInputHistogramTest : public EditorMaskCoveragePreviewTest {
@@ -39,10 +42,12 @@ class EditorCurveInputHistogramTest : public EditorMaskCoveragePreviewTest {
     (void)service_->HideCurveInputHistogram();
     Drain();
   }
-  /// Route one Interactive frame and return the histogram request of the newest scheduled request.
-  auto RequestOfNextFrame() -> std::optional<CurveInputHistogramRequest> {
+  /// Route one frame for @p reason and return the histogram request of the newest scheduled
+  /// request.
+  auto RequestOfNextFrame(EditorRenderReason reason = EditorRenderReason::ScopeRefresh)
+      -> std::optional<CurveInputHistogramRequest> {
     const auto before = scheduler_->scheduled.size();
-    (void)service_->RequestViewChange(EditorRenderReason::ScopeRefresh, std::nullopt);
+    (void)service_->RequestViewChange(reason, std::nullopt);
     CompleteFrames();
     EXPECT_GT(scheduler_->scheduled.size(), before) << "no frame was routed";
     return scheduler_->scheduled.empty()
@@ -87,6 +92,26 @@ TEST_F(EditorCurveInputHistogramTest, ShowRoutesOneQualityRenderAndEveryFrameCar
   Hide();
   EXPECT_EQ(scheduler_->scheduled.size(), before_hide);
   EXPECT_FALSE(RequestOfNextFrame().has_value());
+}
+
+TEST_F(EditorCurveInputHistogramTest, OnlyTheFramesOfADragLeaveOutAMapThatTheReceiverDoesNotRead) {
+  OpenInteractive();
+  const auto sink                = std::make_shared<UnusedHistogramSink>();
+  sink->reads_map_of_drag_frames = false;
+  (void)Show(GradeId(), sink);
+  CompleteFrames();
+
+  const auto map_of = [this](EditorRenderReason reason) {
+    const auto request = RequestOfNextFrame(reason);
+    return request.has_value() ? std::optional<bool>(request->with_map) : std::nullopt;
+  };
+  EXPECT_EQ(map_of(EditorRenderReason::InteractiveAdjustment), false);
+  EXPECT_EQ(map_of(EditorRenderReason::SettledAdjustment), true);
+  // No settled frame follows this one.
+  EXPECT_EQ(map_of(EditorRenderReason::ScopeRefresh), true);
+
+  sink->reads_map_of_drag_frames = true;
+  EXPECT_EQ(map_of(EditorRenderReason::InteractiveAdjustment), true);
 }
 
 TEST_F(EditorCurveInputHistogramTest, ShowOfTheSameRequestRoutesNoSecondRender) {
