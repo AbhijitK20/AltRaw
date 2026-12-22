@@ -60,7 +60,7 @@ struct ExportRecipeOptions {
   double  dpi               = 300;
   QString file_name_pattern = QStringLiteral("{source}");
   /// `drt`: the output encoding of the DRT of each photo. Otherwise one of the SDR profiles of
-  /// ExportRecipeBuilder::HandoffOutputColors, which replaces that encoding for the pixels and
+  /// ExportRecipeBuilder::OutputColors(), which replaces that encoding for the pixels and
   /// the embedded ICC profile (ExportRecipe::output_color_).
   QString output_color      = QStringLiteral("drt");
 };
@@ -70,8 +70,6 @@ struct ExportRecipeOptions {
 /// fixed: ExportRecipeBuilder::HandoffExportOptions sets them. Stored under QSettings
 /// `export/handoffOptions`, apart from the export options (HP7).
 struct HandoffOptions {
-  /// One of ExportRecipeBuilder::HandoffOutputColors.
-  QString output_color     = QStringLiteral("display_p3");
   /// 8 or 16.
   int     bit_depth        = 16;
   /// NONE, LZW, or ZIP.
@@ -137,11 +135,9 @@ class ExportRecipeBuilder final : public QObject {
   [[nodiscard]] static auto TiffCompressions() -> QStringList;
   [[nodiscard]] static auto ResizeModes() -> QStringList;
   [[nodiscard]] static auto PrintUnits() -> QStringList;
-  /// `drt`, then HandoffOutputColors.
+  /// Per-photo DRT encoding followed by the explicit SDR export profiles.
   [[nodiscard]] static auto OutputColors() -> QStringList;
-  /// The SDR profiles of a handoff: `srgb`, `display_p3`, `adobe_rgb`, and `prophoto`.
-  [[nodiscard]] static auto HandoffOutputColors() -> QStringList;
-  /// The encoding of a profile of HandoffOutputColors at 100 nits (plan section 3.1). Nothing
+  /// The encoding of an explicit SDR profile at 100 nits. Nothing
   /// for `drt` and for an unknown id.
   [[nodiscard]] static auto OutputColorProfile(const QString& output_color)
       -> std::optional<ExportColorProfileConfig>;
@@ -200,8 +196,7 @@ class ExportRecipeBuilder final : public QObject {
   [[nodiscard]] static auto DefaultHandoffFolder() -> QString;
   /// Display P3, 16 bits, no compression, DefaultHandoffFolder, `{source}-AltRaw` (HP2, HD8).
   [[nodiscard]] static auto HandoffDefaults() -> HandoffOptions;
-  /// The first option of @p options that breaks a handoff rule: a profile of
-  /// HandoffOutputColors, 8 or 16 bits, a TIFF compression, and a valid file name pattern.
+  /// Validate bit depth, compression and naming. Color always follows the photo.
   [[nodiscard]] static auto ValidateHandoff(const HandoffOptions& options)
       -> std::optional<ExportRecipeError>;
   /// The export options of a handoff: TIFF, the original pixels, the embedded ICC profile, and

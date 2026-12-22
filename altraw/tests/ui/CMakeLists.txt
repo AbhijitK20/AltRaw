@@ -792,6 +792,7 @@ alcedo_register_test_target(ExportNamePatternTest ui)
 # Edit in Photoshop handoff export run with CI RAW files and the Vulkan render
 # (edit_in_photoshop_handoff_plan.md, HO1).
 def_ui_test(PhotoshopHandoffExportTest photoshop_handoff_export_test.cpp "ci_raw_flow")
+target_link_libraries(PhotoshopHandoffExportTest PRIVATE OpenImageIO::OpenImageIO ExportIccProfileResolver)
 alcedo_register_test_target(PhotoshopHandoffExportTest ui)
 
 def_ui_test(AdjustmentTransferDialogModelTest adjustment_transfer_dialog_model_test.cpp)

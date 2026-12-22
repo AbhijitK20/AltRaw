@@ -505,6 +505,7 @@ ApplicationWindow {
 
     // Library workspace UI state survives Loader teardown when routing to the editor.
     // LibraryWorkspace reads these on create and writes them back on destroy.
+    signal photoshopRequested(var targets)
     property bool libraryInspectorVisible: true
     property real libraryInspectorWidth: 300
     property int libraryGridZoomLevel: 4

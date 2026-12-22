@@ -5,11 +5,13 @@
 // the handoff export run of ImportExportHandler, started through ExportRecipeBuilder, with real
 // CI RAW files and the Vulkan render.
 
+#include <OpenImageIO/imageio.h>
 #include <gtest/gtest.h>
 
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QSettings>
 #include <QSignalSpy>
@@ -17,14 +19,18 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <vector>
 
+#include "app/photoshop_locator.hpp"
+#include "io/image/export_icc_profile_resolver.hpp"
 #include "support/drt_output_commit.hpp"
 #include "ui/album_backend_test_fixture.hpp"
 #include "ui/alcedo_main/album_backend/export_queue.hpp"
 #include "ui/alcedo_main/album_backend/export_recipe_builder.hpp"
+#include "ui/alcedo_main/album_backend/photoshop_handoff.hpp"
 
 namespace altraw::ui::test {
 namespace {
@@ -135,6 +141,73 @@ class PhotoshopHandoffExportTest : public ApplicationModuleHostTestFixture {
   QString       handoff_dir_;
 };
 
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+// Manual desktop check only. Keep the TIFF for inspection in the running Photoshop.
+TEST_F(PhotoshopHandoffExportTest, DISABLED_InstalledPhotoshopReceivesTheRenderedTiff) {
+  const QString destination = qEnvironmentVariable("ALTRAW_PHOTOSHOP_TEST_FOLDER");
+  ASSERT_TRUE(QDir::isAbsolutePath(destination));
+  ASSERT_TRUE(QDir(destination).exists());
+  const auto installations = PhotoshopLocator::Find();
+  ASSERT_FALSE(installations.isEmpty());
+  ApplicationModuleHost backend;
+  const auto            photos = ImportPhotos(backend, 1);
+  ASSERT_TRUE(photos.has_value());
+  auto* handoff = backend.photoshop();
+  ASSERT_TRUE(handoff->prepare());
+  EXPECT_EQ(handoff->ApplicationName(), installations.first().display_name);
+  auto values       = handoff->options();
+  values["out_dir"] = destination;
+  QSignalSpy errors(handoff, &PhotoshopHandoff::launchFailed);
+  QSignalSpy finished(backend.import_export(), &ImportExportHandler::HandoffExportFinished);
+  const auto refusal = handoff->start(values, QVariantList{photos->front().target});
+  ASSERT_TRUE(refusal.isEmpty()) << refusal.toStdString();
+  ASSERT_TRUE(finished.wait(600000));
+  const auto paths = finished.first().first().toStringList();
+  ASSERT_EQ(paths.size(), 1);
+  EXPECT_TRUE(QFileInfo(paths.front()).isAbsolute());
+  EXPECT_TRUE(QFileInfo::exists(paths.front()));
+  ProcessEvents(2000);
+  if (!errors.empty()) FAIL() << errors.first().first().toString().toStdString();
+}
+#endif
+
+#ifdef Q_OS_WIN
+TEST_F(PhotoshopHandoffExportTest, RemovedApplicationReportsItsPathAndKeepsTheWrittenTiff) {
+  ApplicationModuleHost backend;
+  const auto            photos = ImportPhotos(backend, 1);
+  if (!photos) GTEST_SKIP() << "CI RAW fixtures missing under TEST_IMG_PATH/ci_rawfiles";
+  auto* handoff     = backend.photoshop();
+  auto  values      = handoff->options();
+  values["out_dir"] = handoff_dir_;
+  const QVariantList targets{photos->front().target};
+  EXPECT_FALSE(handoff->start(values, targets).isEmpty());
+  EXPECT_FALSE(backend.import_export()->ExportInFlight());
+
+  const QString application = settings_dir_.filePath("Photoshop.exe");
+  QFile         file(application);
+  ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+  file.close();
+  QSettings{}.setValue("photoshop/application", application);
+  ASSERT_TRUE(handoff->prepare());
+  ASSERT_TRUE(file.remove());
+  QSignalSpy errors(handoff, &PhotoshopHandoff::launchFailed);
+  QSignalSpy notices(backend.error_records(), &ErrorRecordService::functionErrorReported);
+  QSignalSpy finished(backend.import_export(), &ImportExportHandler::HandoffExportFinished);
+  ASSERT_TRUE(handoff->start(values, targets).isEmpty());
+  ASSERT_TRUE(finished.wait(600000));
+  ASSERT_TRUE(QFileInfo::exists(HandoffFilePath(handoff_dir_, photos->front())));
+  ASSERT_EQ(errors.size(), 1);
+  const auto detail = errors.first().first().toString();
+  EXPECT_TRUE(detail.startsWith(application + "\n"));
+  EXPECT_GT(detail.size(), application.size() + 1);
+  ASSERT_EQ(notices.size(), 1);
+  EXPECT_EQ(notices.first().first().toString(), "Could not open the exported files in Photoshop");
+  EXPECT_EQ(handoff->options().value("out_dir").toString(), handoff_dir_);
+  EXPECT_EQ(RunHandoff(backend, targets).size(), 1);
+  EXPECT_EQ(errors.size(), 1);
+}
+#endif
+
 // HD6, HD8, HP5, HP7: the handoff writes `<source>-AltRaw.tif`, then `<source>-AltRaw (1).tif`
 // without changing the first file; the Export Queue, its run, its row states, and the last export
 // options do not change; the handoff options with the destination are stored.
@@ -177,6 +250,63 @@ TEST_F(PhotoshopHandoffExportTest, HandoffWritesSourceNamedTiffsAndLeavesTheExpo
   EXPECT_EQ(ExportRecipeBuilder::StoredHandoffOptions().out_dir, handoff_dir_);
 }
 
+TEST_F(PhotoshopHandoffExportTest, EachTiffEmbedsItsOwnCommittedDrtPrimariesAndCurve) {
+  ApplicationModuleHost backend;
+  const auto            photos = ImportPhotos(backend, 3);
+  if (!photos.has_value()) {
+    GTEST_SKIP() << "CI RAW fixtures missing under TEST_IMG_PATH/ci_rawfiles";
+  }
+  const auto& pipelines = backend.project()->handler().pipeline_service();
+  ASSERT_NE(pipelines, nullptr);
+  using ColorUtils::ColorSpace;
+  using ColorUtils::EOTF;
+  const auto commit = [&](const HandoffPhoto& photo, const char* space, const char* curve) {
+    altraw::test::CommitDrtOutputValue(
+        *pipelines, static_cast<sl_element_id_t>(photo.target.value("elementId").toUInt()),
+        {{"encoding_space", space}, {"encoding_eotf", curve}});
+  };
+  const auto& gamma = photos->at(0);
+  const auto& srgb  = photos->at(1);
+  const auto& p3    = photos->at(2);
+  commit(gamma, "rec709", "gamma_2_2");
+  commit(srgb, "rec709", "srgb_piecewise");
+  commit(p3, "p3_d65", "srgb_piecewise");
+  const QVariantList targets{gamma.target, srgb.target, p3.target};
+  const auto         profileLabels = [&](const QVariantList& selection) {
+    QStringList result;
+    for (const auto& profile : backend.photoshop()->colorProfiles(selection)) {
+      result.append(profile.toMap().value("text").toString());
+    }
+    return result;
+  };
+  const auto labels = profileLabels(targets);
+  EXPECT_EQ(labels, (QStringList{"Rec.709 / Gamma 2.2", "Rec.709 / sRGB", "P3-D65 / sRGB"}));
+  commit(srgb, "rec709", "gamma_2_2");
+  EXPECT_EQ(profileLabels({p3.target, srgb.target, gamma.target}),
+            (QStringList{"P3-D65 / sRGB", "Rec.709 / Gamma 2.2", "Rec.709 / Gamma 2.2"}));
+  commit(srgb, "rec709", "srgb_piecewise");
+  const auto files = RunHandoff(backend, targets);
+  ASSERT_EQ(files.size(), 3);
+  const auto check = [&](const HandoffPhoto& photo, ColorSpace space, EOTF curve) {
+    SCOPED_TRACE(photo.file_name.toStdString());
+    const auto path = HandoffFilePath(handoff_dir_, photo);
+    ASSERT_TRUE(files.contains(path));
+    auto input = OIIO::ImageInput::open(path.toStdString());
+    ASSERT_NE(input, nullptr);
+    const auto* profile = input->spec().find_attribute("ICCProfile");
+    ASSERT_NE(profile, nullptr);
+    const auto expected = ExportIccProfileResolver::ResolveIccProfileBytes(
+        {space, curve, ColorUtils::kSdrDisplayPeakNits});
+    ASSERT_FALSE(expected.empty());
+    ASSERT_EQ(profile->datasize(), expected.size());
+    const auto* bytes = static_cast<const uint8_t*>(profile->data());
+    EXPECT_TRUE(std::equal(expected.begin(), expected.end(), bytes));
+  };
+  check(gamma, ColorSpace::REC709, EOTF::GAMMA_2_2);
+  check(srgb, ColorSpace::REC709, EOTF::SRGB_PIECEWISE);
+  check(p3, ColorSpace::P3_D65, EOTF::SRGB_PIECEWISE);
+}
+
 // HP3, HP4, HD5: a photo whose committed DRT has PQ output is refused and named; the SDR photo of
 // the same handoff is written. A handoff of the HDR photo alone does not start.
 TEST_F(PhotoshopHandoffExportTest, HdrOutputPhotoIsRefusedByNameAndTheOtherPhotoIsWritten) {
@@ -193,6 +323,12 @@ TEST_F(PhotoshopHandoffExportTest, HdrOutputPhotoIsRefusedByNameAndTheOtherPhoto
   altraw::test::CommitDrtOutputValue(
       *pipelines, static_cast<sl_element_id_t>(hdr.target.value("elementId").toUInt()),
       {{"encoding_space", "rec2020"}, {"encoding_eotf", "st2084"}});
+
+  const auto profiles = backend.photoshop()->colorProfiles({hdr.target, sdr.target});
+  ASSERT_EQ(profiles.size(), 2);
+  EXPECT_EQ(profiles.first().toMap().value("text").toString(), "Rec.2020 / ST 2084 (PQ)");
+  EXPECT_TRUE(profiles.first().toMap().value("hdr").toBool());
+  EXPECT_FALSE(profiles.last().toMap().value("hdr").toBool());
 
   QSignalSpy        notices(backend.error_records(), &ErrorRecordService::functionErrorReported);
   const QStringList written = RunHandoff(backend, QVariantList{sdr.target, hdr.target});

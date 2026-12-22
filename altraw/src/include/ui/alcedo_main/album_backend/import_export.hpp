@@ -86,6 +86,8 @@ class ImportExportHandler final : public QObject {
   Q_PROPERTY(int importRawFailed READ ImportRawFailed NOTIFY ImportStateChanged)
   Q_PROPERTY(int importRawDuplicates READ ImportRawDuplicates NOTIFY ImportStateChanged)
   Q_PROPERTY(QString importStatus READ ImportStatus NOTIFY ImportStateChanged)
+  Q_PROPERTY(QString exportErrorSummary READ ExportErrorSummary NOTIFY ExportStateChanged)
+  Q_PROPERTY(bool exportRunIsHandoff READ ExportRunIsHandoff NOTIFY ExportStateChanged)
   Q_PROPERTY(bool exportInFlight READ ExportInFlight NOTIFY ExportStateChanged)
   Q_PROPERTY(QString exportStatus READ ExportStatus NOTIFY ExportStateChanged)
   Q_PROPERTY(QVariantMap exportItemStatuses READ ExportItemStatuses NOTIFY ExportStateChanged)
@@ -174,8 +176,8 @@ class ImportExportHandler final : public QObject {
    * @brief The export run of an Edit in Photoshop handoff (edit_in_photoshop_handoff_plan.md, HO1).
    *
    * A TIFF export of @p targetEntries to @p outputDirUrlOrPath at the original size with the
-   * metadata, the location, and the ICC profile; @p recipeOptions gives `outputColor` (a profile
-   * of ExportRecipeBuilder::HandoffOutputColors) and `fileNamePattern`. Each photo with an HDR
+   * metadata, location and ICC profile of each committed DRT encoding. Only the file name
+   * pattern is read from @p recipeOptions. Each photo with an HDR
    * source or with HDR output in its committed DRT is refused (HP3, HP4); one
    * ErrorCategory::HandoffHdrRefused record names them. The run publishes its status text and
    * counts like an export, but not ExportRunId, exportItemStatuses, or exportItemErrors, so the

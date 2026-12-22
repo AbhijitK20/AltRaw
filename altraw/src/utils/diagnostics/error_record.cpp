@@ -69,6 +69,8 @@ constexpr std::array kCategoryRows{
                 ErrorScope::Function, false},
     CategoryRow{ErrorCategory::ProjectRowsSkipped, "project_rows_skipped", ErrorScope::Function,
                 false},
+    CategoryRow{ErrorCategory::HandoffLaunchFailed, "handoff_launch_failed", ErrorScope::Function,
+                false},
     CategoryRow{ErrorCategory::HandoffHdrRefused, "handoff_hdr_refused", ErrorScope::Function,
                 false},
 };

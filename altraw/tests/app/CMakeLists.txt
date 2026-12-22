@@ -2,6 +2,12 @@
 set(ALCEDO_TEST_APP_ROOT "${ALCEDO_TEST_ROOT}/app")
 include("${ALCEDO_TEST_ROOT}/cmake/AlcedoTestRegistration.cmake")
 
+add_executable(PhotoshopLocatorTest ${ALCEDO_TEST_ROOT}/app/photoshop_locator_test.cpp)
+target_include_directories(PhotoshopLocatorTest PRIVATE ${ALCEDO_INCLUDE_DIR})
+target_link_libraries(PhotoshopLocatorTest PRIVATE PhotoshopLocator GTest::gtest_main)
+gtest_discover_tests(PhotoshopLocatorTest TEST_PREFIX "PhotoshopLocatorTest.")
+alcedo_register_test_target(PhotoshopLocatorTest app)
+
 add_executable(ProjectMaintenanceServiceTest ${ALCEDO_TEST_ROOT}/app/project_maintenance_service_test.cpp)
 target_include_directories(ProjectMaintenanceServiceTest PRIVATE ${ALCEDO_INCLUDE_DIR})
 target_link_libraries(ProjectMaintenanceServiceTest PRIVATE ProjectMaintenanceService GTest::gtest_main)

@@ -204,6 +204,8 @@ def_library(EditorPlotPane
 )
 
 add_library(AlbumBackendLib STATIC
+    "${ALCEDO_UI_SHELL_ROOT}/album_backend/photoshop_handoff.cpp"
+    "${ALCEDO_INCLUDE_ROOT}/ui/alcedo_main/album_backend/photoshop_handoff.hpp"
     "${ALCEDO_UI_SHELL_ROOT}/album_backend/project_maintenance_controller.cpp"
     "${ALCEDO_UI_SHELL_ROOT}/album_backend/project_maintenance_model.cpp"
     "${ALCEDO_INCLUDE_ROOT}/ui/alcedo_main/album_backend/project_maintenance_controller.hpp"
@@ -582,7 +584,7 @@ target_link_libraries(AlcedoQanGraph
 
 # The editor shell is QML-only. Widgets remains private to the album backend for
 # the native project and Nikon recovery file dialogs.
-target_link_libraries(AlbumBackendLib PRIVATE Qt6::Widgets)
+target_link_libraries(AlbumBackendLib PRIVATE Qt6::Widgets PhotoshopLocator)
 # LibraryTileLayer (#1550): the tile material and the icons of its marks.
 qt_add_shaders(AlbumBackendLib "library_tile_shaders"
     PREFIX
@@ -1005,6 +1007,8 @@ set(ALCEDO_MAIN_QML_FILES
     "${ALCEDO_UI_SHELL_ROOT}/qml/ShellSignals.qml"
     "${ALCEDO_UI_SHELL_ROOT}/qml/AppDialogs.qml"
     "${ALCEDO_UI_SHELL_ROOT}/qml/EditorCloseConfirmDialog.qml"
+    "${ALCEDO_UI_SHELL_ROOT}/qml/InspectorList.qml"
+    "${ALCEDO_UI_SHELL_ROOT}/qml/PhotoshopHandoffPanel.qml"
     "${ALCEDO_UI_SHELL_ROOT}/qml/ExportInspectorPanel.qml"
     "${ALCEDO_UI_SHELL_ROOT}/qml/ExportNamingEditor.qml"
     "${ALCEDO_UI_SHELL_ROOT}/qml/ExportPresetPicker.qml"

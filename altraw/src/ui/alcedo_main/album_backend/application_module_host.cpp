@@ -300,6 +300,9 @@ ApplicationModuleHost::ApplicationModuleHost(QObject* parent, LifecycleObserver 
   export_recipe_ = std::make_unique<ExportRecipeBuilder>(import_export_.get(), this);
   RecordConstruction("ExportRecipeBuilder", export_recipe_.get());
   export_recipe_->SetInteractionPolicy(interaction_policy_.get());
+  photoshop_ = std::make_unique<PhotoshopHandoff>(*import_export_, *export_recipe_,
+                                                   *error_records_, *library_, this);
+  RecordConstruction("PhotoshopHandoff", photoshop_.get());
   nikon_he_recovery_ = std::make_unique<NikonHeRecoveryController>(project_.get(), images_.get(),
                                                                    project_.get(), this);
   RecordConstruction("NikonHeRecoveryController", nikon_he_recovery_.get());
@@ -366,6 +369,7 @@ ApplicationModuleHost::ApplicationModuleHost(QObject* parent, LifecycleObserver 
                 }
                 // The host owns the library, so it is alive while this queued call runs.
                 library->NoteEditHistoryChanged(editor_session_ && editor_session_->active());
+                if (photoshop_) emit photoshop_->colorProfilesChanged();
                 if (auto thumbnails = library->project()->handler().thumbnail_service()) {
                   thumbnails->InvalidateThumbnail(element_id);
                 }
@@ -1220,6 +1224,7 @@ ApplicationModuleHost::~ApplicationModuleHost() {
   destroy(presets_, "PresetController");
   destroy(adjustment_transfer_, "AdjustmentTransferController");
   destroy(nikon_he_recovery_, "NikonHeRecoveryController");
+  destroy(photoshop_, "PhotoshopHandoff");
   destroy(export_recipe_, "ExportRecipeBuilder");
   destroy(export_queue_, "ExportQueue");
   destroy(import_export_, "ImportExportHandler");

@@ -108,7 +108,7 @@ ColumnLayout {
         selectByMouse: true
         activeFocusOnTab: true
         Accessible.name: qsTr("File name pattern")
-        font.family: appTheme.dataFontFamily
+        font.family: appTheme.uiFontFamily
         font.pixelSize: appTheme.fontSizeCaption
         color: appTheme.textColor
         background: Rectangle {
@@ -191,7 +191,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 text: root.previewName
                 color: root.patternValid ? appTheme.textColor : appTheme.dangerColor
-                font.family: appTheme.dataFontFamily
+                font.family: appTheme.uiFontFamily
                 font.pixelSize: appTheme.fontSizeCaption
                 wrapMode: Text.Wrap
             }

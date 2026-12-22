@@ -1199,6 +1199,66 @@
 </context>
 <context>
     <name>Alcedo</name>
+    <message>
+        <source>Edit in Photoshop is not available while an export runs.</source>
+        <translation>导出期间无法在 Photoshop 中编辑。</translation>
+    </message>
+    <message>
+        <source>No photo was opened in Photoshop: %1 HDR photo(s) were refused.</source>
+        <translation>未打开照片。Photoshop 无法接收这 %1 张 HDR 照片。</translation>
+    </message>
+    <message>
+        <source>Exporting %1 image(s). Refused %2 HDR photo(s).</source>
+        <translation>正在导出 %1 张照片，已跳过 %2 张 HDR 照片。</translation>
+    </message>
+    <message>
+        <source>Export complete. Written %1/%2 image(s), failed %3. Refused %4 HDR photo(s).</source>
+        <translation>导出完成。已写入 %1/%2 张，失败 %3 张，已跳过 %4 张 HDR 照片。</translation>
+    </message>
+    <message>
+        <source>Exporting %1 image(s)...</source>
+        <translation>正在导出 %1 张照片…</translation>
+    </message>
+    <message>
+        <source>Exporting... processed %1/%2, written %3, failed %4.</source>
+        <translation>正在导出。已处理 %1/%2 张，写入 %3 张，失败 %4 张。</translation>
+    </message>
+    <message>
+        <source>Export complete. Written %1/%2 image(s), failed %3.</source>
+        <translation>导出完成。已写入 %1/%2 张，失败 %3 张。</translation>
+    </message>
+    <message>
+        <source>Export complete: %1 ok, %2 failed</source>
+        <translation>导出完成。成功 %1 张，失败 %2 张。</translation>
+    </message>
+    <message>
+        <source>Export folder is invalid.</source>
+        <translation>导出目录无效。</translation>
+    </message>
+    <message>
+        <source>Export service is unavailable.</source>
+        <translation>导出服务不可用。</translation>
+    </message>
+    <message>
+        <source>Preparing export queue...</source>
+        <translation>正在准备导出队列…</translation>
+    </message>
+    <message>
+        <source>No export tasks were queued.</source>
+        <translation>没有可执行的导出任务。</translation>
+    </message>
+    <message>
+        <source>Exporting %1 image(s). Skipped %2 invalid item(s).</source>
+        <translation>正在导出 %1 张照片，已跳过 %2 个无效项目。</translation>
+    </message>
+    <message>
+        <source>Export complete. Written %1/%2 image(s), failed %3. Skipped %4 invalid item(s).</source>
+        <translation>导出完成。已写入 %1/%2 张，失败 %3 张，已跳过 %4 个无效项目。</translation>
+    </message>
+    <message>
+        <source>Could not open the exported files in Photoshop</source>
+        <translation>无法在 Photoshop 中打开导出的文件</translation>
+    </message>
     <message><source>Stack changed, but project save failed: %1</source><translation>堆叠已更改，但项目保存失败：%1</translation></message>
     <message><source>A photo stack command is running.</source><translation>正在执行照片堆叠操作。</translation></message>
     <message><source>Save pending photo stack changes or explicitly close the project with Discard before replacing it.</source><translation>替换项目前，请保存待保存的照片堆叠更改，或明确选择放弃更改并关闭项目。</translation></message>
@@ -2439,6 +2499,10 @@ AltRaw 改用 %2。</translation>
 </context>
 <context>
     <name>AppDialogs</name>
+    <message>
+        <source>Edit in Photoshop...</source>
+        <translation>在 Photoshop 中编辑…</translation>
+    </message>
     <message>
         <source>Apply Preset...</source>
         <translation>应用预设...</translation>
@@ -7811,6 +7875,10 @@ Refresh the library afterwards; they are listed under the User category. Import 
 <context>
     <name>InspectorPanel</name>
     <message>
+        <source>Close Photoshop tab</source>
+        <translation>关闭 Photoshop 标签页</translation>
+    </message>
+    <message>
         <location filename="../qml/InspectorPanel.qml" line="+127"/>
         <source>Album</source>
         <translation>相册</translation>
@@ -11883,6 +11951,76 @@ The verified backup was restored and reopened.</source>
     <message>
         <source>Source changed since import</source>
         <translation>源文件在导入后已更改</translation>
+    </message>
+</context>
+<context>
+    <name>altraw::ui::PhotoshopHandoff</name>
+    <message>
+        <source>Pipeline service unavailable</source>
+        <translation>处理管线服务不可用</translation>
+    </message>
+    <message>
+        <source>Photoshop was not found at %1.</source>
+        <translation>在 %1 中找不到 Photoshop。</translation>
+    </message>
+    <message>
+        <source>Choose Photoshop</source>
+        <translation>选择 Photoshop 应用程序</translation>
+    </message>
+</context>
+<context>
+    <name>PhotoshopHandoffPanel</name>
+    <message>
+        <source>Color profile</source>
+        <translation>颜色配置文件</translation>
+    </message>
+    <message>
+        <source>%1 photos</source>
+        <translation>%1 张照片</translation>
+    </message>
+    <message>
+        <source>Change Photoshop application</source>
+        <translation>更改 Photoshop 应用程序</translation>
+    </message>
+    <message>
+        <source>Bit depth</source>
+        <translation>位深</translation>
+    </message>
+    <message>
+        <source>8 Bit</source>
+        <translation>8 位</translation>
+    </message>
+    <message>
+        <source>16 Bit</source>
+        <translation>16 位</translation>
+    </message>
+    <message>
+        <source>TIFF compression</source>
+        <translation>TIFF 压缩</translation>
+    </message>
+    <message>
+        <source>None</source>
+        <translation>无</translation>
+    </message>
+    <message>
+        <source>Destination</source>
+        <translation>保存位置</translation>
+    </message>
+    <message>
+        <source>Choose destination folder</source>
+        <translation>选择保存位置</translation>
+    </message>
+    <message>
+        <source>File name</source>
+        <translation>文件名</translation>
+    </message>
+    <message>
+        <source>Open in Photoshop</source>
+        <translation>在 Photoshop 中打开</translation>
+    </message>
+    <message>
+        <source>Could not open the files in Photoshop.</source>
+        <translation>无法在 Photoshop 中打开文件。</translation>
     </message>
 </context>
 </TS>

@@ -280,7 +280,16 @@ Item {
         currentCollectionId: Number(appModules.folders.currentFolderId)
         addToEnabled: Number(root.imageActionsController.menuClickedItem.elementId) > 0
         stackMenuActions: stackActions.actions
-        actions: root.filmstripDiscardActions().concat(root.mountedPhotoActions()).concat([
+        readonly property var photoshopActions: root.imageActionsController.menuOrigin === "library"
+                && (Qt.platform.os === "windows" || Qt.platform.os === "osx"
+                    || Qt.platform.os === "macos")
+            ? [{
+                id: "edit-in-photoshop",
+                label: qsTr("Edit in Photoshop..."),
+                enabled: addToEnabled && !appModules.importExport.exportInFlight
+                         && appModules.interactionPolicy.canChangeStateAsUser
+            }] : []
+        actions: photoshopActions.concat(root.filmstripDiscardActions(), root.mountedPhotoActions(), [
             {
                 id: "copy-adjustments",
                 label: qsTr("Copy Adjustments"),
@@ -318,6 +327,12 @@ Item {
             imageContextMenuObj.close()
             if (actionId.indexOf("stack-") === 0) {
                 stackActions.request(actionId)
+                return
+            }
+            if (actionId === "edit-in-photoshop") {
+                const targets = root.imageActionsController.resolveMenuTargets()
+                if (targets.length && appModules.photoshop.prepare())
+                    host.photoshopRequested(targets)
                 return
             }
             if (actionId === "discard-edit") {

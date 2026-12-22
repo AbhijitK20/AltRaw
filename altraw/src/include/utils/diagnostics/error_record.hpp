@@ -84,6 +84,7 @@ enum class ErrorCategory : std::uint8_t {
   ProjectRowsSkipped,
   /// Edit in Photoshop: HDR photos of a handoff are not exported; the detail lists them (#1642).
   HandoffHdrRefused,
+  HandoffLaunchFailed,
 };
 
 /// The part of the application that an error stops. The scope selects the display position.

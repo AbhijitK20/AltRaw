@@ -173,12 +173,8 @@ auto ExportRecipeBuilder::PrintUnits() -> QStringList {
 }
 
 auto ExportRecipeBuilder::OutputColors() -> QStringList {
-  return QStringList{kDrtOutputColor} + HandoffOutputColors();
-}
-
-auto ExportRecipeBuilder::HandoffOutputColors() -> QStringList {
-  return {QStringLiteral("srgb"), QStringLiteral("display_p3"), QStringLiteral("adobe_rgb"),
-          QStringLiteral("prophoto")};
+  return {kDrtOutputColor, QStringLiteral("srgb"), QStringLiteral("display_p3"),
+          QStringLiteral("adobe_rgb"), QStringLiteral("prophoto")};
 }
 
 auto ExportRecipeBuilder::OutputColorProfile(const QString& output_color)
@@ -638,9 +634,6 @@ auto ExportRecipeBuilder::HandoffDefaults() -> HandoffOptions {
 
 auto ExportRecipeBuilder::ValidateHandoff(const HandoffOptions& options)
     -> std::optional<ExportRecipeError> {
-  if (!HandoffOutputColors().contains(options.output_color)) {
-    return EnumError(QStringLiteral("output_color"), HandoffOutputColors());
-  }
   if (options.bit_depth != 8 && options.bit_depth != 16) {
     return ExportRecipeError{QStringLiteral("bit_depth"),
                              QStringLiteral("bit_depth must be one of: 8, 16")};
@@ -663,7 +656,7 @@ auto ExportRecipeBuilder::HandoffExportOptions(const HandoffOptions& options)
       options.out_dir.trimmed().isEmpty() ? DefaultHandoffFolder() : options.out_dir;
   export_options.subfolder_enabled = false;
   export_options.file_name_pattern = options.file_name_pattern;
-  export_options.output_color      = options.output_color;
+  export_options.output_color      = kDrtOutputColor;
   return export_options;
 }
 
@@ -672,7 +665,6 @@ auto ExportRecipeBuilder::HandoffFromVariantMap(const QVariantMap& values) -> Ha
   const auto     text    = [&values](const char* key, QString* target) {
     if (values.contains(key)) *target = values.value(key).toString();
   };
-  text("output_color", &options.output_color);
   if (values.contains("bit_depth")) options.bit_depth = values.value("bit_depth").toInt();
   text("tiff_compression", &options.tiff_compression);
   text("out_dir", &options.out_dir);
@@ -681,8 +673,7 @@ auto ExportRecipeBuilder::HandoffFromVariantMap(const QVariantMap& values) -> Ha
 }
 
 auto ExportRecipeBuilder::HandoffToVariantMap(const HandoffOptions& options) -> QVariantMap {
-  return QVariantMap{{"output_color", options.output_color},
-                     {"bit_depth", options.bit_depth},
+  return QVariantMap{{"bit_depth", options.bit_depth},
                      {"tiff_compression", options.tiff_compression},
                      {"out_dir", options.out_dir},
                      {"file_name_pattern", options.file_name_pattern}};

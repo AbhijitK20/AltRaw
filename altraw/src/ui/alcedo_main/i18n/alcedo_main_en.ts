@@ -1031,6 +1031,66 @@
 </context>
 <context>
     <name>Alcedo</name>
+    <message>
+        <source>Edit in Photoshop is not available while an export runs.</source>
+        <translation>Edit in Photoshop is not available while an export runs.</translation>
+    </message>
+    <message>
+        <source>No photo was opened in Photoshop: %1 HDR photo(s) were refused.</source>
+        <translation>No photo was opened in Photoshop: %1 HDR photo(s) were refused.</translation>
+    </message>
+    <message>
+        <source>Exporting %1 image(s). Refused %2 HDR photo(s).</source>
+        <translation>Exporting %1 image(s). Refused %2 HDR photo(s).</translation>
+    </message>
+    <message>
+        <source>Export complete. Written %1/%2 image(s), failed %3. Refused %4 HDR photo(s).</source>
+        <translation>Export complete. Written %1/%2 image(s), failed %3. Refused %4 HDR photo(s).</translation>
+    </message>
+    <message>
+        <source>Exporting %1 image(s)...</source>
+        <translation>Exporting %1 image(s)...</translation>
+    </message>
+    <message>
+        <source>Exporting... processed %1/%2, written %3, failed %4.</source>
+        <translation>Exporting... processed %1/%2, written %3, failed %4.</translation>
+    </message>
+    <message>
+        <source>Export complete. Written %1/%2 image(s), failed %3.</source>
+        <translation>Export complete. Written %1/%2 image(s), failed %3.</translation>
+    </message>
+    <message>
+        <source>Export complete: %1 ok, %2 failed</source>
+        <translation>Export complete: %1 ok, %2 failed</translation>
+    </message>
+    <message>
+        <source>Export folder is invalid.</source>
+        <translation>Export folder is invalid.</translation>
+    </message>
+    <message>
+        <source>Export service is unavailable.</source>
+        <translation>Export service is unavailable.</translation>
+    </message>
+    <message>
+        <source>Preparing export queue...</source>
+        <translation>Preparing export queue...</translation>
+    </message>
+    <message>
+        <source>No export tasks were queued.</source>
+        <translation>No export tasks were queued.</translation>
+    </message>
+    <message>
+        <source>Exporting %1 image(s). Skipped %2 invalid item(s).</source>
+        <translation>Exporting %1 image(s). Skipped %2 invalid item(s).</translation>
+    </message>
+    <message>
+        <source>Export complete. Written %1/%2 image(s), failed %3. Skipped %4 invalid item(s).</source>
+        <translation>Export complete. Written %1/%2 image(s), failed %3. Skipped %4 invalid item(s).</translation>
+    </message>
+    <message>
+        <source>Could not open the exported files in Photoshop</source>
+        <translation>Could not open the exported files in Photoshop</translation>
+    </message>
     <message><source>Stack changed, but project save failed: %1</source><translation>Stack changed, but project save failed: %1</translation></message>
     <message><source>A photo stack command is running.</source><translation>A photo stack command is running.</translation></message>
     <message><source>Save pending photo stack changes or explicitly close the project with Discard before replacing it.</source><translation>Save pending photo stack changes or explicitly close the project with Discard before replacing it.</translation></message>
@@ -1591,6 +1651,10 @@ AltRaw uses %2 instead.</translation>
 </context>
 <context>
     <name>AppDialogs</name>
+    <message>
+        <source>Edit in Photoshop...</source>
+        <translation>Edit in Photoshop...</translation>
+    </message>
     <message>
         <location filename="../qml/AppDialogs.qml" line="+39"/>
         <source>Select Images</source>
@@ -5062,6 +5126,10 @@ Original source files on disk will be kept.</source>
 <context>
     <name>InspectorPanel</name>
     <message>
+        <source>Close Photoshop tab</source>
+        <translation>Close Photoshop tab</translation>
+    </message>
+    <message>
         <location filename="../qml/InspectorPanel.qml" line="+127"/>
         <source>Album</source>
         <translation>Album</translation>
@@ -7584,6 +7652,76 @@ The verified backup was restored and reopened.</translation>
     <message>
         <source>Source changed since import</source>
         <translation>Source changed since import</translation>
+    </message>
+</context>
+<context>
+    <name>altraw::ui::PhotoshopHandoff</name>
+    <message>
+        <source>Pipeline service unavailable</source>
+        <translation>Pipeline service unavailable</translation>
+    </message>
+    <message>
+        <source>Photoshop was not found at %1.</source>
+        <translation>Photoshop was not found at %1.</translation>
+    </message>
+    <message>
+        <source>Choose Photoshop</source>
+        <translation>Choose Photoshop</translation>
+    </message>
+</context>
+<context>
+    <name>PhotoshopHandoffPanel</name>
+    <message>
+        <source>Color profile</source>
+        <translation>Color profile</translation>
+    </message>
+    <message>
+        <source>%1 photos</source>
+        <translation>%1 photos</translation>
+    </message>
+    <message>
+        <source>Change Photoshop application</source>
+        <translation>Change Photoshop application</translation>
+    </message>
+    <message>
+        <source>Bit depth</source>
+        <translation>Bit depth</translation>
+    </message>
+    <message>
+        <source>8 Bit</source>
+        <translation>8 Bit</translation>
+    </message>
+    <message>
+        <source>16 Bit</source>
+        <translation>16 Bit</translation>
+    </message>
+    <message>
+        <source>TIFF compression</source>
+        <translation>TIFF compression</translation>
+    </message>
+    <message>
+        <source>None</source>
+        <translation>None</translation>
+    </message>
+    <message>
+        <source>Destination</source>
+        <translation>Destination</translation>
+    </message>
+    <message>
+        <source>Choose destination folder</source>
+        <translation>Choose destination folder</translation>
+    </message>
+    <message>
+        <source>File name</source>
+        <translation>File name</translation>
+    </message>
+    <message>
+        <source>Open in Photoshop</source>
+        <translation>Open in Photoshop</translation>
+    </message>
+    <message>
+        <source>Could not open the files in Photoshop.</source>
+        <translation>Could not open the files in Photoshop.</translation>
     </message>
 </context>
 </TS>

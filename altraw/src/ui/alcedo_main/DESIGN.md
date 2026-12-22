@@ -81,6 +81,28 @@ on `uiFontFamily`. Active Version is outline-only (1 px text-color border); no
 
 ## UI copy composition
 
+### Inspector actions and file names
+
+- Prefer the shared SVG action button for commands. Give each action a translated
+  accessible name and tooltip. Keep visible text for field names, values, choices
+  and errors. Omit explanatory paragraphs and repeated headings.
+- Use the UI body or caption style with `uiFontFamily` for folder paths, file names,
+  naming patterns and previews. Wrap long paths. Reserve monospace for technical
+  details such as raw error text.
+
+Only the Library photo context menu adds the temporary Photoshop tab. Use Tabler’s
+brand-adobe-photoshop SVG and inline close icon. Album, Image and Export remain available. Switching tabs
+preserves edits. Closing the active temporary tab returns to the last permanent tab.
+Match the Album and Image inspector headers with a 24 px top margin. Use
+headlineFontFamily (Manrope) with tabular figures for the source file name, selection
+count and application name. Show the committed DRT primaries and transfer curve as read-only values in the color
+profile row above bit depth. For multiple photos show the count in the header and a scrollable list in the same
+position. Keep one entry per photo in selection order, including repeated pairs. Show
+the file name at left and DRT values at right in InspectorList, shared with the export
+queue. Use muted text for both fields on HDR rows. Do not append a status label. Keep the full label on the primary Open in
+Photoshop button. Use SVG actions to close the tab and choose the application or folder. Use one
+inline text field for the file name with a fixed .tif suffix. Omit the field picker.
+
 ### Hard ban: `xx · xx` labels
 
 Do not join independent names, values, counts, modes, or states with a centered

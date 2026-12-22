@@ -672,13 +672,13 @@ auto ImportExportHandler::StartHandoffExportForTargets(const QString& outputDirU
     return PL_TEXT("Edit in Photoshop is not available while an export runs.").Render();
   }
   // The fixed options of a handoff (plan section 3.2): the original pixels, the metadata with the
-  // location, and the embedded profile. Only the output color and the name come from the caller.
+  // location, and the embedded profile. Each photo keeps its committed DRT encoding.
   QVariantMap handoff_recipe{
       {QStringLiteral("includeMetadata"), true},
       {QStringLiteral("embedIccProfile"), true},
       {QStringLiteral("includeGps"), true},
       {QStringLiteral("resizeMode"), QStringLiteral("original")},
-      {QStringLiteral("outputColor"), recipeOptions.value(QStringLiteral("outputColor"))},
+      {QStringLiteral("outputColor"), QStringLiteral("drt")},
       {QStringLiteral("refuseHdrOutput"), true}};
   if (recipeOptions.contains(QStringLiteral("fileNamePattern"))) {
     handoff_recipe.insert(QStringLiteral("fileNamePattern"),
