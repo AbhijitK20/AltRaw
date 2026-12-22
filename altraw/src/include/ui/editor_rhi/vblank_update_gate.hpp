@@ -15,11 +15,9 @@ namespace altraw::editor_rhi {
 /// synchronization. The GUI thread then loses most of each display period: pointer steps and
 /// preview requests wait with it, and frame periods alternate between short and long.
 ///
-/// This gate gives a Vulkan window the Direct3D behaviour. Its update request timer has no idle
-/// time, and each update request is held until the next vertical blank of the monitor that shows
-/// the window. The window presents with synchronization (swap interval 1), which cannot tear. When
-/// a frame had to wait for a swapchain image, the next update request is held for one more
-/// vertical blank, so that the display empties the queue and the later frames do not wait.
+/// This gate gives a Vulkan window the Direct3D behaviour. The window presents without a wait
+/// (swap interval 0), its update request timer has no idle time, and each update request is held
+/// until the next vertical blank of the monitor that shows the window.
 ///
 /// Call before the window is shown. The gate is a child object of the window.
 void InstallVblankUpdateGate(QQuickWindow* window);

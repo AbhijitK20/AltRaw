@@ -94,7 +94,7 @@ The plan author made these decisions. Each one agrees with A1 to A7.
 | B3 | The kernel language is Slang. The build compiles each kernel group to SPIR-V with `slangc`. VX1 confirmed this decision (section 9.1). | Slang includes the shared math headers, `film_print_math.h` included, with a macro layer of 28 lines. GLSL has no pointer syntax and cannot include that header. One Slang source can also give Metal Shading Language. |
 | B4 | The minimum is Vulkan 1.3. | Vulkan 1.3 includes dynamic rendering, synchronization2, and maintenance4 in the core. The two devices of the development computer report 1.4. |
 | B5 | Alcedo creates the `VkInstance` and two `VkDevice` objects on one `VkPhysicalDevice`: the display device and the pipeline device. Qt Quick receives the display device through `QQuickGraphicsDevice::fromDeviceObjects`. A frame image is allocated on the pipeline device with Win32 external memory and imported into the display device (zero copy). VX2 changed this decision from one device (section 9.2). | Qt calls `vkDeviceWaitIdle` on its device at each swapchain resize, before `beforeFrameBegin`. That call needs exclusive access to every queue of the device, so a pipeline queue on the same device races with it: the validation layer reports it with a second queue and with the queue mutex, and a run without the mutex crashed. On a second device Qt's call touches no pipeline queue. A device with one queue (Iris Xe) also needs no mutex, because each device gets its own `VkQueue`. One physical device keeps one memory heap and one budget. |
-| B6 | There is one editor pairing for Vulkan: Vulkan pipeline with Qt Quick Vulkan. A pairing of Vulkan compute with Direct3D 11 or OpenGL does not exist. | A mixed pairing brings back an interop API. |
+| B6 | There is one editor pairing for Vulkan: Vulkan pipeline with Qt Quick Vulkan. A pairing of Vulkan compute with Direct3D 11 or OpenGL does not exist. | A mixed pairing brings back an interop API. This was not measured; [#1653](https://github.com/zidage/AltRaw/issues/1653) measures a Direct3D display (2026-12-21). |
 | B7 | Before VK18, the Vulkan backend is available to tests, export, thumbnails, and `alcedo-cli` only. These paths use the explicit host download that the current backends also have. | The display change is the only step that is not additive. It comes after all passes are equal. |
 | B8 | A Vulkan failure reports the real error. It does not select CUDA, OpenCL, or a host path. One exception (A8, user 2026-11-29): at the start of the application or the headless host, a saved or default Vulkan choice uses OpenCL when the Vulkan context cannot be created, and the log and the Settings page show the Vulkan error. `--editor-backend=vulkan` and a render failure keep the rule. VK22 removes the exception. | `AGENTS.md`, "No fallback without explicit authorization"; the exception is the authorization of A8. |
 | B9 | A Vulkan pass is complete when a test renders one input on Vulkan and on OpenCL and the difference is in the tolerance of the matching OpenCL test. The input has the value range of the input of that OpenCL test: a developed RAW image, or a synthetic image in the same range. | OpenCL is the backend that tests select through Auto. The comparison uses rendered values and a tolerance. It stores no expected pixels. VX1: an input with channel spreads of 4.4 stops gives differences above the grade tolerance between OpenCL on NVIDIA and OpenCL on Intel too (section 9.1). |
@@ -5668,8 +5668,8 @@ Two controls confirm the cause (pan case, same computer):
 (`vblank_update_gate.cpp`) gives the Vulkan window the Direct3D form: swap interval 0 (Qt presents
 without a wait), `QT_QPA_UPDATE_IDLE_TIME=0`, and an event filter that holds each
 `QEvent::UpdateRequest` until `IDXGIOutput::WaitForVBlank` of the monitor of the window returns.
-`ALCEDO_VULKAN_VBLANK_UPDATES=0` gives the swapchain pacing back for measurements. The swap interval
-is 1 from 2026-12-21 (section 9.7).
+`ALCEDO_VULKAN_VBLANK_UPDATES=0` gives the swapchain pacing back for measurements.
+Section 9.7 shows that these presents have no synchronization on the screen.
 
 | Case (Vulkan, RTX 3080) | Swapchain pacing | Update requests at the vertical blank | Direct3D 11 |
 | --- | --- | --- | --- |
@@ -6248,25 +6248,29 @@ the mailbox mode in a window as "Composed: Copy with GPU GDI". This copy has no 
 with DWM, so it can tear, and DWM drops each frame that it does not read in time. The Intel driver
 has only the immediate and the FIFO modes, so swap interval 0 selects the immediate mode there.
 
-- The window presents with swap interval 1 (FIFO), which PresentMon reports as "Composed: Flip".
-- FIFO alone locked the GUI thread for 17 to 50 ms when the queue was full. The update request
-  after such a wait is held for one more vertical blank, which empties the queue.
 - The client area of the maximized window is the work area. Before, it was 13 pixels larger on each
   side and reached the adjacent monitor. An empty Qt window with this overhang on the side of a
   240 Hz monitor showed 44 changes for each second, and 59 without it.
 
+A trial used swap interval 1 (FIFO, "Composed: Flip") and held the update request for one more
+vertical blank after a wait for a full queue. FIFO alone locked the GUI thread for 17 to 50 ms.
 PresentMon 2.6.1, two alternating runs, the same photo and display, one or two pans for each run:
 
-| Value | Before | After |
+| Value | Swap interval 0 | Trial |
 | --- | --- | --- |
 | Pan: frames on the screen for each second | 47.8 to 51.5 | 50.0 to 53.7 |
 | Exposure drag: frames on the screen for each second | 50.2; 51.6 | 57.8; 51.5 |
 | Dropped frames in a recording of about 160 frames | 20 to 28 | 0 to 3 |
 | Pan: present to screen, median | 31.9 to 32.1 ms | 33.0 to 48.2 ms |
 
-DWM limits the rest. On this computer (4K at 60 Hz on the NVIDIA GPU, 1440p at 240 Hz on the Intel
-GPU) DWM composed 27 to 33 frames for each second on the 4K display while AltRaw did not run, and
-its load changes with the other windows. A comparison of two builds must alternate the runs.
+The trial is not in the code. It treats an effect of the change of 2026-11-29, which treats an
+effect of the Vulkan display, and it adds latency. Issue
+[#1653](https://github.com/zidage/AltRaw/issues/1653) has the history of these changes and the
+work that replaces them: a Direct3D display for the Vulkan pipeline on Windows, measured first.
+
+DWM is a limit of its own. On this computer (4K at 60 Hz on the NVIDIA GPU, 1440p at 240 Hz on
+the Intel GPU) DWM composed 27 to 33 frames for each second on the 4K display while AltRaw did not
+run, and its load changes with the other windows. A comparison of two builds must alternate the runs.
 
 **Export split.** `FullResolutionExportStaysInTheSubmissionBudget`, debug build, 6 processes: the
 largest submission of the first export was 5.8 to 6.5 ms (before: 7.8 to 29.1 ms in 12 processes).
@@ -6404,7 +6408,6 @@ Remaining defects or unavailable platforms:
 | Host copy floor | Smallest estimate of a host upload or download | 0.1 ms per MiB | phase VK17 (a 1 MiB probe measured 0.004 ms) |
 | Band growth | Units of a key in one submission relative to its largest measured band | 4 times | phase VK17; section 9.7 (one submission, not one band) |
 | Half-float rounding | Bits that a kernel rounds to the nearest before a store to an RGBA16F scatter image | 13 mantissa bits | section 9.7 (the NVIDIA driver truncates) |
-| Full queue wait | Wait in `beginFrame` that shows a full swapchain queue; the next update request is held for one more vertical blank | 2 ms | section 9.7 |
 | Halation workgroup | Texels along and across the blur | 32; 8 | section 9.7 |
 | Slowdown limit | Largest factor of measured over estimated time applied to the estimates | 4 | phase VK17 |
 | Upload band | Unit of a banded upload; an upload up to this size is one command | 1 MiB | phase VK17 |

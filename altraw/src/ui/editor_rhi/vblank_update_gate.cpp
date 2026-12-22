@@ -14,8 +14,6 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <QSurfaceFormat>
-#include <atomic>
-#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -24,9 +22,6 @@ namespace altraw::editor_rhi {
 namespace {
 
 using Microsoft::WRL::ComPtr;
-
-/// A wait in beginFrame above this time means that the swapchain has no free image.
-constexpr std::chrono::milliseconds kFullQueueWait{2};
 
 /// The DXGI output that shows a monitor; null when no adapter reports it.
 auto FindOutput(HMONITOR monitor) -> ComPtr<IDXGIOutput> {
@@ -52,18 +47,6 @@ class VblankUpdateGate final : public QObject {
  public:
   explicit VblankUpdateGate(QQuickWindow* window) : QObject(window), window_(window) {
     window_->installEventFilter(this);
-    // Both signals come from the render thread, before and after the wait for a swapchain image.
-    connect(
-        window_, &QQuickWindow::beforeFrameBegin, this,
-        [this] { frame_begin_ = std::chrono::steady_clock::now(); }, Qt::DirectConnection);
-    connect(
-        window_, &QQuickWindow::beforeSynchronizing, this,
-        [this] {
-          if (std::chrono::steady_clock::now() - frame_begin_ > kFullQueueWait) {
-            queue_full_ = true;
-          }
-        },
-        Qt::DirectConnection);
     thread_ = std::thread([this] { Run(); });
   }
 
@@ -89,9 +72,6 @@ class VblankUpdateGate final : public QObject {
         // The native window can change (QWindow::destroy and create), so it is read each time.
         hwnd_  = reinterpret_cast<HWND>(window_->winId());
         armed_ = true;
-        // One period without a frame lets the display take a frame from the full queue. Without
-        // it, each later frame waits for an image while the GUI thread is locked.
-        vertical_blanks_ = queue_full_.exchange(false) ? 2 : 1;
       }
       wake_.notify_all();
     }
@@ -115,29 +95,25 @@ class VblankUpdateGate final : public QObject {
     HMONITOR            monitor = nullptr;
     ComPtr<IDXGIOutput> output;
     for (;;) {
-      HWND hwnd            = nullptr;
-      int  vertical_blanks = 1;
+      HWND hwnd = nullptr;
       {
         std::unique_lock lock(mutex_);
         wake_.wait(lock, [this] { return armed_ || stop_; });
         if (stop_) {
           return;
         }
-        armed_          = false;
-        hwnd            = hwnd_;
-        vertical_blanks = vertical_blanks_;
+        armed_ = false;
+        hwnd   = hwnd_;
       }
       const HMONITOR current = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
       if (current != monitor || !output) {
         monitor = current;
         output  = FindOutput(monitor);
       }
-      for (int blank = 0; blank < vertical_blanks; ++blank) {
-        if (!output || FAILED(output->WaitForVBlank())) {
-          // A monitor that sleeps or was removed has no vertical blank: one 60 Hz period instead.
-          output.Reset();
-          Sleep(16);
-        }
+      if (!output || FAILED(output->WaitForVBlank())) {
+        // A monitor that sleeps or was removed has no vertical blank: one 60 Hz period instead.
+        output.Reset();
+        Sleep(16);
       }
       QMetaObject::invokeMethod(this, [this] { Deliver(); }, Qt::QueuedConnection);
     }
@@ -148,17 +124,11 @@ class VblankUpdateGate final : public QObject {
   bool                    held_       = false;
   bool                    delivering_ = false;
 
-  /// Render thread: the start of the present frame, before its wait for a swapchain image.
-  std::chrono::steady_clock::time_point frame_begin_{};
-  /// Set by the render thread, taken by the GUI thread.
-  std::atomic<bool>       queue_full_{false};
-
   std::mutex              mutex_;
   std::condition_variable wake_;
   bool                    armed_ = false;
   bool                    stop_  = false;
   HWND                    hwnd_  = nullptr;
-  int                     vertical_blanks_ = 1;
   std::thread             thread_;
 };
 
@@ -176,11 +146,10 @@ void InstallVblankUpdateGate(QQuickWindow* window) {
   if (!window) {
     return;
   }
-  // Swap interval 1: a synchronized present (FIFO), which each driver has. With swap interval 0
-  // the NVIDIA driver copies the frames to the window without synchronization, which tears and
-  // drops frames, and the Intel driver has only the immediate mode, which also tears.
+  // Swap interval 0: Qt presents with a mode that does not wait (mailbox where the driver has
+  // it), so beginFrame returns at once and the gate alone sets the frame rate.
   QSurfaceFormat format = window->requestedFormat();
-  format.setSwapInterval(1);
+  format.setSwapInterval(0);
   window->setFormat(format);
   new VblankUpdateGate(window);
 }
