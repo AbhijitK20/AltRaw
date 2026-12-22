@@ -216,7 +216,8 @@ For QML work, read the skill `alcedo-qml-ui`.
   Quick shows the Vulkan frames with Metal through metal-cpp. The last release with the CUDA,
   OpenCL, and Metal backends is the build constant `kLastMultiBackendReleaseUrl`
   (`alcedo_version.hpp`).
-- **SIMD**: the MSVC build uses `/arch:AVX` (debug) and `/arch:AVX2` (release).
+- **SIMD**: Debug and Release use the default MSVC x64 instruction set (SSE2) for the application
+  and bundled libraries. Optional SIMD code must check CPU support before it runs.
 - **Packages**: Windows packages come from vcpkg; macOS packages come from Homebrew.
 
 ## Related documents
