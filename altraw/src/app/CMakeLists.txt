@@ -758,7 +758,7 @@ def_library(EditorSerialFrameAdmission
     SOURCES
         "${ALCEDO_APP_ROOT}/editor_serial_frame_admission.cpp"
         "${ALCEDO_INCLUDE_ROOT}/app/editor_serial_frame_admission.hpp"
-        "${ALCEDO_INCLUDE_ROOT}/app/editor_interactive_pacing.hpp"
+        "${ALCEDO_INCLUDE_ROOT}/app/editor_display_frame_clock.hpp"
         "${ALCEDO_INCLUDE_ROOT}/app/editor_monotonic_clock.hpp"
 )
 

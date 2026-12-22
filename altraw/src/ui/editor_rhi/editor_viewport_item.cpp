@@ -20,6 +20,7 @@
 
 #include "ui/edit_viewer/color_manager.hpp"
 #include "ui/editor_rhi/direct_frame_sink.hpp"
+#include "ui/editor_rhi/display_frame_clock.hpp"
 #include "ui/editor_rhi/editor_interaction_controller.hpp"
 #include "ui/editor_rhi/editor_viewport_renderer.hpp"
 #include "utils/diagnostics/app_logging.hpp"
@@ -491,10 +492,13 @@ void EditorViewportItem::refreshPresentationAvailability() {
 void EditorViewportItem::requestPresentUpdateOnGuiThread() {
   // Worker threads must not call QQuickItem::update() directly.
   auto request = [this] {
-    // QQuickItem already coalesces update requests and schedules the window
-    // frame. Do not also call QWindow::requestUpdate(): that path waits for
-    // vsync and can add a full display period after a Ready frame arrives.
+    // QQuickItem already coalesces update requests and schedules the window frame. The update
+    // request of Qt reaches the display frame clock at the next vertical blank, which can be too
+    // late for the next window frame. This one asks the clock at once.
     update();
+    if (const auto clock = DisplayFrameClockOf(attached_window_)) {
+      clock->RequestWindowFrame();
+    }
     diag::NoteRenderE2eGuiUpdate();
   };
   if (thread() == QThread::currentThread()) {

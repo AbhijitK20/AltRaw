@@ -822,6 +822,15 @@ target_link_libraries(EditorRhiBackendTypesTest PRIVATE
 alcedo_ui_gtest_discover_tests(EditorRhiBackendTypesTest TEST_PREFIX "EditorRhiBackendTypesTest.")
 alcedo_register_test_target(EditorRhiBackendTypesTest ui)
 
+# The start times of the window frames and of the renders on one display (#1653, phase P3).
+add_executable(DisplayFrameScheduleTest
+    ${ALCEDO_TEST_ROOT}/ui/display_frame_schedule_test.cpp
+)
+target_include_directories(DisplayFrameScheduleTest PUBLIC ${ALCEDO_INCLUDE_DIR})
+target_link_libraries(DisplayFrameScheduleTest PRIVATE GTest::gtest_main)
+alcedo_ui_gtest_discover_tests(DisplayFrameScheduleTest TEST_PREFIX "DisplayFrameScheduleTest.")
+alcedo_register_test_target(DisplayFrameScheduleTest ui)
+
 # The Vulkan start check in a child process (#1302): the evaluation, the saved pass, a failure that
 # stores nothing (#1409), the removal of the start override (#1409) and the session marker (#1410)
 # of older versions, and the child run with a shell child.

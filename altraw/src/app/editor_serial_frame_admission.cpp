@@ -14,14 +14,13 @@ void EditorSerialFrameAdmission::SetClock(std::shared_ptr<IEditorMonotonicClock>
   clock_ = clock ? std::move(clock) : std::make_shared<SteadyEditorMonotonicClock>();
 }
 
-void EditorSerialFrameAdmission::SetDeadlineHandler(DeadlineHandler handler) {
-  std::scoped_lock lock(deadline_handler_mutex_);
-  deadline_handler_ = std::move(handler);
+void EditorSerialFrameAdmission::SetDisplayFrameClock(
+    std::shared_ptr<IEditorDisplayFrameClock> display_clock) {
+  display_clock_ = std::move(display_clock);
 }
 
-auto EditorSerialFrameAdmission::DeadlineHandlerSnapshot() const -> DeadlineHandler {
-  std::scoped_lock lock(deadline_handler_mutex_);
-  return deadline_handler_;
+void EditorSerialFrameAdmission::SetRenderStartHandler(std::function<void()> handler) {
+  render_start_handler_ = std::move(handler);
 }
 
 auto EditorSerialFrameAdmission::NowNs() const -> std::int64_t {
@@ -33,24 +32,26 @@ auto EditorSerialFrameAdmission::TryBeginCycle(bool interactive) -> bool {
     return false;
   }
   if (interactive) {
-    const auto wait_ns = pacing_.InteractiveWaitNs(NowNs());
-    if (wait_ns > 0) {
-      last_deadline_delay_ns_ = wait_ns;
-      if (const auto handler = DeadlineHandlerSnapshot()) {
-        handler(wait_ns);
+    if (display_clock_ && !render_start_ready_) {
+      if (!render_start_requested_) {
+        render_start_requested_ = true;
+        display_clock_->RequestRenderStart(render_durations_.Get(), render_start_handler_);
       }
       return false;
     }
+    render_start_ready_ = false;
+    interactive_start_times_ns_.push_back(NowNs());
   }
   holding_ownership_    = true;
   cycle_is_interactive_ = interactive;
   inflight_request_id_  = 0;
-  if (interactive) {
-    const auto now = NowNs();
-    pacing_.NoteInteractiveStart(now);
-    interactive_start_times_ns_.push_back(now);
-  }
   return true;
+}
+
+void EditorSerialFrameAdmission::NoteRenderStart() {
+  render_start_requested_ = false;
+  render_start_ready_     = true;
+  last_render_start_ns_   = NowNs();
 }
 
 void EditorSerialFrameAdmission::NoteScheduledRequest(std::uint64_t request_id) {
@@ -61,12 +62,8 @@ void EditorSerialFrameAdmission::AbortCycle() {
   if (!holding_ownership_) {
     return;
   }
-  if (cycle_is_interactive_) {
-    pacing_.CancelInteractiveStart();
-  }
-  holding_ownership_    = false;
-  cycle_is_interactive_ = false;
-  inflight_request_id_  = 0;
+  render_start_ready_ = render_start_ready_ || cycle_is_interactive_;
+  ReleaseCycle();
 }
 
 auto EditorSerialFrameAdmission::CompleteIfMatches(std::uint64_t request_id, bool published_frame)
@@ -77,37 +74,21 @@ auto EditorSerialFrameAdmission::CompleteIfMatches(std::uint64_t request_id, boo
   if (inflight_request_id_ == 0 || request_id != inflight_request_id_) {
     return false;
   }
-  const auto now         = NowNs();
-  const bool interactive = cycle_is_interactive_;
-  holding_ownership_     = false;
-  cycle_is_interactive_  = false;
-  inflight_request_id_   = 0;
-  if (interactive && published_frame) {
-    pacing_.NoteInteractiveComplete(now);
-    interactive_complete_times_ns_.push_back(now);
-  } else {
-    pacing_.ResetAfterNonInteractive();
+  if (cycle_is_interactive_) {
+    if (published_frame) {
+      render_durations_.Note(NowNs() - interactive_start_times_ns_.back());
+    } else {
+      render_start_ready_ = true;
+    }
   }
+  ReleaseCycle();
   return true;
 }
 
-void EditorSerialFrameAdmission::ResetPacingAfterNonInteractiveWork() {
-  pacing_.ResetAfterNonInteractive();
-}
-
-auto EditorSerialFrameAdmission::InteractiveWaitNs() const -> std::int64_t {
-  return pacing_.InteractiveWaitNs(NowNs());
-}
-
-void EditorSerialFrameAdmission::RequestInteractiveDeadlineIfNeeded() {
-  const auto wait_ns = InteractiveWaitNs();
-  if (wait_ns <= 0 || holding_ownership_) {
-    return;
-  }
-  last_deadline_delay_ns_ = wait_ns;
-  if (const auto handler = DeadlineHandlerSnapshot()) {
-    handler(wait_ns);
-  }
+void EditorSerialFrameAdmission::ReleaseCycle() {
+  holding_ownership_    = false;
+  cycle_is_interactive_ = false;
+  inflight_request_id_  = 0;
 }
 
 }  // namespace altraw

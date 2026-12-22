@@ -3,7 +3,6 @@
 
 #include "app/editor_session_command_queue.hpp"
 
-#include <algorithm>
 #include <utility>
 
 namespace altraw {
@@ -17,15 +16,6 @@ void EditorSessionManualCommandExecutor::Post(std::function<void()> task) {
   }
   std::scoped_lock lock(mutex_);
   pending_.push(std::move(task));
-}
-
-void EditorSessionManualCommandExecutor::PostDelayed(std::function<void()>    task,
-                                                     std::chrono::nanoseconds /*delay*/) {
-  if (!task) {
-    return;
-  }
-  std::scoped_lock lock(mutex_);
-  delayed_.push(std::move(task));
 }
 
 auto EditorSessionManualCommandExecutor::IsOwnerThread() const -> bool {
@@ -49,41 +39,13 @@ auto EditorSessionManualCommandExecutor::DrainOne() -> bool {
 }
 
 void EditorSessionManualCommandExecutor::DrainAll() {
-  // Drain delayed completions too: tests advance no clock, so a posted pacing
-  // deadline must be runnable through the same explicit drain as immediate work.
-  while (DrainOne() || DrainDelayedOne()) {
-  }
-}
-
-auto EditorSessionManualCommandExecutor::DrainDelayedOne() -> bool {
-  std::function<void()> task;
-  {
-    std::scoped_lock lock(mutex_);
-    if (delayed_.empty()) {
-      return false;
-    }
-    task = std::move(delayed_.front());
-    delayed_.pop();
-  }
-  if (task) {
-    task();
-  }
-  return true;
-}
-
-void EditorSessionManualCommandExecutor::DrainDelayedAll() {
-  while (DrainDelayedOne()) {
+  while (DrainOne()) {
   }
 }
 
 auto EditorSessionManualCommandExecutor::pending() const -> std::size_t {
   std::scoped_lock lock(mutex_);
   return pending_.size();
-}
-
-auto EditorSessionManualCommandExecutor::pending_delayed() const -> std::size_t {
-  std::scoped_lock lock(mutex_);
-  return delayed_.size();
 }
 
 EditorSessionThreadedCommandExecutor::EditorSessionThreadedCommandExecutor()
@@ -99,21 +61,12 @@ void EditorSessionThreadedCommandExecutor::Shutdown() {
 }
 
 void EditorSessionThreadedCommandExecutor::Post(std::function<void()> task) {
-  PostDelayed(std::move(task), std::chrono::nanoseconds::zero());
-}
-
-void EditorSessionThreadedCommandExecutor::PostDelayed(std::function<void()>    task,
-                                                       std::chrono::nanoseconds delay) {
   if (!task) {
     return;
   }
-  ScheduledTask scheduled;
-  scheduled.deadline = std::chrono::steady_clock::now() +
-                       std::max(delay, std::chrono::nanoseconds::zero());
-  scheduled.task = std::move(task);
   {
     std::scoped_lock lock(mutex_);
-    ScheduleLocked(std::move(scheduled));
+    pending_.push(std::move(task));
   }
   cv_.notify_one();
 }
@@ -130,42 +83,21 @@ void EditorSessionThreadedCommandExecutor::Stop() {
   cv_.notify_one();
 }
 
-void EditorSessionThreadedCommandExecutor::ScheduleLocked(ScheduledTask scheduled) {
-  scheduled.sequence = next_sequence_++;
-  scheduled_.push_back(std::move(scheduled));
-  std::push_heap(scheduled_.begin(), scheduled_.end(),
-                 [](const ScheduledTask& a, const ScheduledTask& b) {
-                   return std::tie(a.deadline, a.sequence) > std::tie(b.deadline, b.sequence);
-                 });
-}
-
 void EditorSessionThreadedCommandExecutor::Run() {
   owner_thread_.store(std::this_thread::get_id(), std::memory_order_release);
   std::unique_lock lock(mutex_);
   for (;;) {
-    // Run every task whose deadline has elapsed. New posts arriving while a
-    // task runs are picked up on the next pass of this loop.
-    while (!scheduled_.empty() &&
-           scheduled_.front().deadline <= std::chrono::steady_clock::now()) {
-      std::pop_heap(scheduled_.begin(), scheduled_.end(),
-                    [](const ScheduledTask& a, const ScheduledTask& b) {
-                      return std::tie(a.deadline, a.sequence) >
-                             std::tie(b.deadline, b.sequence);
-                    });
-      auto task = std::move(scheduled_.back().task);
-      scheduled_.pop_back();
-      lock.unlock();
-      task();
-      lock.lock();
-    }
-    if (stopping_) {
+    cv_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
+    if (pending_.empty()) {
       return;
     }
-    if (scheduled_.empty()) {
-      cv_.wait(lock);
-    } else {
-      cv_.wait_until(lock, scheduled_.front().deadline);
-    }
+    auto task = std::move(pending_.front());
+    pending_.pop();
+    lock.unlock();
+    task();
+    // The captures of the task go before the lock is taken again.
+    task = nullptr;
+    lock.lock();
   }
 }
 
@@ -231,26 +163,16 @@ auto EditorSessionCommandQueue::ReserveCommandId() -> std::uint64_t {
   return state_->next_command_id++;
 }
 
-void EditorSessionCommandQueue::PostCompletion(Task task) {
-  if (!task) {
-    return;
-  }
-  const auto state    = state_;
-  const auto executor = executor_;
-  executor->Post(
-      [state, task = std::move(task)]() mutable { EnqueueAndDrain(state, std::move(task)); });
-}
+void EditorSessionCommandQueue::PostCompletion(Task task) { CompletionPoster()(std::move(task)); }
 
-void EditorSessionCommandQueue::PostCompletionDelayed(Task task,
-                                                      std::chrono::nanoseconds delay) {
-  if (!task) {
-    return;
-  }
-  const auto state    = state_;
-  const auto executor = executor_;
-  executor->PostDelayed(
-      [state, task = std::move(task)]() mutable { EnqueueAndDrain(state, std::move(task)); },
-      delay);
+auto EditorSessionCommandQueue::CompletionPoster() const -> std::function<void(Task)> {
+  return [state = state_, executor = executor_](Task task) {
+    if (!task) {
+      return;
+    }
+    executor->Post(
+        [state, task = std::move(task)]() mutable { EnqueueAndDrain(state, std::move(task)); });
+  };
 }
 
 void EditorSessionCommandQueue::BeginShutdown() {

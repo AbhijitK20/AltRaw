@@ -46,12 +46,6 @@ class SessionQueueCompletionExecutor final : public IEditorSessionCommandExecuto
 
   void Post(std::function<void()> task) override { queue_.PostCompletion(std::move(task)); }
 
-  // The save service has no deadline path; deliver delayed work immediately
-  // through the same serialized completion drain.
-  void PostDelayed(std::function<void()> task, std::chrono::nanoseconds /*delay*/) override {
-    queue_.PostCompletion(std::move(task));
-  }
-
   [[nodiscard]] auto IsOwnerThread() const -> bool override { return queue_.IsOwnerThread(); }
 
  private:
@@ -106,12 +100,14 @@ EditorSessionService::EditorSessionService(Dependencies dependencies)
           }
         });
       });
-  // Pacing deadlines are delivered by the session-owner executor itself; a
-  // GUI timer is no longer part of the serial schedule.
-  default_deadline_handler_ = [this](std::int64_t delay_ns) {
-    ScheduleDeadlineConsume(delay_ns);
-  };
-  serial_admission_.SetDeadlineHandler(default_deadline_handler_);
+  // The display clock calls this on its own thread, possibly after this service is destroyed: only
+  // the posted task uses the service, and a stopped queue drops it.
+  serial_admission_.SetRenderStartHandler([this, post = command_queue_.CompletionPoster()] {
+    post([this] {
+      serial_admission_.NoteRenderStart();
+      ConsumePendingInputOnOwner();
+    });
+  });
   navigation_.SetOwnerPoster(
       [this](std::function<void()> task) { command_queue_.PostCompletion(std::move(task)); });
   navigation_.SetSealPreparer(
@@ -641,7 +637,6 @@ auto EditorSessionService::CheckoutVersion(const version_ref_id_t& version_id)
       return CheckoutVersion(queued.version_id);
     });
   }
-  serial_admission_.ResetPacingAfterNonInteractiveWork();
   const auto outcome = navigation_.RequestCheckoutVersion(version_id);
   return FinishVersionNavigation(outcome);
 }
@@ -1484,12 +1479,10 @@ auto EditorSessionService::PeekPendingInput() const -> EditorPendingInputView {
   return pending_input_.Peek();
 }
 
-void EditorSessionService::SetAdmissionDeadlineHandler(
-    std::function<void(std::int64_t delay_ns)> handler) {
-  // An empty handler restores the session-owner default so tests that clear a
-  // custom handler cannot silently disarm pacing deadlines.
-  serial_admission_.SetDeadlineHandler(handler ? std::move(handler)
-                                               : default_deadline_handler_);
+void EditorSessionService::SetDisplayFrameClock(std::shared_ptr<IEditorDisplayFrameClock> clock) {
+  command_queue_.PostCompletion([this, clock = std::move(clock)]() mutable {
+    serial_admission_.SetDisplayFrameClock(std::move(clock));
+  });
 }
 
 void EditorSessionService::SetMonotonicClock(std::shared_ptr<IEditorMonotonicClock> clock) {
@@ -1877,15 +1870,6 @@ void EditorSessionService::ConsumePendingInputOnOwner() {
   current_operation_id_ = previous_operation;
 }
 
-void EditorSessionService::ScheduleDeadlineConsume(std::int64_t delay_ns) {
-  // Pacing deadlines ride the same serialized completion path as consume
-  // wakeups; the session-owner executor delivers them without touching the
-  // GUI thread's timer or event loop.
-  command_queue_.PostCompletionDelayed(
-      [this] { ConsumePendingInputOnOwner(); },
-      std::chrono::nanoseconds(std::max<std::int64_t>(delay_ns, 0)));
-}
-
 void EditorSessionService::PublishRenderProgressIfChanged() {
   const bool busy     = render_.render_busy();
   auto       progress = render_.render_progress();
@@ -1907,10 +1891,8 @@ void EditorSessionService::NoteExtraScheduleWait(const EditorPendingSequence& se
   if (released_ns > startable_ns) {
     startable_ns = released_ns;
   }
-  const auto pacing_eligible_ns = serial_admission_.next_interactive_eligible_ns();
-  if (pacing_eligible_ns > startable_ns) {
-    startable_ns = pacing_eligible_ns;
-  }
+  // The wait for the display frame is intended.
+  startable_ns = std::max(startable_ns, serial_admission_.last_render_start_ns());
   diag::PreviewPerformance::NoteScheduleWait(request_id, startable_ns);
 }
 
@@ -1927,8 +1909,8 @@ void EditorSessionService::TryConsumePendingInput() {
   if (serial_admission_.HoldsOwnership()) {
     return;
   }
+  // The end of the frame in flight brings the next consume (FinishSerialFrameIfNeeded).
   if (render_.render_diagnostics().has_inflight) {
-    serial_admission_.RequestInteractiveDeadlineIfNeeded();
     return;
   }
   bool has_mask_commands = false;
@@ -2378,7 +2360,6 @@ auto EditorSessionService::Undo() -> EditorSessionResult {
   if (outcome.kind == EditorEditOutcome::Kind::Failed) {
     return Reject(outcome.message);
   }
-  serial_admission_.ResetPacingAfterNonInteractiveWork();
   const auto undo_identity            = lifecycle_.identity();
   const auto load_request             = lifecycle_.active_image_load_request();
   outcome.render_command.operation_id = current_operation_id_;
@@ -2415,7 +2396,6 @@ auto EditorSessionService::Redo() -> EditorSessionResult {
   if (outcome.kind == EditorEditOutcome::Kind::Failed) {
     return Reject(outcome.message);
   }
-  serial_admission_.ResetPacingAfterNonInteractiveWork();
   const auto redo_identity            = lifecycle_.identity();
   const auto load_request             = lifecycle_.active_image_load_request();
   outcome.render_command.operation_id = current_operation_id_;

@@ -3,6 +3,7 @@
 
 #include "ui/editor_rhi/editor_startup.hpp"
 
+#include "ui/editor_rhi/display_frame_clock.hpp"
 #include "ui/editor_rhi/vulkan_start_check.hpp"
 
 // The volk headers come before QRhi: QRhi includes the Vulkan headers with VK_NO_PROTOTYPES.
@@ -235,12 +236,14 @@ void BindEditorGraphicsToWindow(QQuickWindow* window, const EditorStartupResult&
   std::memcpy(&luid_low, luid->data(), sizeof(luid_low));
   std::memcpy(&luid_high, luid->data() + sizeof(luid_low), sizeof(luid_high));
   window->setGraphicsDevice(QQuickGraphicsDevice::fromAdapter(luid_low, luid_high));
+  InstallDisplayFrameClock(window, luid);
   // Interval 0: DWM takes the newest frame at each vertical blank, and no frame waits in the queue
-  // of the swapchain. Qt starts the frames at the vertical blank when it finds the screen of the
-  // window on the adapter, and with a timer otherwise (plan section 9.9).
+  // of the swapchain. The display frame clock starts the frames (plan section 9.10).
   QSurfaceFormat format = window->requestedFormat();
   format.setSwapInterval(0);
   window->setFormat(format);
+#else
+  InstallDisplayFrameClock(window, std::nullopt);
 #endif
 #if defined(__linux__) && defined(HAVE_VULKAN)
   // Qt Quick renders on the display device of the Vulkan context (decision B5).

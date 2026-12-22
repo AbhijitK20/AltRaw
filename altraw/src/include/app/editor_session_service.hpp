@@ -559,8 +559,9 @@ class IEditorSessionBackend {
    * session owner thread.
    */
   virtual void               TryConsumePendingInput() {}
-  virtual void               SetAdmissionDeadlineHandler(
-                    std::function<void(std::int64_t /*delay_ns*/)> /*handler*/) {}
+  /// The display frames of the window that shows the primary frame. Interactive renders start on
+  /// them; without a clock (null) each starts at once. Any thread.
+  virtual void SetDisplayFrameClock(std::shared_ptr<IEditorDisplayFrameClock> /*clock*/) {}
   /// Rename a Color Grade as a metadata-only history change. Default backends reject.
   virtual auto RenameColorGrade(const NodeId& /*node_id*/, std::string /*display_name*/)
       -> EditorSessionResult {
@@ -1227,7 +1228,7 @@ class EditorSessionService final : public IEditorSessionBackend {
   auto SetAdjustmentProjectionNode(const NodeId& node_id) -> EditorSessionResult override;
   [[nodiscard]] auto PeekPendingInput() const -> EditorPendingInputView override;
   void               TryConsumePendingInput() override;
-  void SetAdmissionDeadlineHandler(std::function<void(std::int64_t delay_ns)> handler) override;
+  void               SetDisplayFrameClock(std::shared_ptr<IEditorDisplayFrameClock> clock) override;
   void SetMonotonicClock(std::shared_ptr<IEditorMonotonicClock> clock);
   [[nodiscard]] auto serial_frame_admission() const -> const EditorSerialFrameAdmission& {
     return serial_admission_;
@@ -1498,13 +1499,9 @@ class EditorSessionService final : public IEditorSessionBackend {
 
   void RequestPendingInputConsume();
   /// Serial consume body: wraps TryConsumePendingInput in the publication
-  /// guard. Runs on the session owner thread only; used by both the immediate
-  /// consume wakeup and the pacing-deadline delivery.
+  /// guard. Runs on the session owner thread only; used by the immediate
+  /// consume wakeup and by the render start of the display clock.
   void ConsumePendingInputOnOwner();
-  /// Session-owner deadline delivery: schedules ConsumePendingInputOnOwner on
-  /// the command executor after `delay_ns`. Installed as the admission's
-  /// default deadline handler so pacing never waits on a GUI-thread timer.
-  void ScheduleDeadlineConsume(std::int64_t delay_ns);
   /// Copy the mask-creation controller's observable state into
   /// `mask_read_state_`. Owner-thread only; called after every mask command
   /// batch and abort while the controller is still bound to a live document.
@@ -1638,9 +1635,6 @@ class EditorSessionService final : public IEditorSessionBackend {
   bool                                           package_available_ = false;
   EditorBackgroundActionRestrictions             background_restrictions_{};
   std::atomic<bool>                              pending_recovery_published_{false};
-  /// Installed on `serial_admission_` so an empty SetAdmissionDeadlineHandler
-  /// restores owner-thread deadline delivery instead of dropping wakeups.
-  EditorSerialFrameAdmission::DeadlineHandler    default_deadline_handler_;
   std::atomic<std::uint64_t>                     history_revision_{0};
 };
 

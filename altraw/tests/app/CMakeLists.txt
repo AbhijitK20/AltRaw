@@ -938,14 +938,6 @@ gtest_discover_tests(EditorPendingInputSessionTest
     PROPERTIES LABELS "ci_core_flow;editor_session")
 alcedo_register_test_target(EditorPendingInputSessionTest app ci_core)
 
-add_executable(EditorInteractivePacingTest
-    ${ALCEDO_TEST_ROOT}/app/editor_interactive_pacing_test.cpp)
-target_include_directories(EditorInteractivePacingTest PUBLIC ${ALCEDO_INCLUDE_DIR})
-target_link_libraries(EditorInteractivePacingTest PRIVATE GTest::gtest_main)
-gtest_discover_tests(EditorInteractivePacingTest TEST_PREFIX "EditorInteractivePacingTest."
-    PROPERTIES LABELS "ci_core_flow;editor_session")
-alcedo_register_test_target(EditorInteractivePacingTest app ci_core)
-
 add_executable(EditorSerialFrameAdmissionTest
     ${ALCEDO_TEST_ROOT}/app/editor_serial_frame_admission_test.cpp)
 target_include_directories(EditorSerialFrameAdmissionTest

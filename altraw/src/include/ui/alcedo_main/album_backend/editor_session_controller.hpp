@@ -632,6 +632,9 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
   /// Register photo slot 1 of @p item as the comparison target: side B of a comparison presents
   /// there (#1326 step 3). The backend gets its id.
   void                     RegisterComparisonTarget(editor_rhi::EditorViewportItem* item);
+  /// Give the backend the display frame clock of the window that shows the bound viewport. The
+  /// window has its clock (BindEditorGraphicsToWindow) before the user opens the editor.
+  void                     SyncDisplayFrameClock();
   /// The render region of a detail frame of the primary target, or nullopt without a target.
   [[nodiscard]] auto       presentation_view_region() const
       -> std::optional<altraw::ViewportRenderRegion>;
@@ -767,6 +770,7 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
   QMetaObject::Connection mask_coverage_lost_connection_;
   // Unregisters the target of a viewport destroyed without unbindPresentationViewport.
   QMetaObject::Connection viewport_destroyed_connection_;
+  QMetaObject::Connection      viewport_window_connection_;
   mutable std::unique_ptr<EditorScopeController> scope_controller_;
   std::unique_ptr<EditorInspectCardsModel>       inspect_cards_;
   std::unique_ptr<EditorDetailInspector>         detail_inspector_;

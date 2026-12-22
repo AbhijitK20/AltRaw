@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <semaphore>
 #include <span>
 #include <string>
 #include <string_view>
@@ -40,6 +41,7 @@
 #include <vector>
 
 #include "ui/editor_rhi/direct_frame_sink.hpp"
+#include "ui/editor_rhi/display_frame_clock.hpp"
 #include "ui/editor_rhi/editor_backend.hpp"
 #include "ui/editor_rhi/editor_startup.hpp"
 #include "ui/editor_rhi/editor_viewport_item.hpp"
@@ -312,6 +314,10 @@ struct UpdateRateRecord {
   /// Render thread: frame ends that composed a new request, and the last request composed.
   std::vector<qint64> updates;
   std::uint64_t       last_composed = 0;
+  /// Start (ns) of the render of each request, from request 100, and the times from that start to
+  /// the end of the display frame that shows it (ms).
+  std::vector<qint64> render_starts;
+  std::vector<double> start_to_frame_end;
   qint64              run_begin     = 0;
   qint64              run_end       = 0;
   std::atomic<bool>   stop{false};
@@ -338,6 +344,9 @@ auto ReportUpdateRate(UpdateRateRecord& record, int live_targets) -> int {
       Percentile(record.acquire, 0.5), Percentile(record.acquire, 0.95),
       Percentile(record.acquire, 1.0), static_cast<long long>(waited),
       static_cast<long long>(slow));
+  Log("EditorRhiHarness: update-rate render-start-to-frame-end p50=%.2f p95=%.2f max=%.2f ms",
+      Percentile(record.start_to_frame_end, 0.5), Percentile(record.start_to_frame_end, 0.95),
+      Percentile(record.start_to_frame_end, 1.0));
   return static_cast<int>(updates);
 }
 
@@ -931,7 +940,12 @@ int main(int argc, char* argv[]) {
             std::lock_guard lock(record->mutex);
             if (composed != record->last_composed) {
               record->last_composed = composed;
-              record->updates.push_back(record->clock.nsecsElapsed());
+              const qint64 now      = record->clock.nsecsElapsed();
+              record->updates.push_back(now);
+              if (composed >= 100 && composed - 100 < record->render_starts.size()) {
+                record->start_to_frame_end.push_back(
+                    static_cast<double>(now - record->render_starts[composed - 100]) / 1e6);
+              }
             }
           },
           Qt::DirectConnection);
@@ -949,7 +963,11 @@ int main(int argc, char* argv[]) {
         }
         prod->setViewTransform(1.0f, 0.0f, 0.0f);
         LogQpcMark("update_begin");
-        *worker = std::thread([record, prod, &update_fixture, pipeline_ms, pipeline_copies]() {
+        // production-display-path starts each render with the clock of the window, as the session
+        // does. production-update-rate renders without a limit.
+        const auto clock = path_case ? DisplayFrameClockOf(state.window) : nullptr;
+        *worker          = std::thread([record, prod, clock, &update_fixture, pipeline_ms,
+                               pipeline_copies]() {
           auto*      sink   = prod->frameSink();
           const auto domain = altraw::FrameMemoryDomain::VulkanDevice;
 #if defined(_WIN32) && defined(HAVE_VULKAN)
@@ -962,8 +980,23 @@ int main(int argc, char* argv[]) {
           }
 #endif
           std::uint64_t request_id = 100;
+          std::counting_semaphore<1>    render_start(0);
+          altraw::RecentMaximumDuration render_durations;
           while (!record->stop.load(std::memory_order_acquire)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(pipeline_ms));
+            if (clock) {
+              clock->RequestRenderStart(render_durations.Get(),
+                                        [&render_start] { render_start.release(); });
+              render_start.acquire();
+            }
+            const qint64 render_begin = record->clock.nsecsElapsed();
+            {
+              std::lock_guard lock(record->mutex);
+              record->render_starts.push_back(render_begin);
+            }
+            // Not sleep_for: it took 6 to 17 ms for 6 ms.
+            while (record->clock.nsecsElapsed() - render_begin < pipeline_ms * 1'000'000LL) {
+              std::this_thread::yield();
+            }
 #if defined(_WIN32) && defined(HAVE_VULKAN)
             if (scratch.has_value()) {
               for (int i = 0; i < pipeline_copies; ++i) {
@@ -994,6 +1027,7 @@ int main(int argc, char* argv[]) {
 #endif
             sink->UnmapResource();
             sink->NotifyFrameReady({meta, altraw::FramePresentationMode::FullFrame});
+            render_durations.Note(record->clock.nsecsElapsed() - render_begin);
             std::lock_guard lock(record->mutex);
             record->acquire.push_back(static_cast<double>(mapped - begin) / 1e6);
             ++record->submitted;
