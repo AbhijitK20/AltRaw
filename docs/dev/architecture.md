@@ -104,7 +104,8 @@ All image processing uses 32-bit float values per channel.
 
 Vulkan is the only GPU backend (user decisions of 2026-12-06, tracking issue #1408, plan
 `docs/roadmap/altraw/edit/vulkan_only_backend_plan.md`). Windows and Linux render with
-Vulkan; macOS renders with Vulkan through MoltenVK (ALDRT phase AL4, #1348). The OpenCL, CUDA,
+Vulkan; macOS renders with Vulkan through MoltenVK (ALDRT phase AL4, #1348). Qt Quick displays the
+frames with Direct3D 11 on Windows (#1653), Metal on macOS, and Vulkan on Linux. The OpenCL, CUDA,
 and Metal compute backends are archived in `altraw/deprecated/` (#1414, #1415, #1416). The
 Metal display interop of the Vulkan editor on macOS (metal-cpp) stays.
 

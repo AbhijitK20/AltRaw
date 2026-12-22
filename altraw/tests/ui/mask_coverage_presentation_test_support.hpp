@@ -347,16 +347,14 @@ inline auto MakeProducer() -> std::unique_ptr<CoverageProducer> {
 /// The QRhi of the viewport's graphics API on the device that the editor startup selected.
 inline auto MakeRhi() -> std::unique_ptr<QRhi> {
 #if defined(_WIN32) && defined(HAVE_VULKAN)
-  // The QRhi of the editor windows: the display device of the Vulkan context (decision B5).
-  const auto&             context = vulkan::VulkanContext::Instance();
-  QRhiVulkanInitParams    params;
-  QRhiVulkanNativeHandles device;
-  params.inst              = EditorVulkanInstance();
-  device.physDev           = context.PhysicalDevice();
-  device.dev               = context.DisplayQueue().device;
-  device.gfxQueueFamilyIdx = context.DisplayQueue().family_index;
-  device.gfxQueueIdx       = context.DisplayQueue().queue_index;
-  return std::unique_ptr<QRhi>(QRhi::create(QRhi::Vulkan, &params, {}, &device));
+  // The QRhi of the editor windows: Direct3D 11 on the adapter of the Vulkan device (#1653).
+  const auto&            luid = vulkan::VulkanContext::Instance().Capabilities().luid;
+  QRhiD3D11InitParams    params;
+  QRhiD3D11NativeHandles device;
+  std::memcpy(&device.adapterLuidLow, luid->data(), sizeof(device.adapterLuidLow));
+  std::memcpy(&device.adapterLuidHigh, luid->data() + sizeof(device.adapterLuidLow),
+              sizeof(device.adapterLuidHigh));
+  return std::unique_ptr<QRhi>(QRhi::create(QRhi::D3D11, &params, {}, &device));
 #elif defined(ALCEDO_TEST_VULKAN_EDITOR)
   // macOS (phase VK24): the Metal QRhi of the editor windows, on the MTLDevice of the Vulkan
   // context and the command queue of Qt Quick.

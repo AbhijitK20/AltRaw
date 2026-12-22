@@ -30,8 +30,8 @@ enum class LeasePixelFormat : std::uint8_t {
 enum class LeaseNativeHandleKind : std::uint8_t {
   None = 0,
   MetalTexture,       // id<MTLTexture> of the frame image as an opaque pointer (macOS, phase VK24)
-  VulkanImage,        // VkImage of the display device
-  Direct3D11Texture,  // ID3D11Texture2D of the device of Qt Quick (#1653, harness only)
+  VulkanImage,        // VkImage of the display device (Linux)
+  Direct3D11Texture,  // ID3D11Texture2D of the device of Qt Quick (Windows, #1653)
 };
 
 // Writable resource handed to the producer. Distinct from the presentation
@@ -39,9 +39,6 @@ enum class LeaseNativeHandleKind : std::uint8_t {
 enum class LeaseWritableResourceKind : std::uint8_t {
   None = 0,
   VulkanImage,  // vulkan::VulkanPresentTarget* (the image of the pipeline device)
-  // vulkan::VulkanPresentTarget* of a Direct3DFrameTarget: the producer orders its write with
-  // the shared fences of the target, without a host wait (#1653, harness only).
-  VulkanImageDirect3D,
 };
 
 // DirectPresentQueue keeps these layer identities independent from the edit-viewer
@@ -121,8 +118,8 @@ struct WritableTargetLease {
   LeaseDimensions                     dimensions{};
   TargetGeneration                    generation{};
   LeaseFrameLayer                     layer             = LeaseFrameLayer::InteractivePrimary;
-  // Presentation-side native handle: the VkImage of the display device, or the Metal texture of
-  // the frame image on macOS.
+  // Presentation-side native handle: the Direct3D 11 texture (Windows), the Metal texture (macOS),
+  // or the VkImage of the display device (Linux) of the frame image.
   std::uintptr_t                      native_handle     = 0;
   // Producer-writable resource: the vulkan::VulkanPresentTarget of the pipeline device.
   // Never overloaded as a sync object.
@@ -179,10 +176,12 @@ struct LeaseReleaseState {
   }
 };
 
-// The presentation handle kind of an editor target: the Metal texture of the frame image on macOS,
-// where Qt Quick renders with Metal (phase VK24); the VkImage of the display device elsewhere.
+// The presentation handle kind of an editor target: a texture of the graphics API of Qt Quick,
+// Direct3D 11 on Windows (#1653), Metal on macOS (phase VK24), and Vulkan on Linux.
 [[nodiscard]] inline auto EditorLeaseHandleKind() -> LeaseNativeHandleKind {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+  return LeaseNativeHandleKind::Direct3D11Texture;
+#elif defined(__APPLE__)
   return LeaseNativeHandleKind::MetalTexture;
 #else
   return LeaseNativeHandleKind::VulkanImage;
@@ -214,8 +213,6 @@ struct LeaseReleaseState {
       return "none";
     case LeaseWritableResourceKind::VulkanImage:
       return "vulkan_image";
-    case LeaseWritableResourceKind::VulkanImageDirect3D:
-      return "vulkan_image_direct3d";
   }
   return "unknown";
 }

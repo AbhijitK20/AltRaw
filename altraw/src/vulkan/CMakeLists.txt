@@ -256,7 +256,6 @@ set(_alcedo_vulkan_context_sources
     "${ALCEDO_SRC_ROOT}/vulkan/vulkan_context.cpp"
     "${ALCEDO_SRC_ROOT}/vulkan/vulkan_device_capabilities.cpp"
     "${ALCEDO_SRC_ROOT}/vulkan/vulkan_device_selection.cpp"
-    "${ALCEDO_SRC_ROOT}/vulkan/vulkan_direct3d_import.cpp"
     "${ALCEDO_SRC_ROOT}/vulkan/vulkan_kernel_catalog.cpp"
     "${ALCEDO_SRC_ROOT}/vulkan/vulkan_kernel_inventory.cpp"
     "${ALCEDO_SRC_ROOT}/vulkan/vulkan_memory_allocator.cpp"

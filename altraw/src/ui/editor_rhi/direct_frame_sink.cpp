@@ -358,8 +358,7 @@ auto DirectFrameSink::MapResourceForWrite(FrameMemoryDomain preferred_domain) ->
   mapping.pixel_format  = FramePixelFormat::RGBA16F;
   mapping.native_object = begun->native.native_handle;
 
-  if (begun->native.writable_kind == LeaseWritableResourceKind::VulkanImage ||
-      begun->native.writable_kind == LeaseWritableResourceKind::VulkanImageDirect3D) {
+  if (begun->native.writable_kind == LeaseWritableResourceKind::VulkanImage) {
     if (preferred_domain != FrameMemoryDomain::VulkanDevice) {
       qCWarning(editorPresentLog,
                 "[EditorPresent] MapResourceForWrite: domain mismatch (slot=VulkanImage, "

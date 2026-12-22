@@ -326,9 +326,9 @@ class VulkanBackend {
    *
    * Records the move of the frame image from `VK_IMAGE_LAYOUT_UNDEFINED` (its old content is not
    * kept) to `TRANSFER_DST_OPTIMAL`, the copy, and the release of the image to
-   * `VK_QUEUE_FAMILY_EXTERNAL` in `SHADER_READ_ONLY_OPTIMAL`; the display device acquires it in
-   * the Qt Quick frame that samples it. Submits the recording with the earlier recorded commands
-   * and waits for every batch, so the frame is complete before the viewport receives it.
+   * `VK_QUEUE_FAMILY_EXTERNAL` in `vulkan::kPresentTargetReleaseLayout`. Submits the recording with
+   * the earlier recorded commands and waits for every batch, so the frame is complete before the
+   * viewport receives it.
    * @throws std::runtime_error For a texture that is not RGBA32F or a target of another size, and
    *         the errors of the submission.
    */

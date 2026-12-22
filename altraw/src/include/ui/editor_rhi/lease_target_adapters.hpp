@@ -51,10 +51,10 @@ class ILeaseTargetAdapter {
   // ---- Renderer side of a target (render thread). No-ops except for Vulkan (phase VK18). ----
 
   /// The layout that `QRhiTexture::createFrom` and `setNativeLayout` get for an imported target.
-  /// Vulkan: `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`; 0 elsewhere.
+  /// Linux: `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`; 0 elsewhere.
   [[nodiscard]] virtual auto ImportedNativeLayout() const -> int { return 0; }
   /// The renderer imports the completed frame of the target @p native_handle and samples it in
-  /// the next QRhi frame. Vulkan: submits the ownership acquire of the image on the display
+  /// the next QRhi frame. Linux: submits the ownership acquire of the image on the display
   /// queue before that frame. Returns false on failure (lastError()).
   [[nodiscard]] virtual auto NoteRendererImport(std::uintptr_t native_handle) -> bool {
     (void)native_handle;
@@ -71,12 +71,14 @@ class ILeaseTargetAdapter {
 };
 
 /**
- * @brief The Vulkan pairing of the editor viewport (#1036, phase VK18, plan section 4.2).
+ * @brief The Vulkan pairing of the editor viewport (#1036, phase VK18, plan section 4.2). Each
+ * platform has one form.
  *
- * A target is a `vulkan::VulkanSharedFrameImage`: an RGBA16F image of the pipeline device with
- * exported memory, and an image of the display device (the device of Qt Quick) on the same
- * memory. `native_handle` is the display `VkImage`; `writable_resource` is the
- * `vulkan::VulkanPresentTarget` of the pipeline image.
+ * Linux (vulkan_lease_adapter.cpp): Qt Quick renders with Vulkan. A target is a
+ * `vulkan::VulkanSharedFrameImage`: an RGBA16F image of the pipeline device with exported memory,
+ * and an image of the display device (the device of Qt Quick) on the same memory. `native_handle`
+ * is the display `VkImage`; `writable_resource` is the `vulkan::VulkanPresentTarget` of the
+ * pipeline image.
  *
  * Ownership and layout: the producer writes the whole pipeline image and releases it to
  * `VK_QUEUE_FAMILY_EXTERNAL` in `SHADER_READ_ONLY_OPTIMAL` (`VulkanBackend::PresentTexture2D`).
@@ -91,6 +93,14 @@ class ILeaseTargetAdapter {
  * (`NoteRendererFrameSubmitted`); a released target records the value of the last submitted
  * frame, and `ProducerAcquireWritable` waits on the host until the semaphore reaches it.
  *
+ * Windows (#1653, vulkan_direct3d_lease_adapter.cpp): Qt Quick renders with Direct3D 11 on the
+ * adapter of the Vulkan device. A target is a shared RGBA16F texture of the device of Qt Quick,
+ * imported as an image of the pipeline device (`vulkan::ImportDirect3DFrameImage`);
+ * `native_handle` is the `ID3D11Texture2D` (handle kind `Direct3D11Texture`), imported with
+ * layout 0. The producer waits on the host for its copy, so an import needs no acquire. Reuse:
+ * after each QRhi frame the adapter signals the next value of an `ID3D11Fence` on the Direct3D
+ * context; `ProducerAcquireWritable` waits for it, as for the timeline semaphore on Linux.
+ *
  * Threads: every member function runs on the thread of the QRhi (the scene-graph render thread),
  * the only thread that submits to the display queue. The producer thread reads a target only
  * through `ProducerAcquireWritable`.
@@ -101,7 +111,7 @@ class ILeaseTargetAdapter {
  * `id<MTLTexture>` (handle kind `MetalTexture`), imported with layout 0. The producer waits on the
  * host for its copy, so an import needs no acquire. Reuse: after each QRhi frame the adapter
  * commits an empty command buffer on the queue of Qt Quick; its completion handler advances a
- * frame counter, which `ProducerAcquireWritable` waits for, as the timeline semaphore on Windows.
+ * frame counter, which `ProducerAcquireWritable` waits for, as the timeline semaphore on Linux.
  */
 class VulkanLeaseAdapter final : public ILeaseTargetAdapter {
  public:
@@ -138,10 +148,7 @@ class UnsupportedLeaseTargetAdapter final : public ILeaseTargetAdapter {
   std::string last_error_;
 };
 
-// The adapter for a viewport on @p rhi: Direct3DLeaseAdapter for a Direct3D 11 QRhi (#1653, the
-// harness only), VulkanLeaseAdapter for every other QRhi.
-[[nodiscard]] auto MakeLeaseTargetAdapter(const QRhi* rhi = nullptr)
-    -> std::unique_ptr<ILeaseTargetAdapter>;
+[[nodiscard]] auto MakeLeaseTargetAdapter() -> std::unique_ptr<ILeaseTargetAdapter>;
 
 // Shared helpers used by DirectFrameSink (pipeline worker) without owning the
 // adapter instance. These look up resources from lease fields only. Vulkan:

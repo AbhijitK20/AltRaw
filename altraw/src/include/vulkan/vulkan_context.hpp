@@ -42,21 +42,18 @@ struct VulkanInitializationOptions {
   /// files of earlier drivers of that device (#1289). Empty with `pipeline_cache_file` empty: the
   /// pipeline cache is not read from or written to a file.
   std::filesystem::path                       pipeline_cache_folder;
-  /// The editor display. Windows: creates the display device of plan decision B5 for the Qt Quick
-  /// window of the editor (phase VK18): the instance gets the window surface extensions, and both
-  /// devices get the Win32 external memory extension for the frame images
-  /// (`CreateVulkanSharedFrameImage`). macOS (phase VK24): no display device; the pipeline device
-  /// must have `VK_EXT_metal_objects`, because Qt Quick displays with Metal and imports the frame
-  /// images as Metal textures.
-  bool                                        create_display_device = false;
-  /// Extensions that the display device enables when the device has them, in addition to
-  /// `VK_KHR_swapchain` and `VK_KHR_external_memory_win32`. The editor passes
+  /// The editor display: the pipeline device must be able to share the frame images with Qt Quick
+  /// (vulkan_shared_frame_image.hpp). Windows (#1653): Qt Quick displays with Direct3D 11, and the
+  /// device imports its textures (`VK_KHR_external_memory_win32`). macOS (phase VK24): Qt Quick
+  /// displays with Metal and imports the Metal textures of the images (`VK_EXT_metal_objects`).
+  /// Linux: Qt Quick displays with Vulkan on the display device of plan decision B5, which this
+  /// option creates; the instance gets the window surface extensions, and both devices get
+  /// `VK_KHR_external_memory_fd`.
+  bool                                        editor_display = false;
+  /// Linux: extensions that the display device enables when the device has them, in addition to
+  /// `VK_KHR_swapchain` and `VK_KHR_external_memory_fd`. The editor passes
   /// `QRhiVulkanInitParams::preferredExtensionsForImportedDevice()`.
   std::vector<std::string>                    display_device_extensions;
-  /// Windows: the pipeline device gets the Win32 external memory and semaphore extensions, so
-  /// that it writes textures of a Direct3D 11 device (`vulkan_direct3d_import.hpp`, #1653). Not
-  /// part of the application start: `EditorRhiHarness --display=direct3d11` sets it.
-  bool                                        share_frames_with_direct3d = false;
 
   /// The options of the application: `device_name_filter` from the environment variable
   /// `ALCEDO_VULKAN_DEVICE`, the validation layer in a debug build (`NDEBUG` not defined), and
@@ -78,9 +75,9 @@ struct VulkanPipelineQueue {
   uint32_t queue_index  = 0;
 };
 
-/// The queue of the display device (plan decision B5). Qt Quick submits to @ref queue from its
-/// render thread. The program submits to it only from that thread too (phase VK18: the first
-/// layout and the ownership acquire of a frame image, and the frame end signal).
+/// The queue of the display device (plan decision B5, Linux only). Qt Quick submits to @ref queue
+/// from its render thread. The program submits to it only from that thread too (phase VK18: the
+/// first layout and the ownership acquire of a frame image, and the frame end signal).
 struct VulkanDisplayQueue {
   VkDevice device       = VK_NULL_HANDLE;
   VkQueue  queue        = VK_NULL_HANDLE;
@@ -95,7 +92,7 @@ struct VulkanDisplayQueue {
  *
  * There is one context in each process. `Create` makes it, `Instance` reads it, and `Destroy`
  * releases it (application shutdown, the device restore procedure of plan section 9.5, and tests
- * that select another device). With `VulkanInitializationOptions::create_display_device` it also
+ * that select another device). On Linux with `VulkanInitializationOptions::editor_display` it also
  * owns the display device of plan decision B5, which Qt Quick receives through
  * `QQuickGraphicsDevice::fromDeviceObjects` (phase VK18).
  *
@@ -213,7 +210,7 @@ class VulkanContext {
   [[nodiscard]] auto InstanceExtensions() const -> const std::vector<std::string>& {
     return instance_extensions_;
   }
-  /// True when the context has the display device (`create_display_device`).
+  /// True when the context has the display device (Linux with `editor_display`).
   [[nodiscard]] auto HasDisplayDevice() const -> bool {
     return display_queue_.device != VK_NULL_HANDLE;
   }
@@ -233,8 +230,9 @@ class VulkanContext {
       -> uint32_t;
   /// True when the pipeline device has `VK_EXT_memory_priority` enabled.
   [[nodiscard]] auto PipelineMemoryPriorityEnabled() const -> bool;
-  /// True when the editor can display the frames of this context: the display device on Windows
-  /// (phase VK18), the exported `MTLDevice` on macOS (phase VK24).
+  /// True when the editor can display the frames of this context: the import of Direct3D 11
+  /// textures on Windows (#1653), the exported `MTLDevice` on macOS (phase VK24), the display
+  /// device on Linux (phase VK18).
   [[nodiscard]] auto HasEditorDisplay() const -> bool;
   /// macOS: the `MTLDevice` (`id<MTLDevice>`) of the pipeline device, exported with
   /// `VK_EXT_metal_objects`; Qt Quick renders on it (phase VK24). Null elsewhere and on a device
@@ -307,7 +305,9 @@ class VulkanContext {
   void                     CreateInstance(const VulkanInitializationOptions& options);
   void                     SelectPhysicalDevice(const VulkanInitializationOptions& options);
   void                     CreatePipelineDevice(const VulkanInitializationOptions& options);
+#if defined(__linux__)
   void                     CreateDisplayDevice(const VulkanInitializationOptions& options);
+#endif
   void                     CreatePipelineAllocator();
   void                     CreateKernelObjects(const VulkanInitializationOptions& options);
   /// Destroys the objects in the reverse order of creation. Safe on a partly created context.
@@ -335,6 +335,8 @@ class VulkanContext {
   std::vector<MemoryAfterQueuedWork> memory_after_queued_work_;
   VolkDeviceTable          pipeline_device_functions_{};
   std::vector<std::string> pipeline_device_extensions_;
+  /// The pipeline device has the extension of the frame images that it shares with Qt Quick.
+  bool                                        frame_images_shareable_ = false;
   /// `vkGetCalibratedTimestampsKHR` (or the EXT form) of the pipeline device; null without it.
   PFN_vkGetCalibratedTimestampsKHR calibrated_timestamps_ = nullptr;
   /// The host time domain of @ref calibrated_timestamps_ (the clock of `steady_clock`).

@@ -466,7 +466,7 @@ def main() -> int:
                         help="add qmlprofiler runs of switch_flat and zoom_classic")
     parser.add_argument("--env", action="append", default=[], metavar="NAME=VALUE",
                         help="an environment variable of each run, for example "
-                             "ALCEDO_VULKAN_VBLANK_UPDATES=0")
+                             "ALCEDO_VULKAN_DEVICE=Iris")
     parser.add_argument("--report", type=Path, help="print the tables of a results.jsonl only")
     args = parser.parse_args()
 

@@ -1,10 +1,11 @@
 //  Copyright 2026 Yurun Zi
 //  SPDX-License-Identifier: Apache-2.0
 
-// The Vulkan pairing of the editor viewport on Windows (#1036, phase VK18; the macOS form of
-// phase VK24 is vulkan_metal_lease_adapter.cpp). The volk headers come first: QRhi includes the
+// The Vulkan pairing of the editor viewport on Linux (#1036, phase VK18), where Qt Quick displays
+// with Vulkan. The Windows form is vulkan_direct3d_lease_adapter.cpp (#1653), the macOS form is
+// vulkan_metal_lease_adapter.cpp (phase VK24). The volk headers come first: QRhi includes the
 // Vulkan headers with VK_NO_PROTOTYPES as volk needs.
-#ifdef HAVE_VULKAN
+#if defined(HAVE_VULKAN) && defined(__linux__)
 #include "vulkan/vulkan_context.hpp"
 #include "vulkan/vulkan_present_target.hpp"
 #include "vulkan/vulkan_result.hpp"
@@ -28,7 +29,7 @@
 
 namespace altraw::editor_rhi {
 
-#if defined(HAVE_VULKAN) && !defined(__APPLE__)
+#if defined(HAVE_VULKAN) && defined(__linux__)
 namespace {
 
 /// The longest host wait of a producer for the QRhi frames that sample a target.
@@ -477,8 +478,7 @@ auto VulkanProducerWritableIdle(std::uintptr_t writable_resource) -> bool {
 }
 
 #elif !defined(HAVE_VULKAN)
-// A build without Vulkan. macOS with Vulkan has the adapter of vulkan_metal_lease_adapter.cpp
-// (phase VK24).
+// A build without Vulkan.
 
 struct VulkanLeaseAdapter::State {};
 

@@ -58,7 +58,7 @@ struct VulkanDeviceCapabilities {
   uint32_t                                         driver_version = 0;
   /// `pipelineCacheUUID`: pipeline cache data of another value is from another driver.
   std::array<uint8_t, VK_UUID_SIZE>                pipeline_cache_uuid{};
-  /// The LUID of the adapter (Windows). VK18 matches the display device to DXGI with it.
+  /// The LUID of the adapter (Windows): Qt Quick creates its Direct3D 11 device on it (#1653).
   std::optional<std::array<uint8_t, VK_LUID_SIZE>> luid;
   /// Names of the device extensions, sorted.
   std::vector<std::string>                         extensions;

@@ -36,12 +36,12 @@ struct EditorStartupResult {
 // plugins are loaded, and before the first QQuickWindow / QQmlApplicationEngine load
 // that creates a window.
 //
-// Creates the Vulkan context with the display device (see PrepareVulkanEditorContext) and the
+// Creates the Vulkan context with the editor display (see PrepareVulkanEditorContext) and the
 // Qt Quick objects of the display.
 [[nodiscard]] auto ApplyEditorBackendBeforeWindow() -> EditorStartupResult;
 
-// Creates the VulkanContext of the process with the editor display (Windows: the display device
-// and the device extensions of Qt Quick; macOS: the exported MTLDevice), when it does not exist.
+// Creates the VulkanContext of the process with the editor display
+// (vulkan::VulkanInitializationOptions::editor_display), when it does not exist.
 // Needs no QGuiApplication, so a start can call it before the application exists.
 // ApplyEditorBackendBeforeWindow calls it too. Returns the error, or an empty string.
 [[nodiscard]] auto PrepareVulkanEditorContext() -> std::string;
@@ -64,16 +64,16 @@ void               ConfigureVulkanPipelineCacheFolder();
 // ended. A failure is a log warning. No effect without HAVE_VULKAN.
 void               StoreVulkanPipelineCache();
 
-// Apply QQuickWindow::setGraphicsApi and optional QQuickGraphicsDevice adapter binding.
-// Call immediately before creating/showing the first QQuickWindow. window may be null
-// when only the process-wide API is needed; adapter binding requires a QQuickWindow*.
+// Gives @p window the graphics device of the editor display. Windows also sets swap interval 0 in
+// its format (#1653). Call before the window is shown. No effect without a window or after a
+// failed start.
 void BindEditorGraphicsToWindow(QQuickWindow* window, const EditorStartupResult& startup);
 
-// The Qt Quick graphics API of the editor windows (EditorQtGraphicsApiName gives its name): Vulkan
-// on Windows and Linux, Metal on macOS (phase VK24).
+// The Qt Quick graphics API of the editor windows (EditorQtGraphicsApiName gives its name):
+// Direct3D 11 on Windows (#1653), Metal on macOS (phase VK24), Vulkan on Linux.
 [[nodiscard]] auto EditorQtGraphicsApi() -> QSGRendererInterface::GraphicsApi;
 
-#if (defined(_WIN32) || defined(__linux__)) && defined(HAVE_VULKAN)
+#if defined(__linux__) && defined(HAVE_VULKAN)
 // The QVulkanInstance of the Alcedo VkInstance that the Vulkan editor windows use. It lives for the
 // process. Valid after a successful ApplyEditorBackendBeforeWindow; tests
 // create their QRhi on it and on the display device of the Vulkan context.

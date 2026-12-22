@@ -27,7 +27,10 @@ TEST(EditorBackendTest, VulkanEditorIsAvailableInEachVulkanBuild) {
 }
 
 TEST(FramePresentationLeaseTest, VulkanLeaseNamesTheDisplayImageAndThePipelineTarget) {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+  // Qt Quick on Direct3D 11 samples the texture that the pipeline device writes (#1653).
+  EXPECT_EQ(EditorLeaseHandleKind(), LeaseNativeHandleKind::Direct3D11Texture);
+#elif defined(__APPLE__)
   // Qt Quick on Metal imports the Metal texture of the frame image (phase VK24).
   EXPECT_EQ(EditorLeaseHandleKind(), LeaseNativeHandleKind::MetalTexture);
 #else
@@ -39,7 +42,9 @@ TEST(FramePresentationLeaseTest, VulkanLeaseNamesTheDisplayImageAndThePipelineTa
 }
 
 TEST(EditorBackendTest, GraphicsApiNameMatchesStartupSelection) {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+  EXPECT_STREQ(EditorQtGraphicsApiName(), "Direct3D 11");
+#elif defined(__APPLE__)
   // The Qt of macOS has no Vulkan: Qt Quick displays the Vulkan frames with Metal (phase VK24).
   EXPECT_STREQ(EditorQtGraphicsApiName(), "Metal");
 #else

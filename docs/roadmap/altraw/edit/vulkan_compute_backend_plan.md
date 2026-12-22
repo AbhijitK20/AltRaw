@@ -93,8 +93,8 @@ The plan author made these decisions. Each one agrees with A1 to A7.
 | B2 | The worktree branch holds experiment code only. Experiment code does not merge. Its findings go into section 9. | Experiment code answers a question. It does not follow the structure rules of the product code. |
 | B3 | The kernel language is Slang. The build compiles each kernel group to SPIR-V with `slangc`. VX1 confirmed this decision (section 9.1). | Slang includes the shared math headers, `film_print_math.h` included, with a macro layer of 28 lines. GLSL has no pointer syntax and cannot include that header. One Slang source can also give Metal Shading Language. |
 | B4 | The minimum is Vulkan 1.3. | Vulkan 1.3 includes dynamic rendering, synchronization2, and maintenance4 in the core. The two devices of the development computer report 1.4. |
-| B5 | Alcedo creates the `VkInstance` and two `VkDevice` objects on one `VkPhysicalDevice`: the display device and the pipeline device. Qt Quick receives the display device through `QQuickGraphicsDevice::fromDeviceObjects`. A frame image is allocated on the pipeline device with Win32 external memory and imported into the display device (zero copy). VX2 changed this decision from one device (section 9.2). | Qt calls `vkDeviceWaitIdle` on its device at each swapchain resize, before `beforeFrameBegin`. That call needs exclusive access to every queue of the device, so a pipeline queue on the same device races with it: the validation layer reports it with a second queue and with the queue mutex, and a run without the mutex crashed. On a second device Qt's call touches no pipeline queue. A device with one queue (Iris Xe) also needs no mutex, because each device gets its own `VkQueue`. One physical device keeps one memory heap and one budget. |
-| B6 | There is one editor pairing for Vulkan: Vulkan pipeline with Qt Quick Vulkan. A pairing of Vulkan compute with Direct3D 11 or OpenGL does not exist. | A mixed pairing brings back an interop API. Section 9.8 has the measurement of a Direct3D 11 display ([#1653](https://github.com/zidage/AltRaw/issues/1653), 2026-12-21). Only `EditorRhiHarness` uses that pairing. |
+| B5 | The pipeline and Qt Quick use two devices on one GPU. AltRaw creates the `VkInstance` and the pipeline `VkDevice`. The device of Qt Quick has the graphics API of the platform. Windows (from 2026-12-21, section 9.9): a Direct3D 11 device that Qt creates on the adapter LUID of the Vulkan device; a frame image is a Direct3D 11 texture that the pipeline device imports. macOS: Metal on the `MTLDevice` of the Vulkan device (VK24). Linux: a second `VkDevice` of AltRaw, the display device, which Qt Quick receives through `QQuickGraphicsDevice::fromDeviceObjects`; a frame image is exported from the pipeline device. All forms are zero copy. VX2 changed this decision from one device (section 9.2). | Qt calls `vkDeviceWaitIdle` on its device at each swapchain resize, before `beforeFrameBegin`. That call needs exclusive access to every queue of the device, so a pipeline queue on the same device races with it: the validation layer reports it with a second queue and with the queue mutex, and a run without the mutex crashed. On a second device Qt's call touches no pipeline queue. A device with one queue (Iris Xe) also needs no mutex, because each device gets its own `VkQueue`. One physical device keeps one memory heap and one budget. |
+| B6 | Each platform has one editor pairing for the Vulkan pipeline: Qt Quick on Direct3D 11 on Windows, on Metal on macOS, on Vulkan on Linux. A second pairing on one platform does not exist. Changed 2026-12-21 for Windows ([#1653](https://github.com/zidage/AltRaw/issues/1653), section 9.9). | The Windows drivers present a Vulkan window in the mailbox or the immediate mode, or its queue locks the GUI thread. Direct3D 11 has the flip presentation of DWM and the vertical blank thread of Qt. The interop is one texture import and one fence. |
 | B7 | Before VK18, the Vulkan backend is available to tests, export, thumbnails, and `alcedo-cli` only. These paths use the explicit host download that the current backends also have. | The display change is the only step that is not additive. It comes after all passes are equal. |
 | B8 | A Vulkan failure reports the real error. It does not select CUDA, OpenCL, or a host path. One exception (A8, user 2026-11-29): at the start of the application or the headless host, a saved or default Vulkan choice uses OpenCL when the Vulkan context cannot be created, and the log and the Settings page show the Vulkan error. `--editor-backend=vulkan` and a render failure keep the rule. VK22 removes the exception. | `AGENTS.md`, "No fallback without explicit authorization"; the exception is the authorization of A8. |
 | B9 | A Vulkan pass is complete when a test renders one input on Vulkan and on OpenCL and the difference is in the tolerance of the matching OpenCL test. The input has the value range of the input of that OpenCL test: a developed RAW image, or a synthetic image in the same range. | OpenCL is the backend that tests select through Auto. The comparison uses rendered values and a tolerance. It stores no expected pixels. VX1: an input with channel spreads of 4.4 stops gives differences above the grade tolerance between OpenCL on NVIDIA and OpenCL on Intel too (section 9.1). |
@@ -213,7 +213,7 @@ scope (#1299), so the backend error dialog of #1300 shows it from each path that
 | --- | --- | --- |
 | A kernel module is absent or cannot be loaded | `kernel_missing` | The render fails; the dialog shows. |
 | A pipeline does not compile on the driver | `pipeline_compile_failed` | The render fails; the dialog shows. |
-| A device start fails after the context check (`QVulkanInstance::create`, the Qt Quick device on the display device) | `device_create_failed` | The start uses the next backend, as a failure of the context check does. |
+| A device start fails after the context check (the Qt Quick device; on Linux `QVulkanInstance::create`) | `device_create_failed` | The start uses the next backend, as a failure of the context check does. |
 | Device lost during a session | `device_lost` | The render fails; the dialog shows. |
 | Out of device memory (`VK_ERROR_OUT_OF_DEVICE_MEMORY`, and the memory limit of 4.2) | `out_of_device_memory` | The renderer releases its GPU caches and runs the render one more time. A second failure of a full-size render: `function` scope with Retry. A second failure at the smallest preview size (`DecodeRes::EIGHTH`): `backend` scope. |
 | The saved fallback cannot start either | `device_create_failed` for each backend | The start tries the other fallback backend of the build; when no backend starts, a native message box shows each error and the log file, and the start exits with code 1. |
@@ -460,7 +460,7 @@ VulkanContext                      process owner of instance, pipeline device, d
 
 | Owner | Input | Output | Lifetime | Error surface |
 | --- | --- | --- | --- | --- |
-| `VulkanContext` | Device preference (`ALCEDO_VULKAN_DEVICE`), required features | `VkInstance`, `VkPhysicalDevice`, the pipeline `VkDevice` and its queue, the display `VkDevice` (from VK18) and its queue, one VMA allocator for each device, capability record | Process. Created before the first `QQuickWindow` when the editor uses Vulkan. | Exception with the device name and the absent feature |
+| `VulkanContext` | Device preference (`ALCEDO_VULKAN_DEVICE`), required features | `VkInstance`, `VkPhysicalDevice`, the pipeline `VkDevice` with its queue and its VMA allocator, on Linux the display `VkDevice` (from VK18) and its queue, capability record | Process. Created before the first `QQuickWindow` when the editor uses Vulkan. | Exception with the device name and the absent feature |
 | `VulkanShaderModuleRegistry` | Kernel name | `VkShaderModule` from a packaged `.spv` file | `VulkanContext` | Exception with the kernel name and the file path |
 | `VulkanComputePipelineCache` | Kernel name, specialization values | `VkPipeline`, `VkPipelineLayout`, descriptor set layout | `VulkanContext`. The `VkPipelineCache` data is stored in the application cache folder. | Exception with the kernel name and the `VkResult` |
 | `VulkanBackend` | Size, format | `Buffer`, `Texture2D` (move-only), counters | Render device | Exception with the size and the budget |
@@ -469,28 +469,33 @@ VulkanContext                      process owner of instance, pipeline device, d
 
 ### 4.2 Rules
 
-- The pipeline and Qt Quick use two `VkDevice` objects on one `VkPhysicalDevice` (B5). Each
-  device has one queue of the graphics family. The pipeline code uses only the pipeline device;
-  Qt Quick uses only the display device. Besides Qt Quick, only the Vulkan lease adapter submits
+- The pipeline and Qt Quick use two devices on one GPU (B5). The pipeline code uses only the
+  pipeline device; Qt Quick uses only its own device. On Linux each of the two `VkDevice` objects
+  has one queue of the graphics family. Besides Qt Quick, only the Vulkan lease adapter submits
   to the display queue (initial image layouts, ownership acquires, frame signals), and only on the
   render thread of the window, the thread of Qt's own submissions, so no submission of the program
   runs at the same time as Qt's `vkDeviceWaitIdle` (VX2, section 9.2; VK18 record). The render devices (editor, thumbnails, export) run on threads of their own
   and submit to the pipeline queue only through `VulkanContext::SubmitToPipelineQueue`, which
   holds one lock for `vkQueueSubmit2` (VK2).
-- A frame image for the viewport is an RGBA16F image of the pipeline device (RGBA32F until
-  section 9.7), in a dedicated allocation exported as `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT`, and an image with
-  the same create info on the display device, bound to the imported memory. The Win32 handle is
-  closed after the import. The pipeline releases the image to `VK_QUEUE_FAMILY_EXTERNAL` in
+- A frame image for the viewport is an RGBA16F image (RGBA32F until section 9.7). Windows: a
+  shared Direct3D 11 texture of the device of Qt Quick, imported as an image of the pipeline
+  device (`VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT`, `ImportDirect3DFrameImage`). The
+  pipeline releases it to `VK_QUEUE_FAMILY_EXTERNAL` in `GENERAL` and waits for its copy on the
+  host before it publishes the frame, so Qt Quick needs no wait.
+- Linux: a frame image is an image of the pipeline device in a dedicated allocation exported as
+  `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT`, and an image with the same create info on the
+  display device, bound to the imported memory. The pipeline releases the image to `VK_QUEUE_FAMILY_EXTERNAL` in
   `SHADER_READ_ONLY_OPTIMAL`; at the import the lease adapter submits the acquire in the same
   layout on the display queue, before the QRhi frame that samples the image (queue order). The
   display image enters `QRhiTexture::createFrom` with `SHADER_READ_ONLY_OPTIMAL`.
-- A frame image stays unchanged until every QRhi frame that sampled it has completed: a timeline
-  semaphore of the display device counts the submitted QRhi frames (`afterFrameEnd`), the release
+- A frame image stays unchanged until every QRhi frame that sampled it has completed: a fence of the
+  device of Qt Quick (Windows: `ID3D11Fence`; Linux: a timeline semaphore; macOS: a completion
+  handler) counts the submitted QRhi frames (`afterFrameEnd`), the release
   of a slot records the last submitted frame, and the producer waits for that value before it
   writes the image again (`ProducerAcquireWritable`, at most 5 s). The images are the slots of
   `DirectPresentQueue`, as for CUDA and OpenCL. A target of an old generation is destroyed only
   when no layer imports it and its frames have completed (VK18 record).
-- The display device enables every supported core feature except `robustBufferAccess`, and the
+- The display device (Linux) enables every supported core feature except `robustBufferAccess`, and the
   extensions of `QRhiVulkanInitParams::preferredExtensionsForImportedDevice()` that the device
   has. Qt reads the features of the physical device and assumes that they are enabled for an
   imported device.
@@ -667,18 +672,17 @@ PipelineExecutor (preference Vulkan)
 Success, editor (from VK18):
 
 ```text
-main: ApplyEditorBackendBeforeWindow(Vulkan) -> VulkanContext::InstanceOrCreate (pipeline
-      device, display device) -> QVulkanInstance::setVkInstance
-  -> BindEditorGraphicsToWindow: QQuickGraphicsDevice::fromDeviceObjects(physical device,
-     display device, family, queue)
+main: ApplyEditorBackendBeforeWindow -> VulkanContext::InstanceOrCreate(editor_display)
+  -> BindEditorGraphicsToWindow: QQuickGraphicsDevice::fromAdapter(LUID of the Vulkan device),
+     swap interval 0 (Windows; Linux: fromDeviceObjects of the display device)
   -> Renderer<VulkanBackend>::Render -> FramePresenter<VulkanBackend>::Present
        -> DirectFrameSink::MapResourceForWrite (VulkanDevice) -> ProducerAcquireWritable
           (waits for the QRhi frames that sampled the slot)
        -> VulkanBackend::PresentTexture2D: copy into the frame image, release to
-          VK_QUEUE_FAMILY_EXTERNAL in SHADER_READ_ONLY_OPTIMAL, wait
+          VK_QUEUE_FAMILY_EXTERNAL in kPresentTargetReleaseLayout, wait
   -> DirectPresentQueue -> EditorViewportRenderer::consumeDirectFrames:
-     QRhiTexture::createFrom(display VkImage, SHADER_READ_ONLY_OPTIMAL)
-     -> VulkanLeaseAdapter::NoteRendererImport (acquire on the display queue)
+     QRhiTexture::createFrom(ID3D11Texture2D; Linux: display VkImage)
+     -> VulkanLeaseAdapter::NoteRendererImport (Linux: acquire on the display queue)
   -> viewport composite pass (scaleZoom.y and pan.y negated when !QRhi::isYUpInNDC())
   -> QQuickWindow::afterFrameEnd -> VulkanLeaseAdapter::NoteRendererFrameSubmitted (frame signal)
 ```
@@ -5669,7 +5673,8 @@ Two controls confirm the cause (pan case, same computer):
 without a wait), `QT_QPA_UPDATE_IDLE_TIME=0`, and an event filter that holds each
 `QEvent::UpdateRequest` until `IDXGIOutput::WaitForVBlank` of the monitor of the window returns.
 `ALCEDO_VULKAN_VBLANK_UPDATES=0` gives the swapchain pacing back for measurements.
-Section 9.7 shows that these presents have no synchronization on the screen.
+Section 9.7 shows that these presents have no synchronization on the screen. Section 9.9 removes
+this change with the Vulkan display on Windows (2026-12-21).
 
 | Case (Vulkan, RTX 3080) | Swapchain pacing | Update requests at the vertical blank | Direct3D 11 |
 | --- | --- | --- | --- |
@@ -6282,8 +6287,8 @@ Two of the third exports had one submission of 9.1 and 10.5 ms, when the GPU low
 [#1653](https://github.com/zidage/AltRaw/issues/1653)) before a change of the application.
 
 **Method.** `EditorRhiHarness --case=production-display-path` pans for 5 s and then shows a new
-pipeline frame for each display update for 5 s. `--display=direct3d11` selects the Direct3D
-display. A frame image is a shared RGBA16F texture of the Direct3D device, imported into the
+pipeline frame for each display update for 5 s. `--display=direct3d11` selected the Direct3D
+display (P2 deleted this option). A frame image is a shared RGBA16F texture of the Direct3D device, imported into the
 pipeline device (zero copy). Shared Direct3D fences, imported as timeline semaphores, are the only
 synchronization, and no thread waits for them. PresentMon 2.6.1 recorded the screen. The window is
 1600 x 952 (scale 2, RTX 3080 Laptop, 4K at 60 Hz) or 1600 x 832 (scale 1.5, Iris Xe, 1440p at
@@ -6360,18 +6365,157 @@ frames as dropped, and this was not examined.
 
 Not measured: AMD, a maximized window, and the application itself.
 
+### 9.9 Direct3D display on Windows (#1653, phase P2, 2026-12-21)
+
+**Status:** complete. Qt Quick renders with Direct3D 11 on Windows, and the pipeline stays on Vulkan
+(option A with swap interval 0, section 9.8). The present-to-screen value of 21 ms on a 60 Hz
+display is work of P3, the frame clock.
+
+**What changed.**
+
+| Part | Before | Now |
+| --- | --- | --- |
+| Display device on Windows | A second `VkDevice` of AltRaw | A Direct3D 11 device that Qt creates on the adapter LUID of the pipeline device |
+| Frame image on Windows | Vulkan image, exported as an opaque Win32 handle | Shared RGBA16F Direct3D 11 texture, imported into the pipeline device |
+| Pacing on Windows | `VblankUpdateGate`, `QT_QPA_UPDATE_IDLE_TIME=0`, `ALCEDO_VULKAN_VBLANK_UPDATES` | Swap interval 0 in the window format, and the vertical blank thread of Qt |
+| Synchronization | Two binary semaphores and a timeline semaphore for each target | One `ID3D11Fence` that counts the display frames |
+| Test paths of P1 | `--display` and `--swap-interval` of the harness, shared fences, a second writable kind | Deleted. The harness uses the product start and the product copy |
+
+`VulkanLeaseAdapter` has one form for each platform: `vulkan_lease_adapter.cpp` (Linux),
+`vulkan_metal_lease_adapter.cpp` (macOS), and `vulkan_direct3d_lease_adapter.cpp` (Windows). The
+product copy waits on the host for its submission before it publishes the frame, on each platform. A
+fence for the write is thus not necessary, and the shared fences of P1 have no measurable gain:
+P1 and P2 have the same values below.
+
+**Primary success call chain:**
+
+```text
+main -> ApplyEditorBackendBeforeWindow (Vulkan context, LUID check)
+  -> BindEditorGraphicsToWindow (fromAdapter, swap interval 0)
+  -> EditorViewportRenderer -> VulkanLeaseAdapter::CreateTarget
+     (ID3D11Device::CreateTexture2D, shared handle, ImportDirect3DFrameImage)
+  -> DirectFrameSink::MapResourceForWrite (VulkanProducerWaitReusable: the frame fence)
+  -> VulkanBackend::PresentTexture2D (copy, host wait)
+  -> NotifyReady -> QRhi samples the texture -> NoteRendererFrameSubmitted (fence signal)
+  -> Qt presents without a wait -> DWM shows the newest frame
+```
+
+**Primary failure call chain:**
+
+```text
+The Vulkan device has no adapter LUID, or cannot import a Direct3D 11 texture
+  -> ApplyEditorBackendBeforeWindow returns the error -> the start failure message, exit code 1
+A target cannot be created
+  -> CreateTarget returns no lease and its error text -> the frame is refused, no other path starts
+A display frame does not complete in 5 s
+  -> VulkanProducerWaitReusable returns false -> the write is refused, the image is not written
+```
+
+**Method.** `EditorRhiHarness --case=production-display-path` as in section 9.8, release build, one
+process at a time, alternating order, with a check of the driver errors after each run. "Vulkan" is
+the harness of P1 with the display of `main`. The computer was quiet for the first table: DWM
+composed 14 frames for each second before each run.
+
+| Value (quiet computer) | Vulkan | P2 |
+| --- | --- | --- |
+| Present mode, all runs | Copy with GPU GDI | Composed: Flip |
+| RTX 3080, 60 Hz: pan, present to screen, median (ms) | 32.7; 32.7; 32.7 | 33.0; 33.0; 32.9 |
+| RTX 3080, 60 Hz: update, present to screen, median (ms) | 32.5; 32.6; 32.6 | 32.9; 32.9; 32.9 |
+| RTX 3080, 60 Hz: dropped frames in 160, pan / update | 0; 0; 0 / 1.1; 0.5; 1.1 | 2.7; 2.7; 3.2 / 0; 0; 0 |
+| RTX 3080, 60 Hz: GUI thread wait, 95th percentile (ms) | 0.49; 0.49; 0.52 | 0.53; 0.51; 0.55 |
+| Iris Xe, 240 Hz: pan, present to screen, median (ms) | 13.4; 13.8; 13.5 | 12.4; 10.4; 18.3 (*) |
+| Iris Xe, 240 Hz: update, present to screen, median (ms) | 20.2; 20.2; 19.7 | 17.1; 18.4; 21.4 (*) |
+| Iris Xe, 240 Hz: pan, frames on the screen for each second | 57; 58; 58 | 60; 60; 57 (*) |
+| Iris Xe, 240 Hz: GUI thread wait, 95th percentile (ms) | 2.9; 2.8; 3.1 | 0.51; 0.51; 0.72 (*) |
+| RTX 3080, screen of the Iris Xe (240 Hz): pan / update, present to screen (ms) | 12.1 / 15.8 | 9.1 / 11.7 |
+| RTX 3080, screen of the Iris Xe: GUI thread wait, 95th percentile (ms) | 1.9 | 0.39 |
+| Iris Xe, screen of the RTX 3080 (60 Hz): pan / update, present to screen (ms) | 32.8; 32.7 / 32.6; 32.5 | 28.0; 28.0 / 32.6; 33.8 |
+| Iris Xe, screen of the RTX 3080: GUI thread wait, 95th percentile (ms) | 3.6; 2.2 | 0.77; 0.67 |
+
+(*) DWM started to compose the other display in this run (22 frames for each second).
+
+P1 with interval 0 had 33.0 and 33.0 ms, and 3.2 and 2.1 dropped frames, in the same pan on the
+RTX 3080.
+
+**Busy computer.** Earlier on the same day another window kept the second display busy: DWM composed
+45 to 57 frames for each second there. P1 and P2 were equal in this state too.
+
+| Value (busy computer, medians of the runs) | Vulkan | P2 |
+| --- | --- | --- |
+| Iris Xe, 240 Hz: pan, present to screen (ms) | 41.1; 39.2 | 48.9; 48.0; 47.6 |
+| Iris Xe, 240 Hz: pan, frames on the screen for each second | 43; 41 | 56; 55; 53 |
+| Iris Xe, 240 Hz: GUI thread wait, 95th percentile (ms) | 8.7; 6.5 | 15.6; 16.0; 15.7 |
+| Iris Xe, screen of the RTX 3080: pan, present to screen (ms) | 48.6; 47.1 | 101; 89 |
+| Iris Xe, screen of the RTX 3080: pan, frames on the screen for each second | 37; 45 | 56; 52 |
+| RTX 3080, screen of the Iris Xe: pan / update, present to screen (ms) | 33.4; 33.3 / 36.4; 32.7 | 30.3; 30.6 / 24.1; 23.6 |
+| RTX 3080, screen of the Iris Xe: pan, step to frame end (ms) | 9.2; 9.2 | 1.7; 1.6 |
+
+When DWM and AltRaw together use the full Iris Xe, P2 shows more frames, but each frame is later than
+with Vulkan. Interval 0 does not limit the input, so frames wait in the queue of the GPU. This is a
+condition for P3.
+
+**The vertical blank thread of Qt has two limits** (Qt 6.9.3, `qdxgivsyncservice.cpp`). It runs only
+when the adapter of Qt has the screen of the window. Qt also multiplies the origin of a screen by its
+scale, although the origin is in device pixels, so it does not find a scaled screen beside the main
+one. Qt then uses a timer (5 ms at 60 Hz, 1 ms at 240 Hz). The log category
+`qt.qpa.screen.updates` shows which one runs. The timer costs GPU work and adds no latency on a quiet
+computer: a timer of 16 ms was slower (36 and 38 ms against 28 ms, Iris Xe on the 60 Hz screen). P3
+needs a clock that does not depend on this thread.
+
+**Slots and idle query (#1268).** Four builds of the harness: 4 or 3 slots, with and without the idle
+query. `production-update-rate` writes frames faster than the display shows them.
+
+| Writes that waited more than 1 ms in about 290 | 4 slots, query (code) | 3 slots, query | 4 slots, no query | 3 slots, no query |
+| --- | --- | --- | --- | --- |
+| Iris Xe, busy computer | 37; 26; 23; 15 | 40; 32; 39; 33 | 53; 51; 46; 45 | 49; 54 |
+| Iris Xe, quiet computer | 1; 1 | 1; 1 | 1; 1 | 1; 1 |
+| RTX 3080, 60 Hz, also with a fast producer and GPU load | 1 in each run | 1 in each run | 1 in each run | 1 in each run |
+
+Both parts have an effect on a busy Iris Xe, and the Linux display needs them, so they stay. A slot
+gets its image at the first write that needs it: the quiet Iris Xe and the RTX 3080 on the 240 Hz
+screen used 2 images, and the RTX 3080 on the 60 Hz screen used 3.
+
+**What was proven (executed tests), debug build:**
+
+| Suite | RTX 3080 | Iris Xe |
+| --- | --- | --- |
+| `VulkanContextTest` (7, one skipped) | PASS | PASS |
+| `EditorRhiBackendTypesTest` (8), `PipelineFrameSinkTest` (25), `EditorViewportSuspensionTest` (3) | PASS | PASS |
+| `MaskCoveragePresentationTest` (7), `ViewportCoverageCompositeTest` (21), `MaskRangeCoverageProbeTest` (6) | PASS | PASS |
+| `EditorRhiHarness.VulkanProduction*` (5), `EditorPreviewPresentTrajectoryTest` (1) | PASS | PASS |
+| `VulkanStartCheckTest` and `VulkanStartCheckGpuTest` (21) | PASS | GPU part (3) PASS |
+| `DirectPresentSlotSelectionTest` (16), `VulkanRequirementsTest` (16), `ErrorRecordTest` and `VulkanErrorRecordTest` (23), `EditorOverlayInteractionTest` (41) | PASS | not run |
+
+Commands: `scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target <suite>`, then
+`ctest --test-dir build/debug -j 1 -R <suite>` with `ALCEDO_VULKAN_DEVICE=NVIDIA` or `Iris`. The
+release `alcedo_main` builds. No run gave an error of the NVIDIA driver.
+
+**LOC note:** on Windows the new adapter (300 lines) replaces the Vulkan display adapter (503 lines,
+Linux only now) and `VblankUpdateGate` (197 lines). P2 adds 653 lines to the source and the tests and
+deletes 1427. Against the code before P1 the product source is about 100 lines longer, because the
+Linux form stays.
+
+**Residual gaps:**
+
+- The application itself was not measured: a slider drag needs input from a user.
+- Not measured: AMD, a maximized window, and builds for Linux and macOS after this change.
+- `EditorRealRawGpuE2eTest` builds again (it used a function that #1651 removed), but it stays
+  disabled because its end can lock.
+- `EditorViewportRenderer` destroys its targets while the pipeline can still write one of them. This
+  is older than P2 and is in the backlog of #1653.
+
 ## 10. Risks and stop conditions
 
 | Id | Risk | Detection | Response |
 | --- | --- | --- | --- |
-| R1 | Qt Quick on Vulkan on Windows has a worse resize or a different display color than Direct3D 11. | VX2: the resize part occurred (Iris Xe about 4 times the Direct3D 11 time for each step, RTX 3080 a longer tail). The color part did not occur. | VK18 stopped; the user started it on 2026-11-28 as an option of development builds. The product viewport has the same resize (section 9.2, 2026-11-28: Iris Xe about 55 ms for each step). The new resize design ([#1040](https://github.com/zidage/AlcedoStudio/issues/1040)) is a condition of VK21. |
+| R1 | Qt Quick on Vulkan on Windows has a worse resize or a different display color than Direct3D 11. | VX2: the resize part occurred (Iris Xe about 4 times the Direct3D 11 time for each step, RTX 3080 a longer tail). The color part did not occur. | VK18 stopped; the user started it on 2026-11-28 as an option of development builds. The product viewport has the same resize (section 9.2, 2026-11-28: Iris Xe about 55 ms for each step). The new resize design ([#1040](https://github.com/zidage/AlcedoStudio/issues/1040)) is a condition of VK21. Closed for Windows on 2026-12-21: Qt Quick renders with Direct3D 11 again (section 9.9). |
 | R2 | A long dispatch causes a device loss or stops the editor. | VX3: a whole export in one submission holds the preview for 100 ms (RTX 3080) to 2.4 s (Iris Xe); one workgroup of 3 s stops the display device for 3 s. The Qt Quick frames keep vsync with workgroups of normal length. | The split rule of section 4.2 (one export at a time, 8 ms submissions, one in flight, workgroups below 1 ms) and the VK2 data rule. |
 | R3 | Hand-written neural network kernels are slower than the vendor convolution code. | VX4 (not run, A5); the VK15 benchmark against CUDA (section 9.4) | VK15: the DemosaicNet layers are 22 % faster than CUDA (FP32, RTX 3080 Laptop GPU). VK16: the neural Develop is 21 % (Bayer) and 18 % (X-Trans) faster than CUDA on the RTX 3080 Laptop GPU, and takes 1.4 and 2.0 times the Metal (MPSGraph) time on the Apple M4, where MoltenVK exposes no cooperative matrices; macOS keeps Metal (section 1.4). The neural networks of the product use ONNX Runtime (A5). The interop of the Vulkan pipeline with ONNX Runtime DirectML gets a design when VK20 resumes. |
 | R4 | The pipeline and Qt Quick race on the queues of one device. | VX2 thread safety validation: occurred on both devices, with a second queue and with the queue mutex (Qt's `vkDeviceWaitIdle` at resize) | Two devices on one physical device (B5, section 4.2). With them the validation reports 0 threading errors. |
 | R5 | The results differ between GPU vendors more than the tolerance. | Comparison tests on NVIDIA and Intel | The kernel marks the affected expressions as precise. The tolerance does not increase without a record. |
 | R6 | The archive of OpenCL removes support for GPUs with no Vulkan 1.3 driver. | Device reports from users of the VK19 release; the OpenCL fallback of that release keeps such a GPU working (A8) | Decided 2026-12-06 (#1408): a start without a Vulkan 1.3 device ends with an error dialog that links the last release with the three backends (`kLastMultiBackendReleaseUrl`, 0.3.8). |
 | R7 | Software that injects a Vulkan layer makes the application crash. | VX2 step 6 (OBS hook, Steam overlay, Steam Fossilize, NVIDIA layers loaded: no crash, no hang), reports of the VK19 release | The application disables the named implicit layers at start. |
-| R9 | The GUI thread waits for the Vulkan `beginFrame` of the render thread while the pipeline submits on its own device (about 10 ms of each frame on the NVIDIA driver). | VX2 | [#1041](https://github.com/zidage/AlcedoStudio/issues/1041): the cause and a design, a condition of VK21. VK18 measured the GUI block during a resize in the product viewport (section 9.2: 13 ms on Vulkan against 31 ms on Direct3D 11, RTX 3080); the drag wait was not measured again. |
+| R9 | The GUI thread waits for the Vulkan `beginFrame` of the render thread while the pipeline submits on its own device (about 10 ms of each frame on the NVIDIA driver). | VX2 | [#1041](https://github.com/zidage/AlcedoStudio/issues/1041): the cause and a design, a condition of VK21. VK18 measured the GUI block during a resize in the product viewport (section 9.2: 13 ms on Vulkan against 31 ms on Direct3D 11, RTX 3080); the drag wait was not measured again. Closed for Windows on 2026-12-21: the wait is 0.4 to 0.8 ms (95th percentile) on a quiet computer, and up to 16 ms when other windows keep an Iris Xe busy (section 9.9). |
 | R8 | The backends on `main` change faster than the Vulkan passes follow. | Failing comparison tests | Section 5, rule 3. |
 | R10 | A kernel reads an address with no memory. The GPU stops until the Windows GPU timeout, and the editor stops with it (VX5: no device loss before the timeout on NVIDIA 610.62). | VX5 | Debug test runs enable the GPU-assisted validation of the validation layer for each new kernel group. Section 2.4 reports the stall; the restore procedure of section 9.5 follows the reset. |
 | R11 | The memory of the process passes the budget, for example when another process (a second Alcedo process, ONNX Runtime DirectML) takes video memory. Windows places the new memory in shared system memory at about 1/300 of the speed and does not move it back while it is in use. | VX5 | The memory limit and the priorities of section 4.2. Bug #1043 of AI Denoise is the same case for two DirectML processes. |
@@ -6516,8 +6660,9 @@ Remaining defects or unavailable platforms:
 | Neural highlight tolerance | Neural Develop with highlight reconstruction: root mean square; largest value | 2e-5; 0.05 | phase VK16 (CUDA and OpenCL differ from each other by 7.4e-3 at the clip mask) |
 | DemosaicNet tile input | Input side of a Vulkan tile (samples trimmed from the training tile): Bayer; X-Trans | 1058 (14); 1044 (2) | phase VK16 |
 | DirectML reference time | UtNet2, 45.4 megapixels, tile 1536, RTX 3080 Laptop GPU | 0.82 s | AI Denoise plan, DN1 record |
-| Devices for each physical device | `VkDevice` objects that Alcedo creates: pipeline device and display device | 2 | VX2 (section 9.2) |
-| Frame image handle type | External memory type of a viewport frame image | `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT`, dedicated allocation | VX2 |
+| Devices for each physical device | `VkDevice` objects that AltRaw creates: the pipeline device, and the display device on Linux | 1; 2 on Linux | VX2 (section 9.2), section 9.9 |
+| Frame image handle type | External memory type of a viewport frame image | Windows: `VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT`; Linux: `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT`; dedicated allocation | section 9.9, VX2 |
+| Swap interval (Windows) | Swap interval of the editor window: DWM takes the newest frame, and no frame waits in the queue | 0 | sections 9.8 and 9.9 |
 | Frame image ring | Viewport frame images for each viewport | at least 5 | VX2 (2 Qt frames in flight) |
 | Swapchain of Qt (SDR) | Format, color space, present mode, images that Qt 6.9.3 creates | `B8G8R8A8_UNORM`, `SRGB_NONLINEAR`, FIFO, 3 | VX2, `VK_LAYER_LUNARG_api_dump` |
 | Orientation correction | `scaleZoom.y` of the composite pass when `QRhi::isYUpInNDC()` is false | -1 | VX2 |

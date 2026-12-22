@@ -264,8 +264,8 @@ TEST_F(VulkanContextTest, SingleQueueDeviceGivesThePipelineQueueZeroOfItsGraphic
   const VulkanContext& context =
       VulkanContext::Create(OptionsWithValidation(single_queue_device->name));
 
-  // The pipeline device takes the only queue of the family. The display device of phase VK18 is
-  // a second VkDevice with its own queue 0 (plan decision B5), so no queue is shared.
+  // The pipeline device takes the only queue of the family. The display device of phase VK18
+  // (Linux) is a second VkDevice with its own queue 0 (plan decision B5), so no queue is shared.
   EXPECT_EQ(context.Capabilities().name, single_queue_device->name);
   EXPECT_EQ(context.PipelineQueue().family_index, *single_queue_device->pipeline_family);
   EXPECT_EQ(context.PipelineQueue().queue_index, 0U);
@@ -327,9 +327,9 @@ TEST_F(VulkanContextTest, MacOsEditorDisplayExportsTheDeviceAndTheFrameImageText
 #if !defined(__APPLE__)
   GTEST_SKIP() << "The Metal export is the macOS editor display.";
 #else
-  auto options                  = OptionsOfThisRun();
-  options.create_display_device = true;
-  VulkanContext& context        = VulkanContext::Create(options);
+  auto options           = OptionsOfThisRun();
+  options.editor_display = true;
+  VulkanContext& context = VulkanContext::Create(options);
   ASSERT_TRUE(context.HasEditorDisplay());
   EXPECT_FALSE(context.HasDisplayDevice());
   ASSERT_NE(context.MetalDevice(), nullptr);

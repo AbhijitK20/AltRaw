@@ -59,31 +59,21 @@ auto PipelineCacheFolderOfProcess() -> ProcessPipelineCacheFolder& {
   static ProcessPipelineCacheFolder value;
   return value;
 }
-// The Win32 names: volk is built without VK_USE_PLATFORM_WIN32_KHR, so the Win32 extension
-// headers and their name macros are not included.
-constexpr const char* kWin32SurfaceExtensionName        = "VK_KHR_win32_surface";
-constexpr const char* kExternalMemoryWin32ExtensionName = "VK_KHR_external_memory_win32";
-[[maybe_unused]] constexpr const char* kExternalSemaphoreWin32ExtensionName =
-    "VK_KHR_external_semaphore_win32";
-// Linux: the window surfaces of the Qt platform plugins (Wayland, XCB), and the file descriptor
-// form of the frame image memory.
-[[maybe_unused]] constexpr const char* kWaylandSurfaceExtensionName = "VK_KHR_wayland_surface";
-[[maybe_unused]] constexpr const char* kXcbSurfaceExtensionName     = "VK_KHR_xcb_surface";
-[[maybe_unused]] constexpr const char* kExternalMemoryFdExtensionName =
-    "VK_KHR_external_memory_fd";
-// The external memory extension of the frame images that the pipeline device shares with the
-// display device (decision B5).
+// The extension of the frame images that the pipeline device shares with Qt Quick (decision B5).
+// volk is built without the platform defines, so the headers with these name macros are absent.
 #if defined(_WIN32)
-[[maybe_unused]] constexpr const char* kFrameImageMemoryExtensionName =
-    kExternalMemoryWin32ExtensionName;
-#else
-[[maybe_unused]] constexpr const char* kFrameImageMemoryExtensionName =
-    kExternalMemoryFdExtensionName;
-#endif
+/// Import of the Direct3D 11 textures of Qt Quick (#1653).
+constexpr const char* kFrameImageExtensionName = "VK_KHR_external_memory_win32";
+#elif defined(__APPLE__)
 /// Export of the Metal objects behind Vulkan objects (MoltenVK, phase VK24).
-[[maybe_unused]] constexpr const char* kMetalObjectsExtensionName = "VK_EXT_metal_objects";
-/// `vkGetPhysicalDeviceWin32PresentationSupportKHR` of `VK_KHR_win32_surface`.
-using GetWin32PresentationSupport = VkBool32(VKAPI_PTR*)(VkPhysicalDevice, uint32_t);
+constexpr const char* kFrameImageExtensionName = "VK_EXT_metal_objects";
+#else
+/// Export of the frame image memory to the display device.
+constexpr const char* kFrameImageExtensionName     = "VK_KHR_external_memory_fd";
+// The window surfaces of the Qt platform plugins (Wayland, XCB).
+constexpr const char* kWaylandSurfaceExtensionName = "VK_KHR_wayland_surface";
+constexpr const char* kXcbSurfaceExtensionName     = "VK_KHR_xcb_surface";
+#endif
 
 #if defined(__APPLE__)
 /// The MoltenVK library of an application bundle: Contents/Frameworks/libMoltenVK.dylib next to
@@ -274,10 +264,10 @@ auto VulkanContext::CreateUnlocked(const VulkanInitializationOptions& options)
   context->CreateInstance(options);
   context->SelectPhysicalDevice(options);
   context->CreatePipelineDevice(options);
-#if !defined(__APPLE__)
-  // macOS has no display device: Qt Quick displays with Metal and imports the frame images of the
-  // pipeline device as Metal textures (phase VK24).
-  if (options.create_display_device) {
+#if defined(__linux__)
+  // Windows and macOS have no display device: Qt Quick displays with Direct3D 11 (#1653) and with
+  // Metal (phase VK24), and shares the frame images with the pipeline device.
+  if (options.editor_display) {
     context->CreateDisplayDevice(options);
   }
 #endif
@@ -379,28 +369,8 @@ void VulkanContext::CreateInstance(const VulkanInitializationOptions& options) {
     extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     create_info.pNext = &messenger_info;
   }
-  // A loader with portability drivers (MoltenVK on macOS) lists them only for an instance that
-  // enables the portability enumeration.
-  if (options.create_display_device) {
-#if defined(_WIN32)
-    // The window surface of Qt Quick (QVulkanInstance::surfaceForWindow) and the color spaces of
-    // its swapchain. The two surface extensions are required; the others when the loader has them.
-    for (const char* name : {VK_KHR_SURFACE_EXTENSION_NAME, kWin32SurfaceExtensionName}) {
-      if (!IsInstanceExtensionAvailable(name)) {
-        throw std::runtime_error(std::string("Vulkan: the instance extension ") + name +
-                                 " of the editor window surface is absent.");
-      }
-      extensions.push_back(name);
-    }
-    for (const char* name : {VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME,
-                             VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME}) {
-      if (IsInstanceExtensionAvailable(name)) {
-        extensions.push_back(name);
-      }
-    }
-#elif defined(__APPLE__)
-    // Qt Quick displays with Metal (phase VK24): the instance needs no window surface.
-#elif defined(__linux__)
+#if defined(__linux__)
+  if (options.editor_display) {
     // The window surface of Qt Quick: VK_KHR_surface, and the surface extension of each Qt
     // platform plugin that the loader has (Wayland, XCB). One of the two is required.
     if (!IsInstanceExtensionAvailable(VK_KHR_SURFACE_EXTENSION_NAME)) {
@@ -427,11 +397,10 @@ void VulkanContext::CreateInstance(const VulkanInitializationOptions& options) {
         extensions.push_back(name);
       }
     }
-#else
-    throw std::runtime_error(
-        "Vulkan: the editor display is available on Windows, macOS, and Linux only.");
-#endif
   }
+#endif
+  // A loader with portability drivers (MoltenVK on macOS) lists them only for an instance that
+  // enables the portability enumeration.
   if (IsInstanceExtensionAvailable(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
     extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
     create_info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
@@ -502,7 +471,6 @@ void VulkanContext::SelectPhysicalDevice(const VulkanInitializationOptions& opti
 }
 
 void VulkanContext::CreatePipelineDevice(const VulkanInitializationOptions& options) {
-  const bool external_memory = options.create_display_device || options.share_frames_with_direct3d;
   const auto family = FindPipelineQueueFamily(capabilities_);
   if (!family.has_value()) {
     // SelectVulkanDevice accepts only devices with this family.
@@ -532,40 +500,17 @@ void VulkanContext::CreatePipelineDevice(const VulkanInitializationOptions& opti
   if (capabilities_.HasExtension(kPortabilitySubsetExtensionName)) {
     pipeline_device_extensions_.emplace_back(kPortabilitySubsetExtensionName);
   }
-#if defined(__APPLE__)
-  // The frame images of the editor are Metal textures of Qt Quick (phase VK24). The extension is
-  // enabled whenever the device has it: the export or the thumbnails can create the context before
-  // the editor does, and the extension costs nothing until an object is exported.
-  const bool metal_objects = capabilities_.HasExtension(kMetalObjectsExtensionName);
-  if (metal_objects) {
-    pipeline_device_extensions_.emplace_back(kMetalObjectsExtensionName);
-  } else if (external_memory) {
+  // The frame images of the editor. The extension is enabled whenever the device has it: the export
+  // or the thumbnails can create the context before the editor does, and the extension costs
+  // nothing until an image is shared.
+  frame_images_shareable_ = capabilities_.HasExtension(kFrameImageExtensionName);
+  if (frame_images_shareable_) {
+    pipeline_device_extensions_.emplace_back(kFrameImageExtensionName);
+  } else if (options.editor_display) {
     throw std::runtime_error("Vulkan: device " + capabilities_.name + " has no " +
-                             kMetalObjectsExtensionName +
+                             kFrameImageExtensionName +
                              "; the editor display needs it for the frame images.");
   }
-#else
-  if (external_memory) {
-    // The frame images of the editor are exported to the display device (decision B5).
-    if (!capabilities_.HasExtension(kFrameImageMemoryExtensionName)) {
-      throw std::runtime_error("Vulkan: device " + capabilities_.name + " has no " +
-                               kFrameImageMemoryExtensionName +
-                               "; the editor display needs it for the frame images.");
-    }
-    pipeline_device_extensions_.emplace_back(kFrameImageMemoryExtensionName);
-  }
-#if defined(_WIN32)
-  if (options.share_frames_with_direct3d) {
-    // The shared fences that order the pipeline and the Direct3D display (#1653).
-    if (!capabilities_.HasExtension(kExternalSemaphoreWin32ExtensionName)) {
-      throw std::runtime_error("Vulkan: device " + capabilities_.name + " has no " +
-                               kExternalSemaphoreWin32ExtensionName +
-                               "; the Direct3D display needs it for the shared fences.");
-    }
-    pipeline_device_extensions_.emplace_back(kExternalSemaphoreWin32ExtensionName);
-  }
-#endif
-#endif
   std::sort(pipeline_device_extensions_.begin(), pipeline_device_extensions_.end());
   std::vector<const char*> extension_names;
   extension_names.reserve(pipeline_device_extensions_.size());
@@ -645,7 +590,7 @@ void VulkanContext::CreatePipelineDevice(const VulkanInitializationOptions& opti
   }
 
 #if defined(__APPLE__)
-  if (metal_objects) {
+  if (frame_images_shareable_) {
     // The MTLDevice of the physical device: Qt Quick renders on it, so that it samples the Metal
     // textures of the frame images (phase VK24).
     const auto export_objects = reinterpret_cast<PFN_vkExportMetalObjectsEXT>(
@@ -770,20 +715,10 @@ auto VulkanContext::SamplePipelineClock() const -> std::optional<PipelineClockSa
   return sample;
 }
 
+#if defined(__linux__)
 void VulkanContext::CreateDisplayDevice(const VulkanInitializationOptions& options) {
-#if defined(_WIN32) || defined(__linux__)
   const uint32_t family = pipeline_queue_.family_index;
-#if defined(_WIN32)
-  const auto presentation_support = reinterpret_cast<GetWin32PresentationSupport>(
-      vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceWin32PresentationSupportKHR"));
-  if (presentation_support == nullptr ||
-      presentation_support(physical_device_, family) != VK_TRUE) {
-    throw std::runtime_error("Vulkan: queue family " + std::to_string(family) + " of " +
-                             capabilities_.name +
-                             " cannot present to a window; the editor display needs it.");
-  }
-#endif
-  // Linux: the presentation query needs the display connection of the Qt platform plugin, which
+  // The presentation query needs the display connection of the Qt platform plugin, which
   // does not exist before QGuiApplication. Qt Quick reports a queue family that cannot present
   // when it creates the swapchain, and the start then uses the next backend (#1301).
 
@@ -811,7 +746,7 @@ void VulkanContext::CreateDisplayDevice(const VulkanInitializationOptions& optio
                              " has no timelineSemaphore; the editor display needs it.");
   }
 
-  display_device_extensions_ = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, kFrameImageMemoryExtensionName};
+  display_device_extensions_ = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, kFrameImageExtensionName};
   for (const auto& name : display_device_extensions_) {
     if (!capabilities_.HasExtension(name)) {
       throw std::runtime_error("Vulkan: device " + capabilities_.name + " has no " + name +
@@ -855,11 +790,8 @@ void VulkanContext::CreateDisplayDevice(const VulkanInitializationOptions& optio
   display_queue_.family_index = family;
   display_queue_.queue_index  = 0;
   display_device_functions_.vkGetDeviceQueue(device, family, 0, &display_queue_.queue);
-#else
-  (void)options;
-  throw std::runtime_error("Vulkan: the display device of the editor is Windows and Linux only.");
-#endif
 }
+#endif
 
 auto VulkanContext::FindMemoryType(uint32_t type_bits, VkMemoryPropertyFlags properties) const
     -> uint32_t {
@@ -880,10 +812,10 @@ auto VulkanContext::PipelineMemoryPriorityEnabled() const -> bool {
 }
 
 auto VulkanContext::HasEditorDisplay() const -> bool {
-#if defined(__APPLE__)
-  return metal_device_ != nullptr;
-#else
+#if defined(__linux__)
   return HasDisplayDevice();
+#else
+  return frame_images_shareable_;
 #endif
 }
 
@@ -891,7 +823,7 @@ auto VulkanContext::ExportMetalTexture(VkImage image) const -> void* {
 #if defined(__APPLE__)
   if (export_metal_objects_ == nullptr) {
     throw std::runtime_error("Vulkan: the pipeline device of " + capabilities_.name + " has no " +
-                             kMetalObjectsExtensionName + ".");
+                             kFrameImageExtensionName + ".");
   }
   VkExportMetalTextureInfoEXT texture_info{};
   texture_info.sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT;

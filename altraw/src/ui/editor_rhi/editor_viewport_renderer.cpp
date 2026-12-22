@@ -224,19 +224,16 @@ void EditorViewportRenderer::initialize(QRhiCommandBuffer* /*command_buffer*/) {
       update();
     }
     rhi_                = next_rhi;
-    adapter_            = MakeLeaseTargetAdapter(rhi_);
-#if defined(__APPLE__)
-    // Qt Quick displays the Vulkan frames with Metal on macOS (phase VK24).
-    constexpr QRhi::Implementation kVulkanDisplayRhi = QRhi::Metal;
-#else
-    constexpr QRhi::Implementation kVulkanDisplayRhi = QRhi::Vulkan;
-#endif
-    bool display_rhi_supported = rhi_->backend() == kVulkanDisplayRhi;
+    adapter_            = MakeLeaseTargetAdapter();
+    // The QRhi of EditorQtGraphicsApi().
 #if defined(_WIN32)
-    // Qt Quick on Direct3D 11 is the display of `EditorRhiHarness --display=direct3d11` (#1653).
-    display_rhi_supported = display_rhi_supported || rhi_->backend() == QRhi::D3D11;
+    constexpr QRhi::Implementation kDisplayRhi = QRhi::D3D11;
+#elif defined(__APPLE__)
+    constexpr QRhi::Implementation kDisplayRhi = QRhi::Metal;
+#else
+    constexpr QRhi::Implementation kDisplayRhi = QRhi::Vulkan;
 #endif
-    if (!display_rhi_supported) {
+    if (rhi_->backend() != kDisplayRhi) {
       qCWarning(editorPresentLog,
                 "[EditorPresent] Vulkan present selected but Qt RHI is not %s (api=%d).",
                 EditorQtGraphicsApiName(), static_cast<int>(rhi_->backend()));

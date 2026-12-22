@@ -3,8 +3,9 @@
 
 // The macOS form of the Vulkan pairing of the editor viewport (#1036, phase VK24): the Vulkan
 // pipeline (MoltenVK) writes frame images whose Metal textures Qt Quick on Metal samples. The
-// Windows form is vulkan_lease_adapter.cpp. The volk headers come first: QRhi includes the Vulkan
-// headers with VK_NO_PROTOTYPES as volk needs.
+// Linux form is vulkan_lease_adapter.cpp, the Windows form is vulkan_direct3d_lease_adapter.cpp.
+// The volk headers come first: QRhi includes the Vulkan headers with VK_NO_PROTOTYPES as volk
+// needs.
 #if defined(HAVE_VULKAN) && defined(__APPLE__)
 #include "vulkan/vulkan_context.hpp"
 #include "vulkan/vulkan_present_target.hpp"
