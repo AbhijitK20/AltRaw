@@ -5,6 +5,7 @@
 
 #include <QDate>
 #include <QString>
+#include <QStringList>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -82,6 +83,9 @@ struct ExportQueueBuildResult {
   int                       skipped_count_ = 0;
   QString                   first_error_{};
   std::vector<ExportTarget> queued_targets_{};
+  /// Edit in Photoshop: the names of the HDR photos that the handoff refused (HP3). Each one is
+  /// also counted in skipped_count_; first_error_ does not report them.
+  QStringList               hdr_refused_names_{};
 };
 
 }  // namespace altraw::ui

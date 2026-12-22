@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QList>
 #include <QLocale>
 #include <QSet>
@@ -16,6 +17,9 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QVariantMap>
+#include <utility>
+
+#include "edit/operators/utils/color_utils.hpp"
 
 namespace altraw::ui::test {
 namespace {
@@ -265,6 +269,119 @@ TEST(ExportRecipeBuilderTest, ApplyPresetKeepsTheDestination) {
             Builder::ToVariantMap(current));
 }
 
+// Plan section 3.1: each handoff profile is an SDR encoding at 100 nits; `drt` keeps the encoding
+// of the DRT of each photo.
+TEST(ExportRecipeBuilderTest, OutputColorIdsMapToTheSdrEncodingsOfTheHandoffProfiles) {
+  using ColorUtils::ColorSpace;
+  using ColorUtils::EOTF;
+  EXPECT_EQ(Builder::HandoffOutputColors(),
+            (QStringList{QStringLiteral("srgb"), QStringLiteral("display_p3"),
+                         QStringLiteral("adobe_rgb"), QStringLiteral("prophoto")}));
+  EXPECT_EQ(Builder::OutputColors().front(), QStringLiteral("drt"));
+  EXPECT_EQ(Builder::OutputColors().size(), 5);
+
+  const std::pair<QString, std::pair<ColorSpace, EOTF>> expected[] = {
+      {QStringLiteral("srgb"), {ColorSpace::REC709, EOTF::SRGB_PIECEWISE}},
+      {QStringLiteral("display_p3"), {ColorSpace::P3_D65, EOTF::SRGB_PIECEWISE}},
+      {QStringLiteral("adobe_rgb"), {ColorSpace::ADOBE_RGB, EOTF::GAMMA_2_2}},
+      {QStringLiteral("prophoto"), {ColorSpace::PROPHOTO, EOTF::GAMMA_1_8}},
+  };
+  for (const auto& [id, encoding] : expected) {
+    SCOPED_TRACE(id.toStdString());
+    const auto profile = Builder::OutputColorProfile(id);
+    ASSERT_TRUE(profile.has_value());
+    EXPECT_EQ(profile->encoding_space, encoding.first);
+    EXPECT_EQ(profile->encoding_eotf, encoding.second);
+    EXPECT_EQ(profile->peak_luminance, 100.0f);
+    EXPECT_FALSE(ColorUtils::IsHdrDisplayEotf(profile->encoding_eotf));
+  }
+  EXPECT_FALSE(Builder::OutputColorProfile(QStringLiteral("drt")).has_value());
+  EXPECT_FALSE(Builder::OutputColorProfile(QStringLiteral("rec2020_pq")).has_value());
+
+  // An export keeps the DRT encoding by default; an unknown id is rejected.
+  ExportRecipeOptions options = Builder::Defaults();
+  EXPECT_EQ(options.output_color, QStringLiteral("drt"));
+  options.output_color = QStringLiteral("rec2020_pq");
+  ASSERT_TRUE(Builder::Validate(options).has_value());
+  EXPECT_EQ(Builder::Validate(options)->field, QStringLiteral("output_color"));
+  options.output_color = QStringLiteral("adobe_rgb");
+  EXPECT_FALSE(Builder::Validate(options).has_value());
+  EXPECT_EQ(Builder::FromVariantMap(Builder::ToVariantMap(options)).output_color,
+            QStringLiteral("adobe_rgb"));
+  // A preset with another output color writes other files.
+  EXPECT_FALSE(Builder::HasSamePresetOptions(options, Builder::Defaults()));
+}
+
+// HP1, HP2, HD8: Display P3, 16 bits, no compression, `~/.alcedo/photoshop`, `{source}-AltRaw`.
+TEST(ExportRecipeBuilderTest, HandoffDefaultsAreDisplayP3SixteenBitTiffInTheHomeAlcedoFolder) {
+  EXPECT_EQ(Builder::DefaultHandoffFolder(),
+            QDir::cleanPath(QDir::homePath() + QStringLiteral("/.alcedo/photoshop")));
+  const HandoffOptions defaults = Builder::HandoffDefaults();
+  EXPECT_EQ(defaults.output_color, QStringLiteral("display_p3"));
+  EXPECT_EQ(defaults.bit_depth, 16);
+  EXPECT_EQ(defaults.tiff_compression, QStringLiteral("NONE"));
+  EXPECT_EQ(defaults.out_dir, Builder::DefaultHandoffFolder());
+  EXPECT_EQ(defaults.file_name_pattern, QStringLiteral("{source}-AltRaw"));
+  EXPECT_FALSE(Builder::ValidateHandoff(defaults).has_value());
+}
+
+// HP6 and plan section 3.2: the fixed options of a handoff cannot come from the handoff options.
+TEST(ExportRecipeBuilderTest, HandoffExportOptionsFixTheFormatSizeProfileAndMetadata) {
+  HandoffOptions handoff            = Builder::HandoffDefaults();
+  handoff.output_color              = QStringLiteral("prophoto");
+  handoff.bit_depth                 = 8;
+  handoff.tiff_compression          = QStringLiteral("ZIP");
+  handoff.out_dir                   = QStringLiteral("D:/Handoff");
+  handoff.file_name_pattern         = QStringLiteral("{source}-PS");
+
+  const ExportRecipeOptions options = Builder::HandoffExportOptions(handoff);
+  EXPECT_EQ(options.format, QStringLiteral("TIFF"));
+  EXPECT_EQ(options.bit_depth, 8);
+  EXPECT_EQ(options.tiff_compression, QStringLiteral("ZIP"));
+  EXPECT_EQ(options.resize_mode, QStringLiteral("original"));
+  EXPECT_TRUE(options.include_metadata);
+  EXPECT_TRUE(options.include_gps);
+  EXPECT_TRUE(options.embed_icc_profile);
+  EXPECT_FALSE(options.subfolder_enabled);
+  EXPECT_EQ(options.out_dir, QStringLiteral("D:/Handoff"));
+  EXPECT_EQ(options.file_name_pattern, QStringLiteral("{source}-PS"));
+  EXPECT_EQ(options.output_color, QStringLiteral("prophoto"));
+  EXPECT_FALSE(Builder::Validate(options).has_value());
+
+  // A blank destination is the default folder.
+  handoff.out_dir = QStringLiteral("  ");
+  EXPECT_EQ(Builder::HandoffExportOptions(handoff).out_dir, Builder::DefaultHandoffFolder());
+}
+
+// HD3, HD4: only the four SDR profiles, 8 or 16 bits, and a valid name.
+TEST(ExportRecipeBuilderTest, HandoffRejectsDrtOutputThirtyTwoBitsAndInvalidNames) {
+  HandoffOptions options = Builder::HandoffDefaults();
+  options.output_color   = QStringLiteral("drt");
+  ASSERT_TRUE(Builder::ValidateHandoff(options).has_value());
+  EXPECT_EQ(Builder::ValidateHandoff(options)->field, QStringLiteral("output_color"));
+
+  options           = Builder::HandoffDefaults();
+  options.bit_depth = 32;
+  ASSERT_TRUE(Builder::ValidateHandoff(options).has_value());
+  EXPECT_EQ(Builder::ValidateHandoff(options)->field, QStringLiteral("bit_depth"));
+
+  options                  = Builder::HandoffDefaults();
+  options.tiff_compression = QStringLiteral("JPEG");
+  ASSERT_TRUE(Builder::ValidateHandoff(options).has_value());
+  EXPECT_EQ(Builder::ValidateHandoff(options)->field, QStringLiteral("tiff_compression"));
+
+  options                   = Builder::HandoffDefaults();
+  options.file_name_pattern = QStringLiteral("{source");
+  ASSERT_TRUE(Builder::ValidateHandoff(options).has_value());
+  EXPECT_EQ(Builder::ValidateHandoff(options)->field, QStringLiteral("file_name_pattern"));
+
+  // A rejected handoff does not reach the handler.
+  Builder    builder(nullptr);
+  const auto error = builder.StartHandoff(options, {});
+  ASSERT_TRUE(error.has_value());
+  EXPECT_EQ(error->field, QStringLiteral("file_name_pattern"));
+}
+
 /// QSettings in an INI file of a temporary folder, so the tests do not touch the user settings.
 class ExportRecipePresetSettingsTest : public ::testing::Test {
  protected:
@@ -352,6 +469,36 @@ TEST_F(ExportRecipePresetSettingsTest, LastUsedOptionsAreRestoredWithoutTheDesti
   QSettings{}.setValue(QStringLiteral("export/lastOptions"),
                        QVariantMap{{QStringLiteral("format"), QStringLiteral("WEBP")}});
   EXPECT_TRUE(Builder::HasSamePresetOptions(Builder::LastUsedOptions(), Builder::Defaults()));
+}
+
+// HP7: the handoff options have their own key and keep the destination; the last export options
+// stay as they are.
+TEST_F(ExportRecipePresetSettingsTest, HandoffOptionsAreStoredApartFromTheLastExportOptions) {
+  EXPECT_EQ(Builder::HandoffToVariantMap(Builder::StoredHandoffOptions()),
+            Builder::HandoffToVariantMap(Builder::HandoffDefaults()));
+
+  HandoffOptions options    = Builder::HandoffDefaults();
+  options.output_color      = QStringLiteral("adobe_rgb");
+  options.bit_depth         = 8;
+  options.tiff_compression  = QStringLiteral("LZW");
+  options.out_dir           = QStringLiteral("D:/Retouch");
+  options.file_name_pattern = QStringLiteral("{source}-{sequence:00}");
+  Builder::SaveHandoffOptions(options);
+
+  const HandoffOptions restored = Builder::StoredHandoffOptions();
+  EXPECT_EQ(Builder::HandoffToVariantMap(restored), Builder::HandoffToVariantMap(options));
+  EXPECT_TRUE(QSettings{}.contains(QStringLiteral("export/handoffOptions")));
+  EXPECT_FALSE(QSettings{}.contains(QStringLiteral("export/lastOptions")));
+
+  // Invalid options are not stored, and an invalid stored entry gives the defaults.
+  HandoffOptions invalid = options;
+  invalid.bit_depth      = 32;
+  Builder::SaveHandoffOptions(invalid);
+  EXPECT_EQ(Builder::StoredHandoffOptions().bit_depth, 8);
+  QSettings{}.setValue(QStringLiteral("export/handoffOptions"),
+                       QVariantMap{{QStringLiteral("output_color"), QStringLiteral("drt")}});
+  EXPECT_EQ(Builder::HandoffToVariantMap(Builder::StoredHandoffOptions()),
+            Builder::HandoffToVariantMap(Builder::HandoffDefaults()));
 }
 
 }  // namespace

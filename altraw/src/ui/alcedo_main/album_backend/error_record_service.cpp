@@ -76,6 +76,8 @@ auto ErrorRecordTitle(const ErrorRecord& record) -> i18n::LocalizedText {
       return PL_TEXT("The project file cannot be opened");
     case ErrorCategory::ProjectRowsSkipped:
       return PL_TEXT("Damaged project data was skipped when the project opened");
+    case ErrorCategory::HandoffHdrRefused:
+      return PL_TEXT("HDR photos cannot be opened in Photoshop");
     case ErrorCategory::Unclassified:
       break;
   }

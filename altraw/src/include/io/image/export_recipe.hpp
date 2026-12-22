@@ -133,6 +133,12 @@ struct ExportRecipe {
    * committed snapshot it renders. Set: an explicit export target that replaces the DRT encoding.
    */
   std::optional<ExportColorProfileConfig>   output_color_;
+  /**
+   * The Edit in Photoshop handoff (edit_in_photoshop_handoff_plan.md, HP3): ExportService refuses
+   * the task at enqueue when the DRT of its committed snapshot has ST 2084 or HLG output, also
+   * when output_color_ replaces that encoding.
+   */
+  bool                                      refuse_hdr_output_ = false;
 
   /** Create a recipe that preserves the behavior of the former flat options. */
   static auto            FromLegacyOptions(const ExportFormatOptions& options) -> ExportRecipe;

@@ -169,7 +169,8 @@ TEST(ErrorRecordTest, CategoryTokensAreStableAndRoundTrip) {
                               ErrorCategory::MountOperationRefused,
                               ErrorCategory::StorageFailed,
                               ErrorCategory::ProjectFileUnreadable,
-                              ErrorCategory::ProjectRowsSkipped}) {
+                              ErrorCategory::ProjectRowsSkipped,
+                              ErrorCategory::HandoffHdrRefused}) {
     EXPECT_EQ(ErrorCategoryFromToken(ErrorCategoryToken(category)), category);
   }
   EXPECT_FALSE(ErrorCategoryFromToken("no_such_category").has_value());

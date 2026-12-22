@@ -31,12 +31,14 @@
 #include "app/import_service.hpp"
 #include "app/pipeline_service.hpp"
 #include "app/project_service.hpp"
+#include "edit/graph/drt_node_model.hpp"
 #include "edit/graph/pipeline_document.hpp"
 #include "edit/operators/utils/color_utils.hpp"
 #include "image/image.hpp"
 #include "io/image/export_color_profile_config.hpp"
 #include "io/image/export_icc_profile_resolver.hpp"
 #include "io/image/image_writer.hpp"
+#include "support/drt_output_commit.hpp"
 #include "support/storage_invariants.hpp"
 #include "support/test_temp_directory.hpp"
 #include "type/supported_file_type.hpp"
@@ -943,6 +945,142 @@ TEST_F(ExportServiceTests, ExportPixelsAndIccUseTheSameRecipeColorConfiguration)
   ASSERT_FALSE(omit_pixels.empty()) << omit_path.string();
   EXPECT_GT(cv::norm(rec709_pixels, p3_pixels, cv::NORM_INF), 1.0);
   EXPECT_LE(cv::norm(p3_pixels, omit_pixels, cv::NORM_INF), 1.0);
+}
+
+namespace {
+/// Import @p raw_path into a project of @p project and return its element and image ids.
+auto ImportOnePhoto(ProjectService& project, const std::shared_ptr<PipelineMgmtService>& pipelines,
+                    const std::filesystem::path& raw_path)
+    -> std::optional<std::pair<sl_element_id_t, image_id_t>> {
+  ImportServiceImpl import_service(project.GetSleeveService(), project.GetImagePoolService(),
+                                   pipelines);
+  auto              import_job = std::make_shared<ImportJob>();
+  std::promise<ImportResult> import_done;
+  auto                       import_done_fut = import_done.get_future();
+  import_job->on_finished_                   = [&import_done](const ImportResult& result) {
+    import_done.set_value(result);
+  };
+  import_job = import_service.ImportToFolder({raw_path}, L"", {}, import_job);
+  if (import_job == nullptr || import_done_fut.wait_for(120s) != std::future_status::ready ||
+      import_done_fut.get().imported_ != 1u) {
+    return std::nullopt;
+  }
+  const auto snapshot = import_job->import_log_->Snapshot();
+  import_service.SyncImports(snapshot, L"");
+  return std::make_pair(snapshot.created_[0].element_id_, snapshot.created_[0].image_id_);
+}
+
+/// The recipe of an Edit in Photoshop handoff (edit_in_photoshop_handoff_plan.md, section 3.2):
+/// a 16-bit TIFF with the Display P3 encoding, the embedded profile, and the HDR refusal.
+auto HandoffTask(sl_element_id_t element_id, image_id_t image_id, const std::filesystem::path& path)
+    -> ExportTask {
+  ExportTask task;
+  task.sleeve_id_            = element_id;
+  task.image_id_             = image_id;
+  task.options_.format_      = ImageFormatType::TIFF;
+  task.options_.bit_depth_   = ExportFormatOptions::BIT_DEPTH::BIT_16;
+  task.options_.export_path_ = path;
+  task.recipe_               = ExportRecipe::FromLegacyOptions(task.options_);
+  task.recipe_->output_color_ =
+      ExportColorProfileConfig{ColorUtils::ColorSpace::P3_D65, ColorUtils::EOTF::SRGB_PIECEWISE,
+                               ColorUtils::kSdrDisplayPeakNits};
+  task.recipe_->icc_                      = ExportIccPolicy::EMBED_OUTPUT_PROFILE;
+  task.recipe_->refuse_hdr_output_        = true;
+  // The handoff writes the original pixels; a smaller file keeps the test fast and checks the
+  // same encoding.
+  task.recipe_->resize_.mode_             = ExportResizeMode::LONG_EDGE_PIXELS;
+  task.recipe_->resize_.long_edge_pixels_ = 256;
+  return task;
+}
+}  // namespace
+
+// HO1, Done when: a handoff writes a 16-bit TIFF whose embedded profile is the Display P3 profile
+// of its encoding, from an SDR document.
+TEST_F(ExportServiceTests, HandoffRecipeWritesSixteenBitTiffWithTheDisplayP3Profile) {
+  const auto raw_path = std::filesystem::path(TEST_IMG_PATH) / "raw" / "linear_dng" / "mfzoty.dng";
+  if (!std::filesystem::exists(raw_path)) {
+    GTEST_SKIP() << "Sample DNG file is missing";
+  }
+  ProjectService project(db_path_, meta_path_);
+  auto           pipelines = std::make_shared<PipelineMgmtService>(project.GetStorage(),
+                                                                   test::kDefaultDocumentRenderBackend);
+  const auto     ids       = ImportOnePhoto(project, pipelines, raw_path);
+  ASSERT_TRUE(ids.has_value());
+
+  const auto      export_path = export_dir_ / "handoff-p3.tif";
+  std::error_code cleanup_error;
+  std::filesystem::remove(export_path, cleanup_error);
+  ExportService    export_service(project.GetSleeveService(), project.GetImagePoolService(),
+                                  pipelines);
+  const ExportTask task = HandoffTask(ids->first, ids->second, export_path);
+  export_service.EnqueueExportTask(task);
+  std::promise<std::shared_ptr<std::vector<ExportResult>>> done;
+  auto                                                     fut = done.get_future();
+  export_service.ExportAll(
+      [&done](std::shared_ptr<std::vector<ExportResult>> results) { done.set_value(results); });
+  ASSERT_EQ(fut.wait_for(180s), std::future_status::ready);
+  const auto results = fut.get();
+  ASSERT_NE(results, nullptr);
+  ASSERT_EQ(results->size(), 1u);
+  ASSERT_TRUE((*results)[0].success_) << (*results)[0].message_;
+  EXPECT_TRUE((*results)[0].icc_embedded_);
+  EXPECT_FALSE((*results)[0].wrote_ultra_hdr_);
+
+  auto input = OIIO::ImageInput::open(export_path.string());
+  ASSERT_NE(input, nullptr) << export_path.string();
+  EXPECT_EQ(input->format_name(), std::string("tiff"));
+  EXPECT_EQ(input->spec().format, OIIO::TypeDesc::UINT16);
+  EXPECT_GE(input->spec().nchannels, 3);
+  input->close();
+  const auto p3_icc =
+      ExportIccProfileResolver::ResolveIccProfileBytes(*task.recipe_->output_color_);
+  ASSERT_FALSE(p3_icc.empty());
+  EXPECT_EQ(ReadIccProfileWithOiio(export_path), p3_icc);
+}
+
+// HP3, HD5: a handoff task of a document with ST 2084 or HLG DRT output is refused at enqueue
+// with ExportHdrRefusedError and queues nothing; the same task without the refusal is queued.
+TEST_F(ExportServiceTests, HandoffRecipeRefusesDocumentsWithHdrDrtOutputAndQueuesNothing) {
+  const auto raw_path = std::filesystem::path(TEST_IMG_PATH) / "raw" / "linear_dng" / "mfzoty.dng";
+  if (!std::filesystem::exists(raw_path)) {
+    GTEST_SKIP() << "Sample DNG file is missing";
+  }
+  ProjectService project(db_path_, meta_path_);
+  auto           pipelines = std::make_shared<PipelineMgmtService>(project.GetStorage(),
+                                                                   test::kDefaultDocumentRenderBackend);
+  const auto     ids       = ImportOnePhoto(project, pipelines, raw_path);
+  ASSERT_TRUE(ids.has_value());
+  ExportService export_service(project.GetSleeveService(), project.GetImagePoolService(),
+                               pipelines);
+  const auto    export_path = export_dir_ / "handoff-hdr.tif";
+
+  for (const char* eotf : {"st2084", "hlg"}) {
+    SCOPED_TRACE(eotf);
+    test::CommitDrtOutputValue(*pipelines, ids->first,
+                               {{"encoding_space", "rec2020"}, {"encoding_eotf", eotf}});
+    ASSERT_TRUE(
+        IsHdrExportEncoding(*pipelines->AcquireCommittedSnapshot(ids->first)->Document().Drt()));
+    ExportTask task = HandoffTask(ids->first, ids->second, export_path);
+    EXPECT_THROW(export_service.EnqueueExportTask(task), ExportHdrRefusedError);
+
+    // The flag is the reason: the same task without it is queued.
+    task.recipe_->refuse_hdr_output_ = false;
+    EXPECT_NO_THROW(export_service.EnqueueExportTask(task));
+    export_service.ClearAllExportTasks();
+  }
+
+  // After a refusal the queue is empty: the run writes no file.
+  ExportTask refused = HandoffTask(ids->first, ids->second, export_path);
+  EXPECT_THROW(export_service.EnqueueExportTask(refused), ExportHdrRefusedError);
+  std::promise<std::shared_ptr<std::vector<ExportResult>>> done;
+  auto                                                     fut = done.get_future();
+  export_service.ExportAll(
+      [&done](std::shared_ptr<std::vector<ExportResult>> results) { done.set_value(results); });
+  ASSERT_EQ(fut.wait_for(30s), std::future_status::ready);
+  const auto results = fut.get();
+  ASSERT_NE(results, nullptr);
+  EXPECT_TRUE(results->empty());
+  EXPECT_FALSE(std::filesystem::exists(export_path));
 }
 
 }  // namespace altraw

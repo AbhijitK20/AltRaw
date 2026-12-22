@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -169,6 +170,29 @@ class ImportExportHandler final : public QObject {
       int sdrPngCompressionLevel, const QString& sdrTiffCompression, int ultraHdrQuality,
       bool ultraHdrDitherEnabled, const QVariantMap& recipeOptions,
       const QVariantList& targetEntries);
+  /**
+   * @brief The export run of an Edit in Photoshop handoff (edit_in_photoshop_handoff_plan.md, HO1).
+   *
+   * A TIFF export of @p targetEntries to @p outputDirUrlOrPath at the original size with the
+   * metadata, the location, and the ICC profile; @p recipeOptions gives `outputColor` (a profile
+   * of ExportRecipeBuilder::HandoffOutputColors) and `fileNamePattern`. Each photo with an HDR
+   * source or with HDR output in its committed DRT is refused (HP3, HP4); one
+   * ErrorCategory::HandoffHdrRefused record names them. The run publishes its status text and
+   * counts like an export, but not ExportRunId, exportItemStatuses, or exportItemErrors, so the
+   * Export Queue does not change (HD6). At its end HandoffExportFinished gives the written files.
+   *
+   * @return The refusal text when an export or a handoff runs (HD7); the export state is then
+   *         unchanged. Nothing otherwise: export_inflight tells whether the run started, and the
+   *         export status tells why not.
+   */
+  auto               StartHandoffExportForTargets(const QString& outputDirUrlOrPath, int bitDepth,
+                                                  const QString&      tiffCompression,
+                                                  const QVariantMap&  recipeOptions,
+                                                  const QVariantList& targetEntries) -> std::optional<QString>;
+  /// True when the last run that started is a handoff (StartHandoffExportForTargets).
+  [[nodiscard]] bool ExportRunIsHandoff() const {
+    return export_run_kind_ == ExportRunKind::Handoff;
+  }
   Q_INVOKABLE void         ResetExportState();
   Q_INVOKABLE bool         CanUseHdrExportForTargets(const QVariantList& targetEntries) const;
   /// Remembered export folder as a local path. Falls back to defaultExportFolder when nothing is
@@ -295,6 +319,9 @@ class ImportExportHandler final : public QObject {
   // QML Connections maps a handler onFoo to the signal foo, so a signal that starts with an
   // uppercase letter needs a lowercase twin for QML.
   void exportFinished(int succeeded, int failed, int skipped);
+  /// Emitted once at the end of a handoff run, after ExportFinished, with the absolute paths of
+  /// the files it wrote in the task order. A handoff that does not start emits nothing.
+  void HandoffExportFinished(const QStringList& outputPaths);
   /// Emitted when a user import starts and every one of its @p fileCount files is already in a
   /// mounted folder: no import runs, so no import state change reports the result.
   void ImportLeftAllToMounts(int fileCount);
@@ -302,6 +329,9 @@ class ImportExportHandler final : public QObject {
 
  private:
   enum class ImportPhaseState { Idle, Preparing, Reading, Finalizing };
+  /// The kind of an export run. A handoff run leaves the Export Queue state (ExportRunId,
+  /// exportItemStatuses, exportItemErrors) as the last export left it.
+  enum class ExportRunKind { Export, Handoff };
 
   /// Result of writing a finished import to the project on finalize_thread_.
   struct ImportFinalizeOutcome {
@@ -340,8 +370,21 @@ class ImportExportHandler final : public QObject {
                                    const std::shared_ptr<const ImportLogSnapshot>& snapshot,
                                    const ImportFinalizeOutcome&                    outcome);
   void              JoinFinalizeThread();
-  void              ResetExportProgressState(const i18n::LocalizedText& status);
-  void              SetExportFailureState(const i18n::LocalizedText& message);
+  /// The shared start of StartExportWithRecipeOptionsForTargets and
+  /// StartHandoffExportForTargets.
+  void               StartExportRun(const QString& outputDirUrlOrPath, bool sdrResizeEnabled,
+                                    int sdrMaxLengthSide, int ultraHdrMaxLengthSide, const QString& sdrFormatName,
+                                    int sdrQuality, int sdrBitDepth, int sdrPngCompressionLevel,
+                                    const QString& sdrTiffCompression, int ultraHdrQuality,
+                                    bool ultraHdrDitherEnabled, const QVariantMap& recipeOptions,
+                                    const QVariantList& targetEntries, ExportRunKind kind);
+  /// Clear the counts and set @p status. The Export Queue state is cleared for an export only.
+  void               ResetExportProgressState(const i18n::LocalizedText& status,
+                                              ExportRunKind              kind = ExportRunKind::Export);
+  void               SetExportFailureState(const i18n::LocalizedText& message,
+                                           ExportRunKind              kind = ExportRunKind::Export);
+  /// Report the ErrorCategory::HandoffHdrRefused record of @p names.
+  void               ReportHandoffHdrRefused(const QStringList& names);
   /// Render the queued export tasks; the editor GPU resources are released at this point.
   void              RenderQueuedExport(int skippedCount);
   /// End an export whose GPU resource release failed: every queued image fails with @p error.
@@ -403,6 +446,10 @@ class ImportExportHandler final : public QObject {
   int                           export_succeeded_        = 0;
   int                           export_failed_           = 0;
   int                           export_skipped_          = 0;
+  /// The kind of the last run that started (export_inflight_ became true).
+  ExportRunKind                 export_run_kind_         = ExportRunKind::Export;
+  /// The HDR photos that the running or last handoff refused.
+  int                           handoff_hdr_refused_     = 0;
 
   sl_element_id_t               import_target_folder_id_ = 0;
   std::filesystem::path         import_target_folder_path_{};

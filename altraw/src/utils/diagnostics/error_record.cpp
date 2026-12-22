@@ -69,6 +69,8 @@ constexpr std::array kCategoryRows{
                 ErrorScope::Function, false},
     CategoryRow{ErrorCategory::ProjectRowsSkipped, "project_rows_skipped", ErrorScope::Function,
                 false},
+    CategoryRow{ErrorCategory::HandoffHdrRefused, "handoff_hdr_refused", ErrorScope::Function,
+                false},
 };
 
 /// The text of `TransientBufferArena::AppendSlab` for a slab above the limit of the arena.

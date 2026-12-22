@@ -82,6 +82,8 @@ enum class ErrorCategory : std::uint8_t {
   ProjectFileUnreadable,
   /// The project opened without stored rows that it cannot read; the detail lists them (#1526).
   ProjectRowsSkipped,
+  /// Edit in Photoshop: HDR photos of a handoff are not exported; the detail lists them (#1642).
+  HandoffHdrRefused,
 };
 
 /// The part of the application that an error stops. The scope selects the display position.
