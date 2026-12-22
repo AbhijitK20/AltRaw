@@ -94,7 +94,7 @@ The plan author made these decisions. Each one agrees with A1 to A7.
 | B3 | The kernel language is Slang. The build compiles each kernel group to SPIR-V with `slangc`. VX1 confirmed this decision (section 9.1). | Slang includes the shared math headers, `film_print_math.h` included, with a macro layer of 28 lines. GLSL has no pointer syntax and cannot include that header. One Slang source can also give Metal Shading Language. |
 | B4 | The minimum is Vulkan 1.3. | Vulkan 1.3 includes dynamic rendering, synchronization2, and maintenance4 in the core. The two devices of the development computer report 1.4. |
 | B5 | The pipeline and Qt Quick use two devices on one GPU. AltRaw creates the `VkInstance` and the pipeline `VkDevice`. The device of Qt Quick has the graphics API of the platform. Windows (from 2026-12-21, section 9.9): a Direct3D 11 device that Qt creates on the adapter LUID of the Vulkan device; a frame image is a Direct3D 11 texture that the pipeline device imports. macOS: Metal on the `MTLDevice` of the Vulkan device (VK24). Linux: a second `VkDevice` of AltRaw, the display device, which Qt Quick receives through `QQuickGraphicsDevice::fromDeviceObjects`; a frame image is exported from the pipeline device. All forms are zero copy. VX2 changed this decision from one device (section 9.2). | Qt calls `vkDeviceWaitIdle` on its device at each swapchain resize, before `beforeFrameBegin`. That call needs exclusive access to every queue of the device, so a pipeline queue on the same device races with it: the validation layer reports it with a second queue and with the queue mutex, and a run without the mutex crashed. On a second device Qt's call touches no pipeline queue. A device with one queue (Iris Xe) also needs no mutex, because each device gets its own `VkQueue`. One physical device keeps one memory heap and one budget. |
-| B6 | Each platform has one editor pairing for the Vulkan pipeline: Qt Quick on Direct3D 11 on Windows, on Metal on macOS, on Vulkan on Linux. A second pairing on one platform does not exist. Changed 2026-12-21 for Windows ([#1653](https://github.com/zidage/AltRaw/issues/1653), section 9.9). | The Windows drivers present a Vulkan window in the mailbox or the immediate mode, or its queue locks the GUI thread. Direct3D 11 has the flip presentation of DWM and the vertical blank thread of Qt. The interop is one texture import and one fence. |
+| B6 | Each platform has one editor pairing for the Vulkan pipeline: Qt Quick on Direct3D 11 on Windows, on Metal on macOS, on Vulkan on Linux. A second pairing on one platform does not exist. Changed 2026-12-21 for Windows ([#1653](https://github.com/zidage/AltRaw/issues/1653), section 9.9). | The Windows drivers present a Vulkan window in the mailbox or the immediate mode, or its queue locks the GUI thread. Direct3D 11 has the flip presentation of DWM, and the display clock of AltRaw starts its frames (section 9.10). The interop is one texture import and one fence. |
 | B7 | Before VK18, the Vulkan backend is available to tests, export, thumbnails, and `alcedo-cli` only. These paths use the explicit host download that the current backends also have. | The display change is the only step that is not additive. It comes after all passes are equal. |
 | B8 | A Vulkan failure reports the real error. It does not select CUDA, OpenCL, or a host path. One exception (A8, user 2026-11-29): at the start of the application or the headless host, a saved or default Vulkan choice uses OpenCL when the Vulkan context cannot be created, and the log and the Settings page show the Vulkan error. `--editor-backend=vulkan` and a render failure keep the rule. VK22 removes the exception. | `AGENTS.md`, "No fallback without explicit authorization"; the exception is the authorization of A8. |
 | B9 | A Vulkan pass is complete when a test renders one input on Vulkan and on OpenCL and the difference is in the tolerance of the matching OpenCL test. The input has the value range of the input of that OpenCL test: a developed RAW image, or a synthetic image in the same range. | OpenCL is the backend that tests select through Auto. The comparison uses rendered values and a tolerance. It stores no expected pixels. VX1: an input with channel spreads of 4.4 stops gives differences above the grade tolerance between OpenCL on NVIDIA and OpenCL on Intel too (section 9.1). |
@@ -6377,7 +6377,7 @@ display is work of P3, the frame clock.
 | --- | --- | --- |
 | Display device on Windows | A second `VkDevice` of AltRaw | A Direct3D 11 device that Qt creates on the adapter LUID of the pipeline device |
 | Frame image on Windows | Vulkan image, exported as an opaque Win32 handle | Shared RGBA16F Direct3D 11 texture, imported into the pipeline device |
-| Pacing on Windows | `VblankUpdateGate`, `QT_QPA_UPDATE_IDLE_TIME=0`, `ALCEDO_VULKAN_VBLANK_UPDATES` | Swap interval 0 in the window format, and the vertical blank thread of Qt |
+| Pacing on Windows | `VblankUpdateGate`, `QT_QPA_UPDATE_IDLE_TIME=0`, `ALCEDO_VULKAN_VBLANK_UPDATES` | Swap interval 0 in the window format, and the vertical blank thread of Qt (P3 replaces the thread, section 9.10) |
 | Synchronization | Two binary semaphores and a timeline semaphore for each target | One `ID3D11Fence` that counts the display frames |
 | Test paths of P1 | `--display` and `--swap-interval` of the harness, shared fences, a second writable kind | Deleted. The harness uses the product start and the product copy |
 
@@ -6503,6 +6503,151 @@ Linux form stays.
   disabled because its end can lock.
 - `EditorViewportRenderer` destroys its targets while the pipeline can still write one of them. This
   is older than P2 and is in the backlog of #1653.
+
+### 9.10 One frame clock (#1653 and #925, phase P3, 2026-12-21)
+
+**Status:** complete, with one condition not met: from present to screen a frame needs 21.7 ms on the
+60 Hz screen, and the condition of P1 is 21 ms. Before P3 the value was 33 ms.
+
+**What changed.**
+
+| Part | Before | Now |
+| --- | --- | --- |
+| Start of an interactive render | At least 16 ms after the start of the render before it (`EditorInteractivePacing`) | At the time that the display clock gives. The render takes the newest input at that time |
+| Start of a window frame on Windows | Qt starts it right after a vertical blank or with a timer, so the frame waits for almost a full period | The display clock starts it shortly before the vertical blank |
+| Time source on Windows | The vertical blank thread of Qt | `DwmGetCompositionTimingInfo`: the period and the next vertical blank of DWM |
+| Linux and macOS | Qt starts the window frames | Same. The clock starts at most one render for each period of the screen |
+| Session without a window (command line, tests) | 16 ms cycle | A render starts at once |
+
+There is no version, epoch, or token. An input that arrives before the start replaces the older
+input, and one request for a start waits at a time.
+
+**Why the clock reads DWM and not the screen.** DWM has one composition clock for all screens. On the
+development computer it runs at 60 Hz, also for the 240 Hz screen, because the main screen has 60 Hz.
+More window frames than this do not reach the screen: P2 showed 250 frames for each second to DWM
+in a pan on the 240 Hz screen, and DWM used 60. The function also works when the screen belongs to
+another GPU and when the screen is scaled, where the thread of Qt does not run (section 9.9). A
+call of `DCompositionBoostCompositorClock` had no effect.
+
+**Start times.** `DisplayFrameSchedule` calculates them:
+
+```text
+window frame = vertical blank - longest of the last 8 window frames - present margin
+render       = window frame   - longest of the last 8 renders       - 1 ms
+```
+
+A render that needs a full period or more starts at once. The present margin is the time for the GPU
+work of the window frame and for DWM. Measured with the pan of `production-display-path`:
+
+| Present margin | RTX 3080 on its 60 Hz screen: dropped in 160 / present to screen (ms) | RTX 3080 on the screen of the Iris Xe: dropped in 160 / present to screen (ms) | Iris Xe on the screen of the RTX 3080: present to screen (ms) |
+| --- | --- | --- | --- |
+| 3 ms | 14 to 18 / 19.6 | not measured | not measured |
+| 4 ms | 4.8 / 20.6 | not measured | not measured |
+| 5 ms | 1.6 / 21.6 | 18.7 / 26.7 | 38.7 |
+| 7 ms | 2.1 / 23.6 | 2.1 / 12.7 | 40.5 |
+| 9 ms | not measured | 1.6 / 12.9 | 42.5 |
+| 11 ms | not measured | 0.5 / 17.2 | 44.1 |
+| 13 ms | not measured | not measured | 30.0 |
+
+The clock uses 5 ms when the screen of the window belongs to the GPU that renders, and 7 ms when it
+belongs to another GPU, because DWM then copies the frame to that GPU first. A margin of 4 ms meets
+the 21 ms condition and drops three times as many frames, so P3 does not use it.
+
+**Primary success call chain:**
+
+```text
+Slider input -> EnqueueAdjustmentInput -> TryConsumePendingInput (session owner)
+  -> EditorSerialFrameAdmission::TryBeginCycle -> DisplayFrameClock::RequestRenderStart
+  -> (clock thread, at the start time) -> CompletionPoster -> NoteRenderStart
+  -> TryConsumePendingInput takes the newest input -> render -> NotifyFrameReady
+  -> EditorViewportItem::requestPresentUpdateOnGuiThread -> RequestWindowFrame
+  -> (clock thread, before the vertical blank) -> UpdateRequest to the window
+  -> Qt synchronizes, renders, presents -> DWM takes the frame at the vertical blank
+```
+
+**Primary failure call chain:**
+
+```text
+A render fails or is cancelled -> CompleteIfMatches(published = false)
+  -> its start stays for the next input, which renders at once
+The window is destroyed while a start waits -> DisplayFrameClockThread::Stop calls the start
+  -> the session renders or drops the input as without a clock
+The session is destroyed while a start waits -> the stopped command queue drops the posted task
+DWM reports no timing -> the starts keep the distance of one period of the screen
+```
+
+**Method.** As in section 9.9: `EditorRhiHarness --case=production-display-path`, release build, one
+process at a time, alternating order, PresentMon, and a check of the driver errors after each run.
+"P2" is the display of section 9.9 with the 16 ms cycle and the same render of exactly 6 ms. The
+earlier harness used `sleep_for`, which took 6 to 17 ms for 6 ms. DWM composed 13 to 30 frames for
+each second before the runs.
+
+PresentMon can name the flip of another screen that DWM composed at the same moment. The values
+below use the flip of the screen that shows the window. The Iris Xe values of sections 9.8 and 9.9
+do not have this correction.
+
+| Value (each run) | P2 | P3 |
+| --- | --- | --- |
+| RTX 3080, 60 Hz: pan, present to screen, median (ms) | 32.9; 33.0 | 21.7; 21.7; 21.6 |
+| RTX 3080, 60 Hz: update, present to screen, median (ms) | 32.9; 32.9 | 21.7; 21.7; 21.6 |
+| RTX 3080, 60 Hz: render start to frame end, median (ms) | 18.1; 16.4 | 8.6; 8.5; 11.5 |
+| RTX 3080, 60 Hz: dropped frames in 160, pan | 1.6; 2.7 | 2.7; 3.2; 1.1 |
+| RTX 3080, 60 Hz: dropped frames in 160, update | 0.6; 0 | 1.6; 1.6; 0.5 |
+| RTX 3080, 60 Hz: GUI thread wait, 95th percentile (ms) | 0.59; 0.60 | 0.63; 0.63; 0.60 |
+| RTX 3080, screen of the Iris Xe: pan, present to screen, median (ms) | 11.3; 10.2; 9.2 | 12.4; 14.1 |
+| RTX 3080, screen of the Iris Xe: update, present to screen, median (ms) | 18.0; 16.5; 16.3 | 10.9; 13.5 |
+| RTX 3080, screen of the Iris Xe: window frames for each second in a pan | 250; 250; 250 | 60; 60 |
+| Iris Xe, 240 Hz: pan, present to screen, median (ms) | 10.8; 12.3; 12.5; 11.2 | 11.2; 10.3; 10.6; 9.4; 11.6 |
+| Iris Xe, 240 Hz: update, present to screen, median (ms) | 15.4; 18.5; 20.2; 17.2 | 11.7; 9.8; 10.4; 9.9; 11.5 |
+| Iris Xe, 240 Hz: update, frames on the screen for each second | 32; 33; 33; 34 | 54; 55; 53; 57; 56 |
+| Iris Xe, 240 Hz: window frames for each second in a pan | 250; 248; 249; 246 | 60 in each run |
+| Iris Xe, 240 Hz: dropped frames in 160, pan / update | 122 in each run / 3.0; 3.8; 5.6; 2.8 | 2.7; 1.6; 1.1; 6.4; 5.3 / 9.4; 7.2; 5.3; 3.8; 7.1 |
+| Iris Xe, screen of the RTX 3080: pan, present to screen, median (ms) | 28.3; 27.6 | 40.5 |
+| Iris Xe, screen of the RTX 3080: update, present to screen, median (ms) | 34.8; 37.1 | 30.7 |
+| Iris Xe, screen of the RTX 3080: update, frames on the screen for each second | 32; 34 | 46 |
+
+From the start of a render to the screen a frame on the RTX 3080 needs about 31 ms in place of 50 ms.
+On the Iris Xe the 16 ms cycle gave a new frame only each 29 ms. This agrees with the steps of the
+system timer (15.6 ms) in the wait of the session executor. The clock has a high resolution timer.
+
+
+**What was proven (executed tests), debug build:**
+
+| Suite | Result |
+| --- | --- |
+| `DisplayFrameScheduleTest` (9, new): start times, one start for each vertical blank, long renders, other adapter, no vertical blank | PASS |
+| `EditorSerialFrameAdmissionTest` (8): one start for one interactive cycle, the start of an abandoned cycle, a change of the clock | PASS |
+| `EditorSerialFrameConsumptionTest` (13): the newest input at the start, a release without a start, a start after the end of the session | PASS |
+| `EditorPendingInputSessionTest` (15), `EditorSessionServiceFacadeTest` (4), `EditorSessionCommandQueueBaselineTest` (19), `EditorSessionNodeCommandTest` (15), `EditorSessionCq5QualificationTest` (6), `EditorHistoryMoveDuringInputTest` (3), `EditorComparisonServiceTest` (30), `EditorSessionControllerPhase5ATest` (56), `EditorComparisonControllerTest` (5) | PASS |
+| `EditorSessionActionPolicyCq3Test` (15) | 14 PASS, 1 FAIL. The failure is older than P3: the test and `editor_action_policy.cpp` disagree about `RequestViewChange` in a comparison, and P3 changes neither |
+| `EditorRhiHarness.VulkanProduction*` (5), RTX 3080 | PASS |
+| `EditorViewportSuspensionTest` (3), `EditorPreviewPresentTrajectoryTest` (1), `PipelineFrameSinkTest` (25), RTX 3080 and Iris Xe | PASS |
+
+Commands: `scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target <suite>`, then the
+suite, GPU suites with `ctest -j 1` and `ALCEDO_VULKAN_DEVICE=NVIDIA` or `Iris`. No run gave an
+error of the NVIDIA driver. The release `alcedo_main` builds. The changed files pass a syntax check
+with GCC on Linux.
+On macOS the harness, `EditorViewportSuspensionTest`, and `EditorPreviewPresentTrajectoryTest` build
+in the debug configuration, and `DisplayFrameScheduleTest`, `EditorSerialFrameAdmissionTest`,
+`EditorSerialFrameConsumptionTest`, and `EditorSessionControllerPhase5ATest` pass. No window was opened there.
+
+**LOC note:** the clock is 581 lines with its two headers and the interface for the session. The
+session code is 248 lines shorter, because the 16 ms cycle, its delayed tasks, and the timer of the
+session executor are gone. No new switch, environment variable, or setting exists.
+
+**Residual gaps:**
+
+- The 21 ms condition is missed by 0.7 ms on the 60 Hz screen (see the margin table).
+- An Iris Xe that renders for a screen of the RTX 3080 needs a margin of 13 ms. With 7 ms a pan needs
+  40 ms in place of 28 ms. The application selects the RTX 3080 on such a computer, so this needs a
+  manual selection. It is in the backlog of #1653.
+- The Iris Xe drops 1 to 6 frames in 160 in a pan and 4 to 9 in an update, more than the 3 of P1. An
+  update shows 55 in place of 33 frames for each second.
+- A pan of the RTX 3080 on the screen of the Iris Xe is about 3 ms later than with 250 window frames
+  for each second.
+- The busy Iris Xe of section 9.9 was not measured again: a small window with a moving bar on the
+  other screen did not make DWM busy. The item stays in the backlog of #1653.
+- Not measured: the application with a slider drag, a main screen of 240 Hz, and AMD.
 
 ## 10. Risks and stop conditions
 
