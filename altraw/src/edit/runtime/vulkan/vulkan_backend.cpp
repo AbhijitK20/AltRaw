@@ -18,6 +18,7 @@
 #include "utils/logging/log.hpp"
 #include "vulkan/vulkan_api_counters.hpp"
 #include "vulkan/vulkan_device_capabilities.hpp"
+#include "vulkan/vulkan_present_target.hpp"
 #include "vulkan/vulkan_result.hpp"
 #include "vulkan/vulkan_test_fault.hpp"
 
@@ -1074,8 +1075,8 @@ void VulkanBackend::PresentTexture2D(const Texture2D& src, VkImage target,
   barrier.srcAccessMask       = VK_ACCESS_2_NONE;
   barrier.dstStageMask        = VK_PIPELINE_STAGE_2_BLIT_BIT;
   barrier.dstAccessMask       = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-  // The producer writes the whole image: the earlier content (released to the display device)
-  // is not kept, so no ownership acquire is needed.
+  // The producer writes the whole image: the earlier content (released to Qt Quick) is not kept,
+  // so no ownership acquire is needed.
   barrier.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
   barrier.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
   barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -1091,14 +1092,13 @@ void VulkanBackend::PresentTexture2D(const Texture2D& src, VkImage target,
   RecordFormatConversion(command_buffer, src.Native(), target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                          src.Width(), src.Height());
 
-  // Release to the display device (plan section 4.2): the image goes to
-  // SHADER_READ_ONLY_OPTIMAL, the layout that the acquire of the display device and Qt use.
+  // Release to the device of Qt Quick (plan section 4.2), in the layout that it reads.
   barrier.srcStageMask        = VK_PIPELINE_STAGE_2_BLIT_BIT;
   barrier.srcAccessMask       = VK_ACCESS_2_TRANSFER_WRITE_BIT;
   barrier.dstStageMask        = VK_PIPELINE_STAGE_2_NONE;
   barrier.dstAccessMask       = VK_ACCESS_2_NONE;
   barrier.oldLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-  barrier.newLayout           = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  barrier.newLayout           = vulkan::kPresentTargetReleaseLayout;
   barrier.srcQueueFamilyIndex = context_->PipelineQueue().family_index;
   barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
   functions_->vkCmdPipelineBarrier2(command_buffer, &dependency);

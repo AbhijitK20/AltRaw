@@ -6,8 +6,10 @@
 namespace altraw::editor_rhi {
 
 auto EditorQtGraphicsApiName() -> const char* {
-#if defined(__APPLE__)
-  // Qt Quick displays the frames of the Vulkan pipeline with Metal (#1036, phase VK24).
+  // The API of EditorQtGraphicsApi(), which displays the frames of the Vulkan pipeline.
+#if defined(_WIN32)
+  return "Direct3D 11";
+#elif defined(__APPLE__)
   return "Metal";
 #else
   return "Vulkan";

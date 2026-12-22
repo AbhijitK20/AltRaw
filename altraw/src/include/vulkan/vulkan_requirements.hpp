@@ -37,8 +37,8 @@ struct VulkanRequirementResult {
  * @brief Finds the queue family of the pipeline queue: the first family with graphics, compute,
  * and timestamps (`timestampValidBits` above 0).
  *
- * The pipeline device and the display device each use queue 0 of this family (plan decision B5),
- * so a device with one queue in the family is sufficient.
+ * The pipeline device and the display device (Linux) each use queue 0 of this family (plan decision
+ * B5), so a device with one queue in the family is sufficient.
  */
 [[nodiscard]] auto FindPipelineQueueFamily(const VulkanDeviceCapabilities& capabilities)
     -> std::optional<uint32_t>;

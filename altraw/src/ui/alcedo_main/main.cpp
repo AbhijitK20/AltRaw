@@ -309,7 +309,6 @@ int main(int argc, char* argv[]) {
   // Graphics API must be locked before QApplication creates any RHI/window
   // scaffolding. ApplyEditorBackendBeforeWindow repeats the same selection after
   // QApp for adapter init.
-  // Vulkan displays with Vulkan on Windows and with Metal on macOS (#1036, phase VK24).
   QQuickWindow::setGraphicsApi(altraw::editor_rhi::EditorQtGraphicsApi());
 
   altraw::TimeProvider::Refresh();
@@ -344,8 +343,8 @@ int main(int argc, char* argv[]) {
     qCInfo(altraw::diag::appLog, "%s", start_check_log.c_str());
   }
 
-  // After QApplication, before any QQuickWindow / QML load: the graphics API and the Vulkan
-  // display objects of Qt Quick.
+  // After QApplication, before any QQuickWindow / QML load: the graphics API and the display
+  // objects of Qt Quick.
   altraw::editor_rhi::EditorStartupResult startup;
   if (!start_failure.has_value()) {
     startup = altraw::editor_rhi::ApplyEditorBackendBeforeWindow();
@@ -468,10 +467,9 @@ int main(int argc, char* argv[]) {
                     "Could not install the native macOS traffic-light integration");
         }
 #endif
-        // Qt Quick cannot create its device on the backend of this process (for example on
-        // the display device of the Vulkan context): the start failure message, then the end of
-        // the process with a nonzero code (#1301, #1409). Without a connection Qt ends the
-        // process.
+        // Qt Quick cannot create its device on the backend of this process (for example on the
+        // adapter of the Vulkan device): the start failure message, then the end of the process
+        // with a nonzero code (#1301, #1409). Without a connection Qt ends the process.
         QObject::connect(
             window, &QQuickWindow::sceneGraphError, &app,
             [&app, &scene_graph_failed, &log_path](QQuickWindow::SceneGraphError,

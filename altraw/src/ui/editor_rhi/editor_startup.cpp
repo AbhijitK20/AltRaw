@@ -3,20 +3,18 @@
 
 #include "ui/editor_rhi/editor_startup.hpp"
 
-#include "ui/editor_rhi/vblank_update_gate.hpp"
 #include "ui/editor_rhi/vulkan_start_check.hpp"
 
 // The volk headers come before QRhi: QRhi includes the Vulkan headers with VK_NO_PROTOTYPES.
-#if (defined(_WIN32) || defined(__linux__)) && defined(HAVE_VULKAN)
+#if defined(HAVE_VULKAN)
 // clang-format off
 #include "vulkan/vulkan_context.hpp"
 #include "vulkan/vulkan_shader_module_registry.hpp"
 #include "vulkan/vulkan_test_fault.hpp"
+#if defined(__linux__)
 #include <QVulkanInstance>
+#endif
 // clang-format on
-#elif defined(HAVE_VULKAN)
-#include "vulkan/vulkan_context.hpp"
-#include "vulkan/vulkan_shader_module_registry.hpp"
 #endif
 
 #include <QtGui/rhi/qrhi.h>
@@ -29,12 +27,14 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QStandardPaths>
+#include <QSurfaceFormat>
 #include <QVersionNumber>
+#include <cstring>
 #include <exception>
 
 namespace altraw::editor_rhi {
 
-#if (defined(_WIN32) || defined(__linux__)) && defined(HAVE_VULKAN)
+#if defined(__linux__) && defined(HAVE_VULKAN)
 // Every editor window keeps a pointer to the instance, and the VkInstance is not destroyed before
 // exit either, so the instance is never deleted.
 auto EditorVulkanInstance() -> QVulkanInstance* {
@@ -58,19 +58,17 @@ auto EditorVulkanMetalDisplayObjects() -> EditorVulkanMetalDisplay {
 #endif
 
 auto EditorQtGraphicsApi() -> QSGRendererInterface::GraphicsApi {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+  // The flip presentation of Direct3D 11: DWM shows the newest frame (#1653). Qt Quick samples the
+  // frame images as Direct3D 11 textures.
+  return QSGRendererInterface::Direct3D11;
+#elif defined(__APPLE__)
   // The Qt of macOS has no Vulkan (QT_FEATURE_vulkan off); Qt Quick displays with Metal and
   // samples the frame images as Metal textures (phase VK24).
   return QSGRendererInterface::Metal;
 #else
   return QSGRendererInterface::Vulkan;
 #endif
-}
-
-/// ALCEDO_VULKAN_VBLANK_UPDATES=0 leaves the frame rate to the swapchain, for measurements of
-/// the two pacing forms (#1263).
-auto VulkanVblankUpdateGateEnabled() -> bool {
-  return qEnvironmentVariable("ALCEDO_VULKAN_VBLANK_UPDATES") != QLatin1String("0");
 }
 
 #if defined(HAVE_VULKAN)
@@ -91,30 +89,25 @@ namespace {
 #endif
 
 auto PrepareVulkanEditorContext() -> std::string {
-#if (defined(_WIN32) || defined(__linux__)) && defined(HAVE_VULKAN)
-  auto options                  = altraw::vulkan::VulkanInitializationOptions::FromEnvironment();
-  options.create_display_device = true;
+#if defined(HAVE_VULKAN)
+  auto options           = altraw::vulkan::VulkanInitializationOptions::FromEnvironment();
+  options.editor_display = true;
+#if defined(__linux__)
   for (const QByteArray& name : QRhiVulkanInitParams::preferredExtensionsForImportedDevice()) {
     options.display_device_extensions.push_back(name.toStdString());
   }
-  try {
-    auto& context = altraw::vulkan::VulkanContext::InstanceOrCreate(options);
-    if (!context.HasDisplayDevice()) {
-      return "the Vulkan context was created before the editor without a display device";
-    }
-    return CheckVulkanKernelInventory(context);
-  } catch (const std::exception& error) {
-    return error.what();
-  }
-#elif defined(__APPLE__) && defined(HAVE_VULKAN)
-  auto options                  = altraw::vulkan::VulkanInitializationOptions::FromEnvironment();
-  options.create_display_device = true;
+#endif
   try {
     auto& context = altraw::vulkan::VulkanContext::InstanceOrCreate(options);
     if (!context.HasEditorDisplay()) {
-      return "device " + context.Capabilities().name +
-             " exports no MTLDevice (VK_EXT_metal_objects); the editor display needs it";
+      return "the Vulkan context on " + context.Capabilities().name + " has no editor display";
     }
+#if defined(_WIN32)
+    if (!context.Capabilities().luid.has_value()) {
+      return "device " + context.Capabilities().name +
+             " has no adapter LUID; Qt Quick needs it for the Direct3D 11 device";
+    }
+#endif
     return CheckVulkanKernelInventory(context);
   } catch (const std::exception& error) {
     return error.what();
@@ -156,11 +149,8 @@ auto ApplyEditorBackendBeforeWindow() -> EditorStartupResult {
   result.diagnostics.backend_name    = "vulkan";
   result.diagnostics.qt_graphics_api = EditorQtGraphicsApiName();
 
-#if (defined(_WIN32) || defined(__linux__)) && defined(HAVE_VULKAN)
-  QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
-  if (VulkanVblankUpdateGateEnabled()) {
-    PrepareVblankUpdateGate();
-  }
+#if defined(HAVE_VULKAN)
+  QQuickWindow::setGraphicsApi(EditorQtGraphicsApi());
   if (const std::string error = PrepareVulkanEditorContext(); !error.empty()) {
     result.error = "Vulkan editor startup failed: " + error;
     return result;
@@ -168,12 +158,13 @@ auto ApplyEditorBackendBeforeWindow() -> EditorStartupResult {
   if (altraw::vulkan::ConsumeVulkanTestFault(ErrorCategory::DeviceCreateFailed)) {
     // The test switch of #1301: a device start that fails after the context check.
     result.error =
-        "QVulkanInstance::create failed for the Vulkan instance of AltRaw (test fault "
+        "the editor display failed to start (test fault "
         "ALCEDO_VULKAN_TEST_FAULT=device_create_failed)";
     return result;
   }
   try {
-    auto&            context  = altraw::vulkan::VulkanContext::Instance();
+    auto& context = altraw::vulkan::VulkanContext::Instance();
+#if defined(__linux__)
     QVulkanInstance* instance = EditorVulkanInstance();
     if (!instance->isValid()) {
       QByteArrayList extensions;
@@ -188,26 +179,10 @@ auto ApplyEditorBackendBeforeWindow() -> EditorStartupResult {
         return result;
       }
     }
-    result.diagnostics.adapter_description = context.Capabilities().name;
-    result.diagnostics.driver_version      = altraw::vulkan::FormatVulkanDriverVersion(
-        context.Capabilities().vendor_id, context.Capabilities().driver_version);
-  } catch (const std::exception& error) {
-    result.error = std::string("Vulkan editor startup failed: ") + error.what();
-    return result;
-  }
-  result.diagnostics.notes =
-      "Vulkan pipeline device and display device on one physical device; Qt Quick uses the "
-      "display device through fromDeviceObjects";
-  result.ok = true;
-  return result;
-#elif defined(__APPLE__) && defined(HAVE_VULKAN)
-  QQuickWindow::setGraphicsApi(QSGRendererInterface::Metal);
-  if (const std::string error = PrepareVulkanEditorContext(); !error.empty()) {
-    result.error = "Vulkan editor startup failed: " + error;
-    return result;
-  }
-  try {
-    auto& context = altraw::vulkan::VulkanContext::Instance();
+    result.diagnostics.notes =
+        "Vulkan pipeline device and display device on one physical device; Qt Quick uses the "
+        "display device through fromDeviceObjects";
+#elif defined(__APPLE__)
     auto& display = VulkanMetalDisplaySlot();
     if (display.queue == nullptr) {
       // Qt Quick gets a command queue of its own: the pipeline queue of MoltenVK would order
@@ -222,6 +197,14 @@ auto ApplyEditorBackendBeforeWindow() -> EditorStartupResult {
       display.device = device;
       display.queue  = queue;
     }
+    result.diagnostics.notes =
+        "Vulkan pipeline device (MoltenVK); Qt Quick renders with Metal on its MTLDevice and "
+        "samples the frame images as Metal textures";
+#else
+    result.diagnostics.notes =
+        "Vulkan pipeline device; Qt Quick renders with Direct3D 11 on its adapter and samples the "
+        "frame images as Direct3D 11 textures";
+#endif
     result.diagnostics.adapter_description = context.Capabilities().name;
     result.diagnostics.driver_version      = altraw::vulkan::FormatVulkanDriverVersion(
         context.Capabilities().vendor_id, context.Capabilities().driver_version);
@@ -229,9 +212,6 @@ auto ApplyEditorBackendBeforeWindow() -> EditorStartupResult {
     result.error = std::string("Vulkan editor startup failed: ") + error.what();
     return result;
   }
-  result.diagnostics.notes =
-      "Vulkan pipeline device (MoltenVK); Qt Quick renders with Metal on its MTLDevice and "
-      "samples the frame images as Metal textures";
   result.ok = true;
   return result;
 #else
@@ -245,7 +225,24 @@ void BindEditorGraphicsToWindow(QQuickWindow* window, const EditorStartupResult&
   if (!window || !startup.ok) {
     return;
   }
-#if (defined(_WIN32) || defined(__linux__)) && defined(HAVE_VULKAN)
+#if defined(_WIN32) && defined(HAVE_VULKAN)
+  // Qt Quick renders on the adapter of the Vulkan device (decision B5): the frame images are
+  // shared between the two devices, which works on one adapter only.
+  const auto& luid      = altraw::vulkan::VulkanContext::Instance().Capabilities().luid;
+  quint32     luid_low  = 0;
+  qint32      luid_high = 0;
+  static_assert(sizeof(luid_low) + sizeof(luid_high) == VK_LUID_SIZE);
+  std::memcpy(&luid_low, luid->data(), sizeof(luid_low));
+  std::memcpy(&luid_high, luid->data() + sizeof(luid_low), sizeof(luid_high));
+  window->setGraphicsDevice(QQuickGraphicsDevice::fromAdapter(luid_low, luid_high));
+  // Interval 0: DWM takes the newest frame at each vertical blank, and no frame waits in the queue
+  // of the swapchain. Qt starts the frames at the vertical blank when it finds the screen of the
+  // window on the adapter, and with a timer otherwise (plan section 9.9).
+  QSurfaceFormat format = window->requestedFormat();
+  format.setSwapInterval(0);
+  window->setFormat(format);
+#endif
+#if defined(__linux__) && defined(HAVE_VULKAN)
   // Qt Quick renders on the display device of the Vulkan context (decision B5).
   const auto& context = altraw::vulkan::VulkanContext::Instance();
   window->setVulkanInstance(EditorVulkanInstance());
@@ -253,9 +250,6 @@ void BindEditorGraphicsToWindow(QQuickWindow* window, const EditorStartupResult&
       context.PhysicalDevice(), context.DisplayQueue().device,
       static_cast<int>(context.DisplayQueue().family_index),
       static_cast<int>(context.DisplayQueue().queue_index)));
-  if (VulkanVblankUpdateGateEnabled()) {
-    InstallVblankUpdateGate(window);
-  }
 #endif
 #if defined(__APPLE__) && defined(HAVE_VULKAN)
   // Qt Quick renders with Metal on the MTLDevice of the Vulkan context (phase VK24).

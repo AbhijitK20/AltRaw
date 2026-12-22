@@ -15,8 +15,6 @@ set(EDITOR_RHI_BACKEND_TYPE_SRCS
 )
 set(EDITOR_RHI_STARTUP_SRCS
     "${ALCEDO_EDITOR_RHI_ROOT}/editor_startup.cpp"
-    "${ALCEDO_EDITOR_RHI_ROOT}/vblank_update_gate.cpp"
-    "${ALCEDO_INCLUDE_ROOT}/ui/editor_rhi/vblank_update_gate.hpp"
 )
 
 def_library(EditorRhiBackendTypes
@@ -55,7 +53,7 @@ set(EDITOR_RHI_UNIFIED_VIEWPORT_SRCS
     "${ALCEDO_EDITOR_RHI_ROOT}/lease_target_adapters.cpp"
     "${ALCEDO_EDITOR_RHI_ROOT}/vulkan_lease_adapter.cpp"
     "${ALCEDO_EDITOR_RHI_ROOT}/vulkan_metal_lease_adapter.cpp"
-    "${ALCEDO_EDITOR_RHI_ROOT}/direct3d_lease_adapter.cpp"
+    "${ALCEDO_EDITOR_RHI_ROOT}/vulkan_direct3d_lease_adapter.cpp"
     "${ALCEDO_EDITOR_RHI_ROOT}/direct_present_queue.cpp"
     "${ALCEDO_EDITOR_RHI_ROOT}/direct_frame_sink.cpp"
     "${ALCEDO_EDITOR_RHI_ROOT}/viewport_mask_coverage_sink.cpp"
@@ -75,7 +73,6 @@ set(EDITOR_RHI_UNIFIED_VIEWPORT_SRCS
     "${ALCEDO_INCLUDE_ROOT}/ui/editor_rhi/viewport_composite_pass.hpp"
     "${ALCEDO_INCLUDE_ROOT}/ui/edit_viewer/mask_coverage_sink.hpp"
     "${ALCEDO_INCLUDE_ROOT}/ui/editor_rhi/lease_target_adapters.hpp"
-    "${ALCEDO_INCLUDE_ROOT}/ui/editor_rhi/direct3d_lease_adapter.hpp"
     "${ALCEDO_INCLUDE_ROOT}/ui/viewer/viewer_view_state.hpp"
     "${ALCEDO_INCLUDE_ROOT}/ui/editor_rhi/editor_viewport_item.hpp"
     "${ALCEDO_INCLUDE_ROOT}/ui/editor_rhi/editor_viewport_renderer.hpp"
@@ -120,10 +117,10 @@ def_library(EditorRhiViewport
     PRIVATE_DEPS AppDiagnostics EditorBackendStartCheck
 )
 if(ALCEDO_VULKAN_ENABLED)
-    # The Vulkan pairing of the editor (#1036): the display device of VulkanContext, the shared
-    # frame images, and Qt Quick on Vulkan (Windows, phase VK18); the frame images as Metal
-    # textures of Qt Quick on Metal (macOS, phase VK24, through metal-cpp without the Metal
-    # compute backend, #1412).
+    # The Vulkan pairing of the editor (#1036): the frame images of VulkanContext as Direct3D 11
+    # textures of Qt Quick (Windows, #1653), as Metal textures (macOS, phase VK24, through
+    # metal-cpp without the Metal compute backend, #1412), and on the display device of Qt Quick on
+    # Vulkan (Linux, phase VK18).
     target_link_libraries(EditorRhiViewport PUBLIC VulkanContext)
     if(APPLE)
         target_link_libraries(EditorRhiViewport PUBLIC altraw::metal_cpp)
@@ -139,9 +136,6 @@ if(APPLE)
         # named color space with the display encoding's curve.
         ExportIccProfileResolver
     )
-endif()
-if(WIN32)
-    target_link_libraries(EditorRhiViewport PRIVATE dxgi)
 endif()
 
 qt_add_shaders(EditorRhiViewport "editor_rhi_viewport_shaders"
@@ -182,10 +176,6 @@ if(ALCEDO_VULKAN_ENABLED)
     if(APPLE)
         target_link_libraries(EditorRhiHarnessLib PUBLIC altraw::metal_cpp)
     endif()
-endif()
-if(WIN32)
-    # vblank_update_gate.cpp reads the vertical blank of the output through DXGI.
-    target_link_libraries(EditorRhiHarnessLib PRIVATE dxgi)
 endif()
 
 add_executable(EditorRhiHarness

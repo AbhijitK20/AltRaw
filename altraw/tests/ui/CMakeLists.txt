@@ -862,7 +862,7 @@ endif()
 # Phase 0: maintained GPU presentation harness (manual / CI GPU workers).
 if(TARGET EditorRhiHarness)
   if(WIN32 AND ALCEDO_VULKAN_ENABLED)
-    # Phase VK18 of #1036: the production viewport on Qt Quick Vulkan with the Vulkan lease adapter.
+    # Phase VK18 of #1036: the production viewport with the Vulkan lease adapter.
     foreach(_vk_case IN ITEMS lease-presentation continuous-submit hide-show minimize-restore
                               renderer-recreation)
       string(REPLACE "-" ";" _vk_words "${_vk_case}")
@@ -2889,9 +2889,8 @@ if(WIN32)
     target_compile_definitions(MaskCoveragePresentationTest PRIVATE WIN32_LEAN_AND_MEAN)
 endif()
 if(ALCEDO_VULKAN_EDITOR_ENABLED)
-    # Phase VK18 of #1036: the Vulkan pipeline device writes, Qt Quick Vulkan samples on the
-    # display device (Windows); on macOS (phase VK24) Qt Quick Metal samples the images as
-    # Metal textures.
+    # Phase VK18 of #1036: the Vulkan pipeline device writes, and Qt Quick samples the images as
+    # Direct3D 11 textures (Windows, #1653) or as Metal textures (macOS, phase VK24).
     target_link_libraries(MaskCoveragePresentationTest PRIVATE EditRuntimeVulkanPasses)
     add_dependencies(MaskCoveragePresentationTest AlcedoVulkanKernels)
     alcedo_ui_gtest_discover_tests(MaskCoveragePresentationTest
@@ -3010,9 +3009,8 @@ if(WIN32)
     target_compile_definitions(ViewportCoverageCompositeTest PRIVATE WIN32_LEAN_AND_MEAN)
 endif()
 if(ALCEDO_VULKAN_EDITOR_ENABLED)
-    # Phase VK18 of #1036: the Vulkan pipeline device writes, Qt Quick Vulkan samples on the
-    # display device (Windows); on macOS (phase VK24) Qt Quick Metal samples the images as
-    # Metal textures.
+    # Phase VK18 of #1036: the Vulkan pipeline device writes, and Qt Quick samples the images as
+    # Direct3D 11 textures (Windows, #1653) or as Metal textures (macOS, phase VK24).
     target_link_libraries(ViewportCoverageCompositeTest PRIVATE EditRuntimeVulkanPasses)
     add_dependencies(ViewportCoverageCompositeTest AlcedoVulkanKernels)
     alcedo_ui_gtest_discover_tests(ViewportCoverageCompositeTest
@@ -3045,9 +3043,8 @@ if(WIN32)
     target_compile_definitions(MaskRangeCoverageProbeTest PRIVATE WIN32_LEAN_AND_MEAN)
 endif()
 if(ALCEDO_VULKAN_EDITOR_ENABLED)
-    # Phase VK18 of #1036: the Vulkan pipeline device writes, Qt Quick Vulkan samples on the
-    # display device (Windows); on macOS (phase VK24) Qt Quick Metal samples the images as
-    # Metal textures.
+    # Phase VK18 of #1036: the Vulkan pipeline device writes, and Qt Quick samples the images as
+    # Direct3D 11 textures (Windows, #1653) or as Metal textures (macOS, phase VK24).
     target_link_libraries(MaskRangeCoverageProbeTest PRIVATE EditRuntimeVulkanPasses)
     add_dependencies(MaskRangeCoverageProbeTest AlcedoVulkanKernels)
     alcedo_ui_gtest_discover_tests(MaskRangeCoverageProbeTest

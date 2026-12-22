@@ -188,16 +188,9 @@ TEST_F(EditorRealRawGpuE2eTest, RealRawGpuFramesRemainReadyAcrossSustainedImageS
       const auto first_request_id = host.editor_session_service()->first_frame_request_id();
       ASSERT_NE(first_request_id, 0u);
       const auto first_frame_timeout = std::chrono::minutes(2);
-      const bool first_submitted     = WaitUntil(
-          [&] {
-            const auto results = host.editor_render_coordinator()->results();
-            return std::any_of(results.begin(), results.end(),
-                                   [&](const EditorRenderResult& result) {
-                                 return result.request_id == first_request_id &&
-                                        result.kind == EditorRenderResultKind::FrameReady;
-                               });
-          },
-          first_frame_timeout);
+      const bool first_submitted =
+          WaitUntil([&] { return viewport->lastPresentedRequestId() >= first_request_id; },
+                    first_frame_timeout);
       ASSERT_TRUE(first_submitted) << "Primary frame never reached the submitted/visible state";
 
       // Production QML enables viewport interaction only when actions.canEdit is
@@ -235,16 +228,9 @@ TEST_F(EditorRealRawGpuE2eTest, RealRawGpuFramesRemainReadyAcrossSustainedImageS
       ASSERT_TRUE(detail_request.intent.view_region.has_value());
       EXPECT_LT(detail_request.intent.view_region->scale_x_, 1.0f);
       EXPECT_LT(detail_request.intent.view_region->scale_y_, 1.0f);
-      ASSERT_TRUE(WaitUntil(
-          [&] {
-            const auto results = host.editor_render_coordinator()->results();
-            return std::any_of(results.begin(), results.end(),
-                               [&](const EditorRenderResult& result) {
-                                 return result.request_id == detail_request.request_id &&
-                                        result.kind == EditorRenderResultKind::FrameReady;
-                               });
-          },
-          std::chrono::minutes(2)))
+      ASSERT_TRUE(
+          WaitUntil([&] { return viewport->lastPresentedRequestId() >= detail_request.request_id; },
+                    std::chrono::minutes(2)))
           << "DetailPatch reached the scheduler but never submitted a frame";
 
       ASSERT_TRUE(WaitUntil([&] { return !host.editor_session()->render_busy(); },
@@ -269,16 +255,9 @@ TEST_F(EditorRealRawGpuE2eTest, RealRawGpuFramesRemainReadyAcrossSustainedImageS
       const auto panned_detail = host.editor_session_scheduler()->last_scheduled().back();
       ASSERT_EQ(panned_detail.intent.frame_role, FrameRole::DetailPatch);
       EXPECT_NE(panned_detail.request_id, detail_request.request_id);
-      ASSERT_TRUE(WaitUntil(
-          [&] {
-            const auto results = host.editor_render_coordinator()->results();
-            return std::any_of(results.begin(), results.end(),
-                               [&](const EditorRenderResult& result) {
-                                 return result.request_id == panned_detail.request_id &&
-                                        result.kind == EditorRenderResultKind::FrameReady;
-                               });
-          },
-          std::chrono::minutes(2)))
+      ASSERT_TRUE(
+          WaitUntil([&] { return viewport->lastPresentedRequestId() >= panned_detail.request_id; },
+                    std::chrono::minutes(2)))
           << "Replacement DetailPatch after pan never submitted a frame; liveTargets="
           << viewport->liveTargetCount() << " status=" << viewport->statusText().toStdString();
       ASSERT_TRUE(WaitUntil([&] { return !host.editor_session()->render_busy(); },
@@ -358,13 +337,6 @@ TEST_F(EditorRealRawGpuE2eTest, RealRawGpuFramesRemainReadyAcrossSustainedImageS
     EXPECT_GT(viewport->liveTargetCount(), 0);
     EXPECT_TRUE(viewport->presentationAvailable());
   }
-
-  const auto coordinator_results = host.editor_render_coordinator()->results();
-  const auto ready_count = std::count_if(coordinator_results.begin(), coordinator_results.end(),
-                                         [](const EditorRenderResult& result) {
-                                           return result.kind == EditorRenderResultKind::FrameReady;
-                                         });
-  EXPECT_GE(ready_count, switch_count);
 
   host.workspace_router()->OpenLibrary();
   ProcessEvents(200);

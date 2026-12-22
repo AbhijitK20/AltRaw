@@ -22,10 +22,12 @@ inline constexpr std::uint32_t kVulkanTestFaultEveryCall = std::numeric_limits<s
  *
  * | Category | Call that fails | Error |
  * | --- | --- | --- |
- * | `pipeline_compile_failed` | `vkCreateComputePipelines` of the compute pipeline cache | `VK_ERROR_INITIALIZATION_FAILED` |
- * | `device_create_failed` | `QVulkanInstance::create` of the editor start, after the context check | the start error text |
- * | `device_lost` | `vkQueueSubmit2` of `VulkanContext::SubmitToPipelineQueue`, before the submission | `VK_ERROR_DEVICE_LOST` |
- * | `out_of_device_memory` | each buffer and image allocation of `VulkanBackend` | `VK_ERROR_OUT_OF_DEVICE_MEMORY` |
+ * | `pipeline_compile_failed` | `vkCreateComputePipelines` of the compute pipeline cache |
+ * `VK_ERROR_INITIALIZATION_FAILED` | | `device_create_failed` | the start of the editor display,
+ * after the context check | the start error text | | `device_lost` | `vkQueueSubmit2` of
+ * `VulkanContext::SubmitToPipelineQueue`, before the submission | `VK_ERROR_DEVICE_LOST` | |
+ * `out_of_device_memory` | each buffer and image allocation of `VulkanBackend` |
+ * `VK_ERROR_OUT_OF_DEVICE_MEMORY` |
  *
  * The environment variable `ALCEDO_VULKAN_TEST_FAULT=<category token>` sets a fault for every
  * call of the process; it is read at the first query. Tests set it with @ref SetVulkanTestFault.
