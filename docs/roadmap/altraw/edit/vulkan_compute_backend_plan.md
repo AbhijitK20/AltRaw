@@ -5668,7 +5668,8 @@ Two controls confirm the cause (pan case, same computer):
 (`vblank_update_gate.cpp`) gives the Vulkan window the Direct3D form: swap interval 0 (Qt presents
 without a wait), `QT_QPA_UPDATE_IDLE_TIME=0`, and an event filter that holds each
 `QEvent::UpdateRequest` until `IDXGIOutput::WaitForVBlank` of the monitor of the window returns.
-`ALCEDO_VULKAN_VBLANK_UPDATES=0` gives the swapchain pacing back for measurements.
+`ALCEDO_VULKAN_VBLANK_UPDATES=0` gives the swapchain pacing back for measurements. The swap interval
+is 1 from 2026-12-21 (section 9.7).
 
 | Case (Vulkan, RTX 3080) | Swapchain pacing | Update requests at the vertical blank | Direct3D 11 |
 | --- | --- | --- | --- |
@@ -6226,10 +6227,10 @@ DiffusionFilter, Halation, and film grain. The default edit ran two times; the t
 
 | Value | `main` | This change |
 | --- | --- | --- |
-| Frames for each second, default edit | 42.4; 43.1 | 60.0; 59.7 |
+| Frames that Qt submitted for each second, default edit | 42.4; 43.1 | 60.0; 59.7 |
 | Dropped frames in the drags, default edit | 39; 33 | 0; 10 |
 | Input to swap, 95th percentile, default edit | 37.8; 40.1 ms | 15.5; 14.8 ms |
-| Frames for each second, all effects | 29.9 | 60.0 |
+| Frames that Qt submitted for each second, all effects | 29.9 | 60.0 |
 | Input to swap, 95th percentile, all effects | 49.8 ms | 24.3 ms |
 | GPU time of a drag frame, all effects | 11.75 ms | 6.38 ms |
 | GPU time of a drag frame, no effects | 0.65 ms | 0.63 ms |
@@ -6238,7 +6239,34 @@ DiffusionFilter, Halation, and film grain. The default edit ran two times; the t
 | Device memory of the process after the settled frame, default edit | 3005; 2963 MB | 1515; 1600 MB |
 | Device memory of the process after the settled frame, all effects | 3776 MB | 2178 MB |
 
-At 60 Hz the display limits the drag. Not measured: a 240 Hz display, Intel, AMD, and MoltenVK.
+These values count the submitted frames. The next part counts the frames that the screen showed.
+Not measured: a 240 Hz display, Intel, AMD, and MoltenVK.
+
+**Frames on the screen.** A pan tore and stuttered although Qt submitted 60 frames for each second.
+PresentMon showed the cause: with swap interval 0 (change of 2026-11-29) the NVIDIA driver presents
+the mailbox mode in a window as "Composed: Copy with GPU GDI". This copy has no synchronization
+with DWM, so it can tear, and DWM drops each frame that it does not read in time. The Intel driver
+has only the immediate and the FIFO modes, so swap interval 0 selects the immediate mode there.
+
+- The window presents with swap interval 1 (FIFO), which PresentMon reports as "Composed: Flip".
+- FIFO alone locked the GUI thread for 17 to 50 ms when the queue was full. The update request
+  after such a wait is held for one more vertical blank, which empties the queue.
+- The client area of the maximized window is the work area. Before, it was 13 pixels larger on each
+  side and reached the adjacent monitor. An empty Qt window with this overhang on the side of a
+  240 Hz monitor showed 44 changes for each second, and 59 without it.
+
+PresentMon 2.6.1, two alternating runs, the same photo and display, one or two pans for each run:
+
+| Value | Before | After |
+| --- | --- | --- |
+| Pan: frames on the screen for each second | 47.8 to 51.5 | 50.0 to 53.7 |
+| Exposure drag: frames on the screen for each second | 50.2; 51.6 | 57.8; 51.5 |
+| Dropped frames in a recording of about 160 frames | 20 to 28 | 0 to 3 |
+| Pan: present to screen, median | 31.9 to 32.1 ms | 33.0 to 48.2 ms |
+
+DWM limits the rest. On this computer (4K at 60 Hz on the NVIDIA GPU, 1440p at 240 Hz on the Intel
+GPU) DWM composed 27 to 33 frames for each second on the 4K display while AltRaw did not run, and
+its load changes with the other windows. A comparison of two builds must alternate the runs.
 
 **Export split.** `FullResolutionExportStaysInTheSubmissionBudget`, debug build, 6 processes: the
 largest submission of the first export was 5.8 to 6.5 ms (before: 7.8 to 29.1 ms in 12 processes).
@@ -6376,6 +6404,7 @@ Remaining defects or unavailable platforms:
 | Host copy floor | Smallest estimate of a host upload or download | 0.1 ms per MiB | phase VK17 (a 1 MiB probe measured 0.004 ms) |
 | Band growth | Units of a key in one submission relative to its largest measured band | 4 times | phase VK17; section 9.7 (one submission, not one band) |
 | Half-float rounding | Bits that a kernel rounds to the nearest before a store to an RGBA16F scatter image | 13 mantissa bits | section 9.7 (the NVIDIA driver truncates) |
+| Full queue wait | Wait in `beginFrame` that shows a full swapchain queue; the next update request is held for one more vertical blank | 2 ms | section 9.7 |
 | Halation workgroup | Texels along and across the blur | 32; 8 | section 9.7 |
 | Slowdown limit | Largest factor of measured over estimated time applied to the estimates | 4 | phase VK17 |
 | Upload band | Unit of a banded upload; an upload up to this size is one command | 1 MiB | phase VK17 |
