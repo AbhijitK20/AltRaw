@@ -35,8 +35,9 @@ namespace altraw::ui::test {
 struct LoadedMainWindow {
   ApplicationModuleHost      host;
   altraw::ui::LanguageManager language_manager{QCoreApplication::instance()};
-  QQmlApplicationEngine      engine;
+  // The engine can still emit warnings while it destroys the window.
   std::vector<QQmlError>     qml_warnings;
+  QQmlApplicationEngine      engine;
   QQuickWindow*              window = nullptr;
 
   LoadedMainWindow()                                  = default;

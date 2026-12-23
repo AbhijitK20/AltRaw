@@ -230,6 +230,7 @@ class FakeLibrary final : public QObject {
   [[nodiscard]] auto requestCount() const -> int { return request_count_; }
   [[nodiscard]] auto lastRequestId() const -> qulonglong { return last_request_id_; }
   [[nodiscard]] auto lastRequestFileId() const -> uint { return last_request_file_id_; }
+  [[nodiscard]] auto lastRequestLoadsPage() const -> bool { return last_request_loads_page_; }
 
   // As in LibraryModule: the Editor list notes a new result before the library query reports
   // that it finished.
@@ -240,7 +241,7 @@ class FakeLibrary final : public QObject {
   }
 
   Q_INVOKABLE qulonglong RequestEditorListPosition(uint file_id, bool load_page) {
-    Q_UNUSED(load_page);
+    last_request_loads_page_ = load_page;
     ++request_count_;
     last_request_id_      = ++next_request_id_;
     last_request_file_id_ = file_id;
@@ -264,6 +265,7 @@ class FakeLibrary final : public QObject {
   qulonglong         next_request_id_      = 0;
   qulonglong         last_request_id_      = 0;
   uint               last_request_file_id_ = 0;
+  bool               last_request_loads_page_ = false;
 };
 
 class FakeImages final : public QObject {
@@ -291,7 +293,12 @@ QtObject {
         property int focusedElementId: 0
         property var pendingDeleteTargets: []
     }
-    property QtObject folders: QtObject { property int currentFolderId: 0 }
+    property QtObject folders: QtObject {
+        property int currentFolderId: 0
+        signal mountedPhotoMoveFinished(string message)
+        signal mountedFolderMoveFinished(string message, bool moved, int folderElementId,
+                                         int destinationElementId)
+    }
     property QtObject libraryMutations: QtObject { signal deleteTargetsFinished(var result) }
     property QtObject adjustmentTransfer: QtObject {}
 }
@@ -302,6 +309,7 @@ import QtQuick
 
 QtObject {
     property int filmstripRevealCount: 0
+    property int filmstripScrollTargetElementId: 0
     property int libraryRevealCount: 0
     function requestFilmstripScrollToElement(elementId, index) { filmstripRevealCount += 1 }
     function requestLibraryScrollToElement(elementId, index) { libraryRevealCount += 1 }
@@ -531,6 +539,29 @@ TEST(EditorLibraryListSyncQmlTest, ReturnToEditorKeepsImageThatLibraryFilterRemo
   EXPECT_TRUE(harness.warnings_.isEmpty()) << harness.warnings_.join('\n').toStdString();
 }
 
+TEST(EditorLibraryListSyncQmlTest, GridOpenLoadsThroughTheRequestedPhotoAfterTheSwitch) {
+  EditorLibraryListSyncHarness harness;
+  ASSERT_NE(harness.controller_, nullptr) << harness.warnings_.join('\n').toStdString();
+
+  harness.router_.openLibrary();
+  harness.host_->setProperty("filmstripScrollTargetElementId", 3001);
+  harness.session_.SetQueued(true);
+  harness.router_.openEditor(3001, 4001);
+  ProcessEvents();
+  EXPECT_EQ(harness.library_.requestCount(), 0);
+
+  harness.session_.CompleteQueuedOpen();
+  ProcessEvents();
+  ASSERT_EQ(harness.library_.requestCount(), 1);
+  EXPECT_EQ(harness.library_.lastRequestFileId(), 3001u);
+  EXPECT_TRUE(harness.library_.lastRequestLoadsPage());
+  harness.library_.Answer(1025);
+  ProcessEvents();
+  EXPECT_EQ(harness.host_->property("libraryRevealCount").toInt(), 0);
+  EXPECT_TRUE(harness.OutsideListImage().isEmpty());
+  EXPECT_TRUE(harness.warnings_.isEmpty()) << harness.warnings_.join('\n').toStdString();
+}
+
 // Issue 747: the open image is outside the loaded rows (the Library scrolled far away, or the
 // filter changed) and the list still holds it. The return keeps it open.
 TEST(EditorLibraryListSyncQmlTest, ReturnToEditorKeepsUnloadedImageThatListHolds) {
@@ -543,6 +574,7 @@ TEST(EditorLibraryListSyncQmlTest, ReturnToEditorKeepsUnloadedImageThatListHolds
   harness.router_.ReturnToEditor();
   ProcessEvents();
   ASSERT_EQ(harness.library_.requestCount(), 1);
+  EXPECT_FALSE(harness.library_.lastRequestLoadsPage());
   harness.library_.Answer(57);
   ProcessEvents();
   EXPECT_EQ(harness.router_.openCount(), 0);

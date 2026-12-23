@@ -520,9 +520,12 @@ Item {
                         && root._editorListRequestElementId === checkElementId) {
                     return
                 }
+                // The grid requests a scroll by file id before opening the editor. Load
+                // through that photo so the strip can find its row when the page arrives.
+                const scrollTarget = host ? Number(host.filmstripScrollTargetElementId || 0) : 0
+                const loadPage = root._pendingEditorLibraryListReveal || scrollTarget === checkElementId
                 const requestId = list && list.RequestEditorListPosition
-                        ? Number(list.RequestEditorListPosition(
-                                     checkElementId, root._pendingEditorLibraryListReveal))
+                        ? Number(list.RequestEditorListPosition(checkElementId, loadPage))
                         : 0
                 if (requestId <= 0) {
                     root.finishEditorLibraryListSync()
