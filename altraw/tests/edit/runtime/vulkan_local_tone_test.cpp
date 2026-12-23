@@ -16,6 +16,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../graph/grade_owned_mask_support.hpp"
@@ -32,6 +33,7 @@
 #include "edit/runtime/graph_compiler.hpp"
 #include "edit/runtime/local_tone_cache_ids.hpp"
 #include "edit/runtime/local_tone_mapping.hpp"
+#include "edit/runtime/local_tone_plan.hpp"
 #include "edit/runtime/texture_format.hpp"
 #include "edit/runtime/vulkan/vulkan_develop_pass.hpp"
 #include "edit/runtime/vulkan/vulkan_geometry_camera_pass.hpp"
@@ -214,6 +216,202 @@ void ExpectFiniteOutput(const std::string& label, const ToneRender& render,
 }
 
 class VulkanLocalToneTest : public vulkan_workspace_test::VulkanWorkspaceFixture {};
+
+template <class Exposure>
+auto MakeExposureInput(std::uint32_t width, std::uint32_t height, Exposure exposure)
+    -> PreparedRawInput {
+  HostImagePlane plane;
+  plane.extent       = {width, height};
+  plane.stride_bytes = width * 4U * sizeof(float);
+  plane.format       = HostPixelFormat::F32Rgba;
+  auto  storage      = std::shared_ptr<std::byte>(new std::byte[plane.ByteCount()],
+                                                  [](std::byte* p) { delete[] p; });
+  auto* pixels       = reinterpret_cast<float*>(storage.get());
+  for (std::uint32_t y = 0; y < height; ++y) {
+    for (std::uint32_t x = 0; x < width; ++x) {
+      const auto index = (static_cast<std::size_t>(y) * width + x) * 4;
+      std::fill_n(pixels + index, 3, 0.18F * std::exp2(exposure(x, y)));
+      pixels[index + 3] = 1.0F;
+    }
+  }
+  plane.bytes = std::move(storage);
+  return RawInputLoader::FromDirectRgb(plane, gpu_dag_test::FullSensor(width, height));
+}
+
+TEST_F(VulkanLocalToneTest, FlatTonesReceiveTheFullSliderAdjustmentAtEachSample) {
+  // Center the four patches on LLF sample gammas. The Laplacian is zero here,
+  // so the full requested adjustment is the sample target minus its gamma.
+  constexpr std::uint32_t patch   = 512;
+  constexpr std::uint32_t height  = 64;
+  constexpr std::uint32_t width   = 4 * patch;
+  const auto              neutral = local_tone_mapping::BuildSamples(0.0F, 0.0F);
+  const auto              sample  = [](std::uint32_t x) { return 2U + 2U * (x / patch); };
+  ASSERT_GT(neutral.size(), sample(width - 1));
+  std::vector<float> pixels(width * height * 4U, 1.0F);
+  for (std::uint32_t i = 0; i < width * height; ++i) {
+    std::fill_n(pixels.data() + 4 * i, 3, neutral[sample(i % width)].gamma);
+  }
+  const auto         input    = MakeToneInput(width, height);
+  auto               document = IdentityDocument();
+  VulkanRenderDevice device;
+  auto&              workspace = device.Workspace();
+  const auto         work      = FrameSceneBinding::WorkImage(SceneWorkMember::Member0);
+  for (const auto& [shadows, highlights] :
+       {std::pair{25.0F, 0.0F}, std::pair{50.0F, 0.0F}, std::pair{100.0F, 0.0F},
+        std::pair{150.0F, 0.0F}, std::pair{0.0F, -25.0F}, std::pair{0.0F, -50.0F},
+        std::pair{0.0F, -100.0F}, std::pair{0.0F, -150.0F}, std::pair{150.0F, -150.0F},
+        std::pair{-100.0F, 0.0F}, std::pair{0.0F, 100.0F}}) {
+    SCOPED_TRACE(::testing::Message() << shadows << ", " << highlights);
+    SetShadows(document, shadows);
+    SetHighlights(document, highlights);
+    const auto plan = Compile(document, input);
+    device.BeginRender();
+    workspace.PrepareResultValidity(plan, document, input);
+    workspace.EnsureSceneWorkImages({width, height});
+    auto& member = workspace.SceneWork().Member(work.member);
+    workspace.Device().UploadBufferRange(member.Storage(), 0, std::as_bytes(std::span(pixels)),
+                                         device.CommandContext());
+    const auto result = ExecuteVulkanLocalTone(
+        device, work, work, FrameSceneBinding::CachedImage(plan.develop_output),
+        document.PrimaryGrade()->Id(), shadows, highlights, plan.geometry, 1.0F, nullptr);
+    device.EndRender();
+    device.WaitIdle();
+    EXPECT_TRUE(result.rebuilt_reference);
+    const auto output = DownloadScene(device, work);
+    device.PublishResults();
+    ExpectFiniteImage("flat tones", output, width, height);
+    ASSERT_EQ(output.size(), pixels.size());
+    const auto samples = local_tone_mapping::BuildSamples(ClampedLocalToneShadow(shadows),
+                                                          ClampedLocalToneHighlight(highlights));
+    for (std::uint32_t x = patch / 2; x < width; x += patch) {
+      const auto  i     = (width * (height / 2) + x) * 4 + 1;
+      const auto& tone  = samples[sample(x)];
+      const float delta = output[i] - pixels[i];
+      EXPECT_NEAR(delta, tone.target - tone.gamma, 0.001F * local_tone_mapping::kAcesccCodePerEv);
+    }
+  }
+}
+
+// A sloping silhouette and a one-pixel rail against a uniform sky (#1656).
+auto DarkSubject(std::uint32_t x, std::uint32_t y, std::uint32_t width) -> bool {
+  return x < width / 3 + y / 3 || x == 3 * width / 4;
+}
+
+TEST_F(VulkanLocalToneTest, StrongAdjustmentsKeepBothSidesOfBacklitContoursUniform) {
+  constexpr std::uint32_t height = 161;
+  // Native guide size and two different alignments at the 2048-pixel limit.
+  for (const auto width : {769U, 3071U, 4097U}) {
+    for (const bool use_curve : {false, true}) {
+      for (const auto shadows : {true, false}) {
+        SCOPED_TRACE(::testing::Message()
+                     << width << " curve " << use_curve << " shadows " << shadows);
+        const auto    input = MakeExposureInput(width, height, [=](auto x, auto y) {
+          return DarkSubject(x, y, width) ? (shadows ? -6.0F : -2.0F) : (shadows ? -0.5F : 4.0F);
+        });
+        // Change only the RGB curve between the two looks.
+        RawImportLook look;
+        look.exposure_ev = 0.0F;
+        look.saturation  = 1.0F;
+        auto document    = CreateDefaultPipelineDocument(look);
+        gpu_dag_test::EnsureTestCameraProfile(document);
+        if (!use_curve) {
+          multi_grade_test::ResetGradeLookToIdentity(*document.PrimaryGrade());
+        }
+        VulkanRenderDevice device;
+        const auto         before = Render(device, Compile(document, input), input, document);
+        SetShadows(document, shadows ? 150.0F : 0.0F);
+        SetHighlights(document, shadows ? 0.0F : -150.0F);
+        const auto plan  = Compile(document, input);
+        const auto after = Render(device, plan, input, document);
+        ExpectFiniteOutput("backlit contour", after, plan);
+        ASSERT_EQ(after.output.size(), static_cast<std::size_t>(width) * height * 4);
+        ASSERT_EQ(before.output.size(), after.output.size());
+        const auto delta = [&](std::uint32_t x, std::uint32_t y) {
+          const auto index = (static_cast<std::size_t>(y) * width + x) * 4 + 1;
+          return (after.output[index] - before.output[index]) /
+                 local_tone_mapping::kAcesccCodePerEv;
+        };
+        // Compare the adjustment at every pixel with the same tone far from the edge.
+        const float dark = delta(4, height / 2);
+        const float sky  = delta(width - 5, height / 2);
+        EXPECT_GT(shadows ? dark : -sky, 1.0F);
+        if (!shadows) {
+          EXPECT_NEAR(dark, 0.0F, 0.001F);
+        }
+        float max_rim = 0.0F;
+        for (std::uint32_t y = 0; y < height; ++y) {
+          for (std::uint32_t x = 0; x < width; ++x) {
+            const float flat = DarkSubject(x, y, width) ? dark : sky;
+            max_rim          = std::max(max_rim, std::abs(delta(x, y) - flat));
+          }
+        }
+        EXPECT_LT(max_rim, 0.05F);
+      }
+    }
+  }
+}
+
+TEST_F(VulkanLocalToneTest, ShadowLiftPreservesDarkContrastBesideABrightBackground) {
+  constexpr std::uint32_t width  = 1536;
+  constexpr std::uint32_t height = 64;
+  constexpr std::uint32_t edge   = 1024;
+  for (const auto period : {8U, 32U, 64U, 128U}) {
+    SCOPED_TRACE(period);
+    const auto input    = MakeExposureInput(width, height, [=](auto x, auto) {
+      return x < edge ? -3.5F + std::sin(6.2831853F * static_cast<float>(x % period) / period)
+                         : 2.0F;
+    });
+    auto       document = IdentityDocument();
+    SetShadows(document, 150.0F);
+    VulkanRenderDevice device;
+    const auto         plan  = Compile(document, input);
+    const auto         after = Render(device, plan, input, document);
+    ExpectFiniteOutput("shadow contrast", after, plan);
+    ASSERT_EQ(after.output.size(), width * height * 4U);
+    // Compare equal phases on the same row, at and away from the silhouette.
+    const auto contrast = [&](std::uint32_t start) {
+      const auto peak = (width * (height / 2) + start + period / 4) * 4 + 1;
+      return (after.output[peak] - after.output[peak + 2 * period]) /
+             local_tone_mapping::kAcesccCodePerEv;
+    };
+    const float inside   = contrast(256);
+    const float adjacent = contrast(edge - period);
+    EXPECT_GT(inside, 1.7F);
+    EXPECT_NEAR(adjacent, inside, 0.05F * inside);
+  }
+}
+
+TEST_F(VulkanLocalToneTest, ShadowLiftLimitsSpillOutsideASoftBacklitEdge) {
+  constexpr std::uint32_t width      = 1536;
+  constexpr std::uint32_t height     = 81;
+  constexpr std::uint32_t transition = 8;
+  // Interpolate scene light over eight pixels, varying the alignment with the pyramid by row.
+  const auto              edge       = [](std::uint32_t y) { return 700U + y / 3; };
+  const auto              input      = MakeExposureInput(width, height, [=](auto x, auto y) {
+    const float t =
+        std::clamp((static_cast<float>(x) - edge(y) + 1) / (1 + transition), 0.0F, 1.0F);
+    return std::log2(std::lerp(std::exp2(-6.0F), std::exp2(-0.5F), t));
+  });
+  auto                    document   = IdentityDocument();
+  SetShadows(document, 150.0F);
+  VulkanRenderDevice device;
+  const auto         plan  = Compile(document, input);
+  const auto         after = Render(device, plan, input, document);
+  ExpectFiniteOutput("soft contour", after, plan);
+  ASSERT_EQ(after.output.size(), width * height * 4U);
+  float max_rim = 0.0F;
+  for (std::uint32_t y = 0; y < height; ++y) {
+    const auto level = [&](std::uint32_t x) { return after.output[(y * width + x) * 4 + 1]; };
+    for (std::uint32_t x = 0; x < width; ++x) {
+      if (x >= edge(y) && x < edge(y) + transition) {
+        continue;
+      }
+      const float flat = x < edge(y) ? level(0) : level(width - 1);
+      max_rim          = std::max(max_rim, std::abs(level(x) - flat));
+    }
+  }
+  EXPECT_LT(max_rim / local_tone_mapping::kAcesccCodePerEv, 0.15F);
+}
 
 TEST_F(VulkanLocalToneTest, ShadowsAndHighlightsChangeTheImageWithFiniteValues) {
   struct Case {

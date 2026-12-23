@@ -94,12 +94,11 @@ auto RequireSamples(VulkanRenderDevice& device, const NodeId& grade_id, std::siz
 template <class PushConstants>
 void Dispatch(VulkanRenderDevice& device, const vulkan::VulkanKernelDescriptor& kernel,
               std::span<const VulkanImageBinding> images, const PushConstants& push,
-              std::uint32_t width, std::uint32_t height, std::uint32_t layers = 1) {
+              std::uint32_t width, std::uint32_t height) {
   if (width == 0 || height == 0) {
     Fail("empty dispatch extent");
   }
-  auto groups = WorkgroupsCovering(width, height, kernels::kGroupSize, kernels::kGroupSize);
-  groups.z    = layers;
+  const auto groups = WorkgroupsCovering(width, height, kernels::kGroupSize, kernels::kGroupSize);
   RecordKernelDispatch(device.Workspace().Device(), device.CommandContext(), kernel, images,
                        PushConstantBytes(push), groups);
 }
@@ -226,8 +225,8 @@ struct VulkanLocalToneOps {
     const auto result_plane = AllocateTransientPlane(device.Workspace(), bytes);
     CopyImageToPlane(device, source->Texture(), source_plane);
     CopyImageToPlane(device, result->Texture(), result_plane);
-    ApplyAdjustedAndMix(device, original, working, adjusted, source_plane, result_plane, mix,
-                        mask_id, width, height, static_cast<int>(decision.mask_extent.width),
+    ApplyAdjustedAndMix(device, original, working, adjusted, source_plane, result_plane, grade_id,
+                        mix, mask_id, width, height, static_cast<int>(decision.mask_extent.width),
                         static_cast<int>(decision.mask_extent.height), decision.apply_uv);
   }
 
@@ -294,23 +293,6 @@ struct VulkanLocalToneOps {
     Dispatch(device, kKernel, images, push, out_w, out_h);
   }
 
-  static void PyramidDown(VulkanRenderDevice& device, Plane src, Plane dst,
-                          const LocalToneDecision& decision, int level) {
-    static const auto kKernel = kernels::PyramidDownDescriptor();
-    const auto        src_w   = static_cast<std::uint32_t>(decision.widths[level - 1]);
-    const auto        src_h   = static_cast<std::uint32_t>(decision.heights[level - 1]);
-    const auto        dst_w   = static_cast<std::uint32_t>(decision.widths[level]);
-    const auto        dst_h   = static_cast<std::uint32_t>(decision.heights[level]);
-    kernels::PyramidDownPushConstants push;
-    push.source     = RequirePlane(src, src_w, src_h, 1, "pyramid source");
-    push.output     = RequirePlane(dst, dst_w, dst_h, 1, "pyramid destination");
-    push.src_width  = CheckedInt(src_w, "pyramid source width");
-    push.src_height = CheckedInt(src_h, "pyramid source height");
-    push.dst_width  = CheckedInt(dst_w, "pyramid width");
-    push.dst_height = CheckedInt(dst_h, "pyramid height");
-    Dispatch(device, kKernel, {}, push, dst_w, dst_h);
-  }
-
   static void UploadSamples(VulkanRenderDevice& device, const NodeId& grade_id,
                             const std::vector<local_tone_mapping::LlfSample>& samples) {
     std::vector<float> records;
@@ -342,7 +324,7 @@ struct VulkanLocalToneOps {
     const auto                      dst_h   = static_cast<std::uint32_t>(decision.heights[1]);
     kernels::RemapDownPushConstants push;
     push.source       = RequirePlane(source, src_w, src_h, 1, "remap source");
-    push.output       = RequirePlane(layers, dst_w, dst_h, sample_count, "remap layers");
+    push.output       = RequirePlane(layers, dst_w, dst_h, sample_count + 1, "remap layers");
     push.samples      = RequireSamples(device, grade_id, sample_count);
     push.src_width    = CheckedInt(src_w, "remap source width");
     push.src_height   = CheckedInt(src_h, "remap source height");
@@ -361,14 +343,14 @@ struct VulkanLocalToneOps {
     const auto        dst_w   = static_cast<std::uint32_t>(decision.widths[level]);
     const auto        dst_h   = static_cast<std::uint32_t>(decision.heights[level]);
     kernels::LayersDownPushConstants push;
-    push.source       = RequirePlane(src, src_w, src_h, sample_count, "layers source");
-    push.output       = RequirePlane(dst, dst_w, dst_h, sample_count, "layers destination");
+    push.source       = RequirePlane(src, src_w, src_h, sample_count + 1, "layers source");
+    push.output       = RequirePlane(dst, dst_w, dst_h, sample_count + 1, "layers destination");
     push.src_width    = CheckedInt(src_w, "layers source width");
     push.src_height   = CheckedInt(src_h, "layers source height");
     push.dst_width    = CheckedInt(dst_w, "layers width");
     push.dst_height   = CheckedInt(dst_h, "layers height");
     push.sample_count = static_cast<std::int32_t>(sample_count);
-    Dispatch(device, kKernel, {}, push, dst_w, dst_h, static_cast<std::uint32_t>(sample_count));
+    Dispatch(device, kKernel, {}, push, dst_w, dst_h);
   }
 
   static void Collapse(VulkanRenderDevice& device, const NodeId& grade_id, Plane source,
@@ -379,17 +361,19 @@ struct VulkanLocalToneOps {
     const auto                     width   = static_cast<std::uint32_t>(decision.widths[level]);
     const auto                     height  = static_cast<std::uint32_t>(decision.heights[level]);
     kernels::CollapsePushConstants push;
-    push.source  = RequirePlane(source, width, height, 1, "collapse source");
     push.output  = RequirePlane(output, width, height, 1, "collapse output");
     push.samples = RequireSamples(device, grade_id, sample_count);
     if (level > 0) {
-      push.layers = RequirePlane(layers, width, height, sample_count, "collapse layers");
+      push.layers = RequirePlane(layers, width, height, sample_count + 1, "collapse layers");
+      push.source = push.layers + sample_count * TexelBytes(width, height);
+    } else {
+      push.source = RequirePlane(source, width, height, 1, "collapse source");
     }
     if (level + 1 < decision.pyramid_level_count) {
       const auto coarse_w = static_cast<std::uint32_t>(decision.widths[level + 1]);
       const auto coarse_h = static_cast<std::uint32_t>(decision.heights[level + 1]);
-      push.coarse_layers =
-          RequirePlane(coarse_layers, coarse_w, coarse_h, sample_count, "collapse coarse layers");
+      push.coarse_layers  = RequirePlane(coarse_layers, coarse_w, coarse_h, sample_count + 1,
+                                         "collapse coarse layers");
       push.coarse_result =
           RequirePlane(coarse_result, coarse_w, coarse_h, 1, "collapse coarse result");
       push.coarse_width  = CheckedInt(coarse_w, "collapse coarse width");
@@ -405,9 +389,9 @@ struct VulkanLocalToneOps {
   static void ApplyAdjustedAndMix(VulkanRenderDevice& device, const FrameSceneBinding& original,
                                   const FrameSceneBinding& working,
                                   const FrameSceneBinding& adjusted, Plane reference, Plane tone,
-                                  float mix, const GraphValueId* mask_id, std::uint32_t width,
-                                  std::uint32_t height, int plane_width, int plane_height,
-                                  const Matrix3x3& apply_uv) {
+                                  const NodeId& grade_id, float mix, const GraphValueId* mask_id,
+                                  std::uint32_t width, std::uint32_t height, int plane_width,
+                                  int plane_height, const Matrix3x3& apply_uv) {
     if (!working.IsWorkImage() || adjusted != working) {
       Fail("apply requires one in-place scene work member");
     }
@@ -428,6 +412,9 @@ struct VulkanLocalToneOps {
     push.adjusted_width  = CheckedInt(plane_w, "apply plane width");
     push.adjusted_height = CheckedInt(plane_h, "apply plane height");
     push.grade_mix       = mix;
+    push.sigma           = local_tone_mapping::kBaseSigmaR;
+    push.sample_count    = local_tone_mapping::SampleCount(push.sigma);
+    push.samples         = RequireSamples(device, grade_id, push.sample_count);
     CopyTransform(push.render_to_uv, apply_uv);
 
     const VulkanBackend::Texture2D* mix_image  = &backend.DummyStorageImage(TextureFormat::Rgba32f);
