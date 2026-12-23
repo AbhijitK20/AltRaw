@@ -655,12 +655,12 @@ void ImportExportHandler::StartExportWithRecipeOptionsForTargets(
     const QString& outputDirUrlOrPath, bool sdrResizeEnabled, int sdrMaxLengthSide,
     int ultraHdrMaxLengthSide, const QString& sdrFormatName, int sdrQuality, int sdrBitDepth,
     int sdrPngCompressionLevel, const QString& sdrTiffCompression, int ultraHdrQuality,
-    bool ultraHdrDitherEnabled, const QVariantMap& recipeOptions,
-    const QVariantList& targetEntries) {
+    bool ultraHdrDitherEnabled, const QVariantMap& recipeOptions, const QVariantList& targetEntries,
+    bool editorPhoto) {
   StartExportRun(outputDirUrlOrPath, sdrResizeEnabled, sdrMaxLengthSide, ultraHdrMaxLengthSide,
                  sdrFormatName, sdrQuality, sdrBitDepth, sdrPngCompressionLevel, sdrTiffCompression,
                  ultraHdrQuality, ultraHdrDitherEnabled, recipeOptions, targetEntries,
-                 ExportRunKind::Export);
+                 editorPhoto ? ExportRunKind::Editor : ExportRunKind::Export);
 }
 
 auto ImportExportHandler::StartHandoffExportForTargets(const QString& outputDirUrlOrPath,
@@ -731,6 +731,10 @@ void ImportExportHandler::StartExportRun(const QString& outputDirUrlOrPath, bool
     return;
   }
 
+  if (kind == ExportRunKind::Editor && targetEntries.size() != 1) {
+    SetExportFailureState(PL_TEXT("No images to export."), kind);
+    return;
+  }
   const auto targets = CollectExportTargets(targetEntries);
   if (targets.empty()) {
     SetExportFailureState(PL_TEXT("No images to export."), kind);
@@ -746,6 +750,8 @@ void ImportExportHandler::StartExportRun(const QString& outputDirUrlOrPath, bool
   const auto sdr_bit_depth             = SanitizeBitDepth(sdr_format, BitDepthFromInt(sdrBitDepth));
   const int  clamped_png               = std::clamp(sdrPngCompressionLevel, 0, 9);
   const auto tiff_compress             = TiffCompressFromName(sdrTiffCompression);
+  editor_cancel_ =
+      kind == ExportRunKind::Editor ? std::make_shared<std::atomic<bool>>(false) : nullptr;
   esvc->ClearAllExportTasks();
   const auto queue_result = BuildExportQueue(
       targets, outDirOpt.value(), sdrResizeEnabled, clamped_sdr_max, clamped_ultra_hdr_max,
@@ -760,6 +766,7 @@ void ImportExportHandler::StartExportRun(const QString& outputDirUrlOrPath, bool
   }
 
   if (queue_result.queued_count_ == 0) {
+    editor_cancel_.reset();
     export_status_text_ = PL_TEXT("No export tasks were queued.");
     if (hdr_refused > 0 && queue_result.first_error_.isEmpty()) {
       export_status_text_ =
@@ -788,6 +795,10 @@ void ImportExportHandler::StartExportRun(const QString& outputDirUrlOrPath, bool
     }
   }
 
+  if (kind == ExportRunKind::Editor) {
+    editor_restore_error_.clear();
+    editor_restore_pending_ = static_cast<bool>(export_gpu_resource_release_.release);
+  }
   export_inflight_     = true;
   export_run_kind_     = kind;
   handoff_hdr_refused_ = hdr_refused;
@@ -858,6 +869,19 @@ void ImportExportHandler::RenderQueuedExport(int skippedCount) {
   QPointer<ImportExportHandler> self(this);
   // A handoff run leaves the Export Queue rows as they are (HD6).
   const bool                    publish_item_state = export_run_kind_ == ExportRunKind::Export;
+  std::function<void()>         on_gpu_released;
+  if (EditorExportActive()) {
+    on_gpu_released = [self] {
+      if (self) {
+        QMetaObject::invokeMethod(
+            self,
+            [self] {
+              if (self) self->ResumeEditor();
+            },
+            Qt::QueuedConnection);
+      }
+    };
+  }
   esvc->ExportAll(
       [self, publish_item_state](const ExportProgress& progress) {
         if (!self) return;
@@ -881,7 +905,7 @@ void ImportExportHandler::RenderQueuedExport(int skippedCount) {
                   if (publish_item_state) {
                     self->export_item_statuses_.insert(status_key, status);
                   }
-                  if (!progress.task_success_) {
+                  if (!progress.task_success_ && progress.task_failed_stage_ != "cancelled") {
                     // The record of the photo (#1304): the queue row shows it; a backend record
                     // also opens the backend error dialog.
                     const ErrorRecord record =
@@ -940,7 +964,20 @@ void ImportExportHandler::RenderQueuedExport(int skippedCount) {
               self->FinishExport(results, skipped);
             },
             Qt::QueuedConnection);
-      });
+      },
+      std::move(on_gpu_released));
+}
+
+void ImportExportHandler::CancelEditorExport() {
+  if (EditorExportActive() && editor_cancel_) {
+    editor_cancel_->store(true);
+  }
+}
+
+void ImportExportHandler::FinishEditorRestore(const std::string& error) {
+  editor_restore_error_   = QString::fromStdString(error);
+  editor_restore_pending_ = false;
+  emit ExportStateChanged();
 }
 
 void ImportExportHandler::ResetExportState() {
@@ -1167,12 +1204,29 @@ void ImportExportHandler::JoinFinalizeThread() {
   }
 }
 
+void ImportExportHandler::ResumeEditor() {
+  if (std::exchange(export_gpu_resources_released_, false) && export_gpu_resource_release_.resume) {
+    export_gpu_resource_release_.resume();
+  }
+}
+
 void ImportExportHandler::FinishExport(const std::shared_ptr<std::vector<ExportResult>>& results,
                                        int skippedCount) {
   export_inflight_ = false;
-  if (std::exchange(export_gpu_resources_released_, false) &&
-      export_gpu_resource_release_.resume) {
-    export_gpu_resource_release_.resume();
+  ResumeEditor();
+  editor_cancel_.reset();
+  if (export_run_kind_ == ExportRunKind::Editor && results && results->size() == 1 &&
+      results->front().failed_stage_ == "cancelled") {
+    export_status_text_ = PL_TEXT("Export cancelled.");
+    export_skipped_     = 1;
+    export_completed_ = export_failed_ = export_succeeded_ = 0;
+    emit ExportStateChanged();
+    emit exportStateChanged();
+    emit ExportFinished(0, 0, 1);
+    emit exportFinished(0, 0, 1);
+    status_->SetTaskState(export_status_text_, 0, false);
+    status_->ScheduleIdleTaskStateReset(1800);
+    return;
   }
 
   int ok   = 0;
@@ -1498,6 +1552,9 @@ auto ImportExportHandler::BuildExportQueue(
       task.recipe_->refuse_hdr_output_ = refuse_hdr_output;
 
       // Captures the committed snapshot of the image and reads the output color from its DRT.
+      if (editor_cancel_) {
+        task.cancel_requested_ = [cancel = editor_cancel_] { return cancel->load(); };
+      }
       esvc->EnqueueExportTask(task);
       ++summary.queued_count_;
       summary.queued_targets_.emplace_back(elementId, imageId);
