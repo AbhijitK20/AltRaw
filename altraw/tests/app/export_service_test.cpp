@@ -1007,7 +1007,7 @@ TEST_F(ExportServiceTests, SinglePhotoReturnsGpuBeforeEncodingAndCancellationLea
   ASSERT_TRUE(ids);
   ExportService service(project.GetSleeveService(), project.GetImagePoolService(), pipelines);
   for (bool cancel : {true, false}) {
-    const auto        output = export_dir_ / (cancel ? "cancelled.tif" : "completed.tif");
+    const auto        output = temp_dir_ / (cancel ? "cancelled.tif" : "completed.tif");
     auto              task   = HandoffTask(ids->first, ids->second, output);
     std::atomic<bool> cancelled{false};
     task.cancel_requested_ = [&] { return cancelled.load(); };
