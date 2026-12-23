@@ -30,6 +30,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTest>
+#include <QVariant>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
@@ -123,6 +124,57 @@ auto WaitUntil(const std::function<bool()>& predicate, int timeoutMs = 15000) ->
     ProcessEvents(20);
   }
   return predicate();
+}
+
+TEST_F(EditorWorkspaceSwitchQmlTest, OpeningPhotoOnNextLibraryPageRevealsItsFilmstripTile) {
+  const auto populated = CreatePopulatedPackedProject(temp_dir_, {}, 1050);
+  ASSERT_TRUE(populated.has_value());
+  auto loaded = LoadMainWindowWithPackedProject(populated->packed_path_);
+  ASSERT_NE(loaded, nullptr);
+  ASSERT_NE(loaded->window, nullptr);
+  auto* library = loaded->host.library();
+  auto* router  = loaded->host.workspace_router();
+  auto& photos  = library->editor_photos().model();
+  ASSERT_TRUE(WaitForLibraryQuery(loaded->host));
+  auto* workspace = loaded->window->findChild<QQuickItem*>(QStringLiteral("libraryWorkspace"));
+  ASSERT_NE(workspace, nullptr);
+
+  // The grid focuses the clicked photo before it opens the editor.
+  const auto open = [&](int row) {
+    const auto item = library->model().getItemAt(row);
+    const uint id   = item.value(QStringLiteral("elementId")).toUInt();
+    return id > 0 &&
+           QMetaObject::invokeMethod(workspace, "focusLibraryItem", Q_ARG(QVariant, QVariant(item)),
+                                     Q_ARG(QVariant, QVariant(row))) &&
+           router->openEditor(id, item.value(QStringLiteral("imageId")).toUInt());
+  };
+  ASSERT_TRUE(open(25));
+  ASSERT_TRUE(WaitUntil([&] { return photos.count() == 1000; }));
+  auto* list = loaded->window->findChild<QQuickItem*>(QStringLiteral("editorFilmstripListView"));
+  ASSERT_NE(list, nullptr);
+  const auto editing_tile_visible = [&](int row) {
+    QQuickItem* tile = nullptr;
+    QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, tile),
+                              Q_ARG(int, row));
+    const auto left = list->property("contentX").toReal();
+    return tile && tile->property("isEditing").toBool() && tile->x() >= left - 0.5 &&
+           tile->x() + tile->width() <= left + list->width() + 0.5;
+  };
+  ASSERT_TRUE(WaitUntil([&] { return editing_tile_visible(25); }));
+
+  router->OpenLibrary();
+  library->LoadThumbnailsThroughIndex(1025);
+  ASSERT_TRUE(WaitUntil([&] { return library->model().count() > 1025; }));
+  ASSERT_EQ(photos.count(), 1000);
+  ASSERT_TRUE(open(1025));
+  ASSERT_TRUE(WaitUntil([&] { return editing_tile_visible(1025); }))
+      << "Filmstrip rows: " << photos.count();
+  EXPECT_EQ(photos.rowByElementId(router->element_id()), 1025);
+  EXPECT_EQ(loaded->window->property("filmstripScrollTargetElementId").toUInt(), 0u);
+
+  router->OpenLibrary();
+  ASSERT_TRUE(open(25));
+  EXPECT_TRUE(WaitUntil([&] { return editing_tile_visible(25); }));
 }
 
 // The open photo is outside the loaded rows (130 photos and a search, so a page holds 120
