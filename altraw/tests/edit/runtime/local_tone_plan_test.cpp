@@ -264,9 +264,6 @@ struct FakeToneOps {
                       const LocalToneDecision&) {
     log.emplace_back("extract");
   }
-  static void PyramidDown(FakeToneDevice&, int, int, const LocalToneDecision&, int) {
-    log.emplace_back("pyr-down");
-  }
   static void UploadSamples(FakeToneDevice&, const NodeId&,
                             const std::vector<local_tone_mapping::LlfSample>&) {
     log.emplace_back("samples");
@@ -287,8 +284,8 @@ struct FakeToneOps {
   }
   static void ApplyAdjustedAndMix(FakeToneDevice&, const FrameSceneBinding&,
                                   const FrameSceneBinding&, const FrameSceneBinding&, int, int,
-                                  float, const GraphValueId*, std::uint32_t, std::uint32_t,
-                                  int, int, const Matrix3x3&) {
+                                  const NodeId&, float, const GraphValueId*, std::uint32_t,
+                                  std::uint32_t, int, int, const Matrix3x3&) {
     log.emplace_back("apply");
   }
   static void PersistCanonicalSource(FakeToneDevice&, int, const GraphValueId&,
@@ -363,8 +360,9 @@ TEST(LocalToneExecutor, ValidCanonicalLookupSamplesWithoutExtract) {
       nullptr);
   EXPECT_TRUE(result.sampled_canonical_reference);
   EXPECT_FALSE(result.rebuilt_reference);
-  ASSERT_EQ(FakeToneOps::log.size(), 1U);
-  EXPECT_EQ(FakeToneOps::log.front(), "sample");
+  ASSERT_EQ(FakeToneOps::log.size(), 2U);
+  EXPECT_EQ(FakeToneOps::log.front(), "samples");
+  EXPECT_EQ(FakeToneOps::log.back(), "sample");
 }
 
 }  // namespace

@@ -1,21 +1,12 @@
 //  Copyright 2026 Yurun Zi
 //  SPDX-License-Identifier: Apache-2.0
 
-// The kernel group local_tone (plan #1036, phase VK10): the kernels of
-// opencl/shader/local_tone.cl that the Local Laplacian stage of a Color Grade (Shadows,
-// Highlights) dispatches, and two kernels for the copies between a canonical R32F image and a
-// plane. The names, the bindings, and the push constant layouts are in
-// include/vulkan/vulkan_local_tone_kernels.hpp.
+// The Local Laplacian stage of a Color Grade (Shadows and Highlights).
+// See include/vulkan/vulkan_local_tone_kernels.hpp for bindings and layouts.
 //
-// The filter remaps the source around each sample gamma, and takes the Laplacian of each texel from
-// the two samples around its Gaussian value. Level 0 of a remap is a function of the source texel,
-// so no kernel stores it: local_tone_remap_down writes level 1 of all samples from the source, and
-// local_tone_collapse evaluates level 0.
-//
-// A plane is an R32F row-major range of the transient arena; a kernel reads it by its device
-// address. The layers of a level are one plane for each sample, one after the other. A scene image is a cached RGBA32F storage image or a scene-work member (an RGBA32F
-// row-major buffer): a kernel reads the buffer when its address is not 0, else the image of its
-// binding.
+// Each pyramid level stores one R32F plane per remap followed by the log intensity guide.
+// The guide sets the spatial weights and selects the two remaps for the Laplacian.
+// At level zero the source is the guide and the remaps are evaluated directly.
 
 #include "color/color_encoding_math.h"
 #include "pyramid.slangh"
@@ -98,7 +89,7 @@ struct CollapsePushConstants {
   float    sigma;
 };
 
-// ApplyPushConstants: 88 bytes.
+// ApplyPushConstants: 104 bytes.
 struct ApplyPushConstants {
   uint64_t working;     // float4 row-major (a scene-work member)
   uint64_t mix_source;  // float4 row-major, or 0: scene_image
@@ -112,6 +103,9 @@ struct ApplyPushConstants {
   int      apply_mix;        // 0: no mix; 1: the mix with the mix source
   int      has_mask;         // 1: the mix is multiplied by mask_image
   float    grade_mix;
+  int      sample_count;
+  uint64_t samples;
+  float    sigma;
   int      pad;
 };
 
@@ -135,8 +129,23 @@ static float LogIntensity(float4 acescc) {
   return CeAcesccEncode(max(Ap1Intensity(linear), 1.0e-6f));
 }
 
-// The OpenCL mix(a, b, t).
-static float4 Mix4(float4 a, float4 b, float t) { return a + (b - a) * t; }
+// The guide is in ACEScc. Keep the binomial filter for ordinary texture and
+// exclude samples across a silhouette, with a smooth transition in between.
+static float SameSideWeight(float difference) {
+  // A soft edge spans several taps. Attenuate their combined leakage early
+  // in the transition while leaving all differences through two stops intact.
+  float weight = 1.0f - smoothstep(2.0f * CE_ACESCC_CODE_PER_STOP,
+                                   3.5f * CE_ACESCC_CODE_PER_STOP, abs(difference));
+  weight *= weight;
+  weight *= weight;
+  return weight * weight;
+}
+
+static const float kMinSupport = 0.125f;
+
+static float4 BilinearWeights(float tx, float ty) {
+  return float4(1.0f - tx, tx, 1.0f - tx, tx) * float4(1.0f - ty, 1.0f - ty, ty, ty);
+}
 
 static float4 SceneReadRgbaAt(uint64_t buffer, int2 coord, int width, int height) {
   const int x = clamp(coord.x, 0, width - 1);
@@ -157,10 +166,20 @@ static float4 SceneReadRgbaBilinear(uint64_t buffer, int width, int height, floa
   const float tx = x - float(x0);
   const float ty = y - float(y0);
   const float4 a = SceneReadRgbaAt(buffer, int2(x0, y0), width, height);
+  if (tx == 0.0f && ty == 0.0f) {
+    return a;
+  }
   const float4 b = SceneReadRgbaAt(buffer, int2(x1, y0), width, height);
   const float4 c = SceneReadRgbaAt(buffer, int2(x0, y1), width, height);
   const float4 d = SceneReadRgbaAt(buffer, int2(x1, y1), width, height);
-  return Mix4(Mix4(a, b, tx), Mix4(c, d, tx), ty);
+  const float4 guide = float4(LogIntensity(a), LogIntensity(b), LogIntensity(c), LogIntensity(d));
+  const float center = ty < 0.5f ? (tx < 0.5f ? guide.x : guide.y)
+                                 : (tx < 0.5f ? guide.z : guide.w);
+  const float4 weights = BilinearWeights(tx, ty) *
+      float4(SameSideWeight(guide.x - center), SameSideWeight(guide.y - center),
+             SameSideWeight(guide.z - center), SameSideWeight(guide.w - center));
+  return (weights.x * a + weights.y * b + weights.z * c + weights.w * d) /
+         dot(weights, float4(1.0f));
 }
 
 // A sample record: gamma, target, beta (LlfSample).
@@ -187,7 +206,7 @@ static float SampleGamma(uint64_t samples, int sample) {
 // The lower sample of the pair around @p value; the first or the last pair for a value outside the
 // samples. The gammas have equal steps, so the step gives the pair within one, and the table
 // decides.
-static int SamplePair(uint64_t samples, int sample_count, float value) {
+static int SampleInterval(uint64_t samples, int sample_count, float value, out float t) {
   const int   last  = sample_count - 2;
   const float first = SampleGamma(samples, 0);
   const float range = SampleGamma(samples, sample_count - 1) - first;
@@ -197,6 +216,9 @@ static int SamplePair(uint64_t samples, int sample_count, float value) {
   } else if (pair < last && value >= SampleGamma(samples, pair + 1)) {
     ++pair;
   }
+  const float lo = SampleGamma(samples, pair);
+  const float hi = SampleGamma(samples, pair + 1);
+  t = saturate((value - lo) / max(hi - lo, 1.0e-6f));
   return pair;
 }
 
@@ -205,21 +227,35 @@ static float2 Transform(float matrix[6], float x, float y) {
                 matrix[3] * x + matrix[4] * y + matrix[5]);
 }
 
-static float Bilinear(uint64_t plane, int width, int height, float x, float y) {
-  x                     = min(max(x, 0.0f), float(width - 1));
-  y                     = min(max(y, 0.0f), float(height - 1));
-  const int   x0        = int(floor(x));
-  const int   y0        = int(floor(y));
-  const int   x1        = min(x0 + 1, width - 1);
-  const int   y1        = min(y0 + 1, height - 1);
-  const float tx        = x - float(x0);
-  const float ty        = y - float(y0);
-  float*      values    = FloatAt(plane);
-  const uint  row0      = uint(y0) * uint(width);
-  const uint  row1      = uint(y1) * uint(width);
-  const float a         = values[row0 + uint(x0)] + (values[row0 + uint(x1)] - values[row0 + uint(x0)]) * tx;
-  const float b         = values[row1 + uint(x0)] + (values[row1 + uint(x1)] - values[row1 + uint(x0)]) * tx;
-  return a + (b - a) * ty;
+// Interpolate the adjustment on the same side of the contour as the full-resolution pixel.
+static float SampleAdjustment(ApplyPushConstants push, float value, float x, float y) {
+  x = clamp(x, 0.0f, float(push.adjusted_width - 1));
+  y = clamp(y, 0.0f, float(push.adjusted_height - 1));
+  const int x0 = int(floor(x));
+  const int y0 = int(floor(y));
+  const int x1 = min(x0 + 1, push.adjusted_width - 1);
+  const int y1 = min(y0 + 1, push.adjusted_height - 1);
+  const uint4 indices = uint4(y0, y0, y1, y1) * uint(push.adjusted_width) + uint4(x0, x1, x0, x1);
+  const float4 spatial = BilinearWeights(x - float(x0), y - float(y0));
+  float sum = 0.0f;
+  float mass = 0.0f;
+  [unroll]
+  for (int i = 0; i < 4; ++i) {
+    const float reference = FloatAt(push.reference)[indices[i]];
+    const float weight = spatial[i] * SameSideWeight(reference - value);
+    sum += weight * (FloatAt(push.adjusted)[indices[i]] - reference);
+    mass += weight;
+  }
+  // A subpixel rail may be absent in the canonical plane. Give the missing support
+  // to the pixel's own level-zero LLF term, as in the pyramid expansion.
+  if (mass < kMinSupport) {
+    float t;
+    const int pair = SampleInterval(push.samples, push.sample_count, value, t);
+    const float lo = RemapSample(push.samples, pair, value, push.sigma);
+    const float hi = RemapSample(push.samples, pair + 1, value, push.sigma);
+    sum += (kMinSupport - mass) * (lo + (hi - lo) * t - value);
+  }
+  return sum / max(mass, kMinSupport);
 }
 
 // The log intensity of the bilinear read of the scene image, resized to the plane.
@@ -258,8 +294,7 @@ void local_tone_extract_reference_scene(uint3 id: SV_DispatchThreadID,
                                          source.x - 0.5f, source.y - 0.5f));
 }
 
-// One level down the Gaussian pyramid: the 5 x 5 binomial filter at the even source texels. The
-// Clarity of #1493 builds its pyramids with this kernel too.
+// Clarity uses the original 5 x 5 binomial filter at even source texels.
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void local_tone_pyr_down(uint3 id: SV_DispatchThreadID, uniform PyramidDownPushConstants push) {
@@ -272,8 +307,35 @@ void local_tone_pyr_down(uint3 id: SV_DispatchThreadID, uniform PyramidDownPushC
       PyramidDownAt(push.source, push.src_width, push.src_height, x, y);
 }
 
-// Level 1 of the remapped source for every sample: the 25 source texels are read once, then each
-// sample remaps and filters them.
+// All remapped layers use the weights of the unmodified guide. The center
+// contributes even when every other tap is on the opposite side of an edge.
+static float ReduceGuide(float* guide, int width, int height, int x, int y,
+                         out uint indices[25], out float texels[25], out float weights[25]) {
+  const float center = guide[uint(y * 2) * uint(width) + uint(x * 2)];
+  float mass = 0.0f;
+  float sum = 0.0f;
+  [unroll]
+  for (int ky = -2; ky <= 2; ++ky) {
+    const uint row = uint(clamp(y * 2 + ky, 0, height - 1)) * uint(width);
+    [unroll]
+    for (int kx = -2; kx <= 2; ++kx) {
+      const int tap = (ky + 2) * 5 + kx + 2;
+      indices[tap] = row + uint(clamp(x * 2 + kx, 0, width - 1));
+      texels[tap]  = guide[indices[tap]];
+      weights[tap] = PyramidWeight(kx) * PyramidWeight(ky) * SameSideWeight(texels[tap] - center);
+      mass += weights[tap];
+      sum += weights[tap] * texels[tap];
+    }
+  }
+  const float norm = 1.0f / mass;
+  [unroll]
+  for (int tap = 0; tap < 25; ++tap) {
+    weights[tap] *= norm;
+  }
+  return sum * norm;
+}
+
+// Remap and reduce directly from level zero.
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void local_tone_remap_down(uint3 id: SV_DispatchThreadID, uniform RemapDownPushConstants push) {
@@ -282,26 +344,23 @@ void local_tone_remap_down(uint3 id: SV_DispatchThreadID, uniform RemapDownPushC
   if (x >= push.dst_width || y >= push.dst_height) {
     return;
   }
+  uint indices[25];
   float texels[25];
   float weights[25];
-  for (int ky = -2; ky <= 2; ++ky) {
-    for (int kx = -2; kx <= 2; ++kx) {
-      const int tap = (ky + 2) * 5 + kx + 2;
-      texels[tap] =
-          PyramidPlaneRead(push.source, x * 2 + kx, y * 2 + ky, push.src_width, push.src_height);
-      weights[tap] = PyramidWeight(kx) * PyramidWeight(ky);
-    }
-  }
+  const float guide = ReduceGuide(FloatAt(push.source), push.src_width, push.src_height,
+                                  x, y, indices, texels, weights);
   float*     samples     = FloatAt(push.samples);
   float*     output      = FloatAt(push.output);
   const uint index       = uint(y) * uint(push.dst_width) + uint(x);
   const uint layer_count = uint(push.dst_width) * uint(push.dst_height);
+  output[uint(push.sample_count) * layer_count + index] = guide;
   for (int sample = 0; sample < push.sample_count; ++sample) {
     const uint  first  = uint(sample) * kSampleFloats;
     const float gamma  = samples[first];
     const float target = samples[first + 1u];
     const float beta   = samples[first + 2u];
     float       sum    = 0.0f;
+    [unroll]
     for (int tap = 0; tap < 25; ++tap) {
       sum += weights[tap] * RemapValue(texels[tap], gamma, target, beta, push.sigma);
     }
@@ -309,30 +368,47 @@ void local_tone_remap_down(uint3 id: SV_DispatchThreadID, uniform RemapDownPushC
   }
 }
 
-// One level down the Gaussian pyramid of every sample; z is the sample.
+// Reduce all samples using one set of weights per output texel.
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void local_tone_layers_down(uint3 id: SV_DispatchThreadID, uniform LayersDownPushConstants push) {
   const int x = int(id.x);
   const int y = int(id.y);
-  if (x >= push.dst_width || y >= push.dst_height || int(id.z) >= push.sample_count) {
+  if (x >= push.dst_width || y >= push.dst_height) {
     return;
   }
-  const uint     source_texels = id.z * uint(push.src_width) * uint(push.src_height);
-  const uint     output_texels = id.z * uint(push.dst_width) * uint(push.dst_height);
-  const uint64_t source        = push.source + uint64_t(source_texels) * 4u;
-  FloatAt(push.output)[output_texels + uint(y) * uint(push.dst_width) + uint(x)] =
-      PyramidDownAt(source, push.src_width, push.src_height, x, y);
+  const uint src_size = uint(push.src_width) * uint(push.src_height);
+  const uint dst_size = uint(push.dst_width) * uint(push.dst_height);
+  const uint index = uint(y) * uint(push.dst_width) + uint(x);
+  float* source = FloatAt(push.source);
+  float* output = FloatAt(push.output);
+  uint indices[25];
+  float texels[25];
+  float weights[25];
+  output[uint(push.sample_count) * dst_size + index] =
+      ReduceGuide(source + uint(push.sample_count) * src_size, push.src_width, push.src_height,
+                  x, y, indices, texels, weights);
+  for (int sample = 0; sample < push.sample_count; ++sample) {
+    float sum = 0.0f;
+    [unroll]
+    for (int tap = 0; tap < 25; ++tap) {
+      sum += weights[tap] * source[uint(sample) * src_size + indices[tap]];
+    }
+    output[uint(sample) * dst_size + index] = sum;
+  }
 }
 
 // The expand of the coarser result minus the coarser layers of the pair at @p t: the two samples
 // and the result are read at the same texels, so one filter gives the sum of the three expands.
-static float ExpandResultMinusLayers(CollapsePushConstants push, int pair, float t, int x, int y) {
+static float ExpandResultMinusLayers(CollapsePushConstants push, int pair, float t, int x, int y,
+                                     float value) {
   float*     result = FloatAt(push.coarse_result);
   float*     layers = FloatAt(push.coarse_layers);
   const uint texels = uint(push.coarse_width) * uint(push.coarse_height);
   const uint lo     = uint(pair) * texels;
   const uint hi     = lo + texels;
+  const uint guide  = uint(push.sample_count) * texels;
+  float      mass   = 0.0f;
   float      sum    = 0.0f;
   for (int ky = -2; ky <= 2; ++ky) {
     const int sample_y = y - ky;
@@ -349,10 +425,14 @@ static float ExpandResultMinusLayers(CollapsePushConstants push, int pair, float
       const uint  index = row + uint(min(max(sample_x >> 1, 0), push.coarse_width - 1));
       const float a     = layers[lo + index];
       const float b     = layers[hi + index];
-      sum += 4.0f * PyramidWeight(kx) * PyramidWeight(ky) * (result[index] - (a + (b - a) * t));
+      const float weight = 4.0f * PyramidWeight(kx) * PyramidWeight(ky) *
+                           SameSideWeight(layers[guide + index] - value);
+      sum += weight * (result[index] - (a + (b - a) * t));
+      mass += weight;
     }
   }
-  return sum;
+  // Fade the coarse correction when very little same-side support remains.
+  return sum / max(mass, kMinSupport);
 }
 
 // One level of the result: the Laplacian of the two samples around the source value, interpolated
@@ -368,11 +448,8 @@ void local_tone_collapse(uint3 id: SV_DispatchThreadID, uniform CollapsePushCons
   }
   const uint  index    = uint(y) * uint(push.width) + uint(x);
   const float value    = FloatAt(push.source)[index];
-  const int   pair     = SamplePair(push.samples, push.sample_count, value);
-  const float gamma_lo = SampleGamma(push.samples, pair);
-  const float gamma_hi = SampleGamma(push.samples, pair + 1);
-  const float t =
-      min(max((value - gamma_lo) / max(gamma_hi - gamma_lo, 1.0e-6f), 0.0f), 1.0f);
+  float t;
+  const int pair = SampleInterval(push.samples, push.sample_count, value, t);
   float lo;
   float hi;
   if (push.layers != 0u) {
@@ -385,33 +462,21 @@ void local_tone_collapse(uint3 id: SV_DispatchThreadID, uniform CollapsePushCons
   }
   float result = lo + (hi - lo) * t;
   if (push.coarse_result != 0u) {
-    result += ExpandResultMinusLayers(push, pair, t, x, y);
+    result += ExpandResultMinusLayers(push, pair, t, x, y, value);
   }
   FloatAt(push.output)[index] = result;
 }
 
-// The tone of the working texel by the ratio of the adjusted and the reference log intensity,
-// the gamut scale toward the target intensity, then the optional (masked) mix with the mix source.
-[shader("compute")]
-[numthreads(16, 16, 1)]
-void local_tone_apply_scene(uint3 id: SV_DispatchThreadID, uniform ApplyPushConstants push) {
-  const int x = int(id.x);
-  const int y = int(id.y);
-  if (x >= push.width || y >= push.height) {
-    return;
+static float4 ApplyAdjustment(float4 pixel, float source_l, float adjustment) {
+  // In the log segment the linear ratio is an addition in ACEScc. Retain the
+  // original linear math for the toe, negative channels and ratios above 32.
+  const float lowest = min(pixel.x, min(pixel.y, pixel.z));
+  if (lowest + min(adjustment, 0.0f) > CE_ACESCC_DENORM_THRESHOLD &&
+      adjustment <= 5.0f * CE_ACESCC_CODE_PER_STOP) {
+    return float4(pixel.xyz + adjustment, pixel.w);
   }
-  const float2 uv = Transform(push.render_to_uv, float(x) + 0.5f, float(y) + 0.5f);
-  const float  ax = uv.x * float(push.adjusted_width) - 0.5f;
-  const float  ay = uv.y * float(push.adjusted_height) - 0.5f;
-  const float  reference_l =
-      Bilinear(push.reference, push.adjusted_width, push.adjusted_height, ax, ay);
-  const float adjusted_l =
-      Bilinear(push.adjusted, push.adjusted_width, push.adjusted_height, ax, ay);
-  const uint   index            = uint(y) * uint(push.width) + uint(x);
-  const float4 pixel            = Float4At(push.working)[index];
-  const float  source_l         = LogIntensity(pixel);
   const float  source_intensity = max(CeAcesccDecode(source_l), 1.0e-5f);
-  const float  target_intensity = CeAcesccDecode(source_l + adjusted_l - reference_l);
+  const float  target_intensity = CeAcesccDecode(source_l + adjustment);
   const float  ratio            = min(max(target_intensity / source_intensity, 0.0f), 32.0f);
   float        r                = CeAcesccDecode(pixel.x) * ratio;
   float        g                = CeAcesccDecode(pixel.y) * ratio;
@@ -431,7 +496,27 @@ void local_tone_apply_scene(uint3 id: SV_DispatchThreadID, uniform ApplyPushCons
   r           = target_intensity + (r - target_intensity) * gamut_scale;
   g           = target_intensity + (g - target_intensity) * gamut_scale;
   b           = target_intensity + (b - target_intensity) * gamut_scale;
-  float4 tone = float4(CeAcesccEncode(r), CeAcesccEncode(g), CeAcesccEncode(b), pixel.w);
+  return float4(CeAcesccEncode(r), CeAcesccEncode(g), CeAcesccEncode(b), pixel.w);
+}
+
+// The tone of the working texel by the ratio of the adjusted and the reference log intensity,
+// the gamut scale toward the target intensity, then the optional (masked) mix with the mix source.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void local_tone_apply_scene(uint3 id: SV_DispatchThreadID, uniform ApplyPushConstants push) {
+  const int x = int(id.x);
+  const int y = int(id.y);
+  if (x >= push.width || y >= push.height) {
+    return;
+  }
+  const float2 uv = Transform(push.render_to_uv, float(x) + 0.5f, float(y) + 0.5f);
+  const float  ax = uv.x * float(push.adjusted_width) - 0.5f;
+  const float  ay = uv.y * float(push.adjusted_height) - 0.5f;
+  const uint   index      = uint(y) * uint(push.width) + uint(x);
+  const float4 pixel      = Float4At(push.working)[index];
+  const float  source_l   = LogIntensity(pixel);
+  const float  adjustment = SampleAdjustment(push, source_l, ax, ay);
+  float4 tone = ApplyAdjustment(pixel, source_l, adjustment);
   if (push.apply_mix != 0) {
     const float4 original = SceneReadRgbaAt(push.mix_source, int2(x, y), push.width, push.height);
     float        mix      = push.grade_mix;

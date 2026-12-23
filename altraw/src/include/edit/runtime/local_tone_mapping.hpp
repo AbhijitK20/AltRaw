@@ -295,8 +295,8 @@ inline auto SampleCount(float sigma_r) -> int {
 }
 
 /**
- * @brief Peak transient bytes: the source pyramid, level 0 of the result, and one plane for each
- *        sample at each level above 0.
+ * @brief Source and result at level zero. Each higher level holds the guide,
+ *        the remapped samples and the result.
  */
 inline auto EstimateLlfTransientBytes(int width, int height, std::size_t alignment) -> std::size_t {
   const auto        dims   = ComputeMaskDimensions(width, height, kReferenceMaskMaxLongEdge);
@@ -304,7 +304,7 @@ inline auto EstimateLlfTransientBytes(int width, int height, std::size_t alignme
       static_cast<std::size_t>(dims.width) * static_cast<std::size_t>(dims.height) * sizeof(float),
       alignment);
   const std::size_t pyramid = EstimatePyramidBytes(width, height, kPyramidRadius, alignment);
-  return pyramid + level0 +
+  return 2 * pyramid +
          static_cast<std::size_t>(SampleCount(SigmaR(0.0f, 0.0f))) * (pyramid - level0);
 }
 

@@ -25,11 +25,11 @@ namespace altraw::vulkan::local_tone_kernels {
 inline constexpr std::string_view kExtract          = "local_tone_extract_scene";
 /// The log intensity of the canonical plane through the reference-to-render transform.
 inline constexpr std::string_view kExtractReference = "local_tone_extract_reference_scene";
-/// One level down the Gaussian pyramid of a plane.
+/// The binomial reduction used by Clarity.
 inline constexpr std::string_view kPyramidDown      = "local_tone_pyr_down";
-/// Level 1 of the remapped source for every sample.
+/// Level 1 of all remapped samples and their guide.
 inline constexpr std::string_view kRemapDown        = "local_tone_remap_down";
-/// One level down the Gaussian pyramid of every sample.
+/// Reduce the sample layers and their guide with the same spatial weights.
 inline constexpr std::string_view kLayersDown       = "local_tone_layers_down";
 /// One level of the result: the selected Laplacian plus the expand of the coarser result.
 inline constexpr std::string_view kCollapse         = "local_tone_collapse";
@@ -92,7 +92,7 @@ inline constexpr uint32_t kSampleFloats = 3;
 /// Push constants of `local_tone_remap_down` (scalar layout).
 struct RemapDownPushConstants {
   VkDeviceAddress source       = 0;  ///< R32F plane, level 0
-  VkDeviceAddress output       = 0;  ///< One R32F plane of level 1 for each sample
+  VkDeviceAddress output       = 0;  ///< Level 1 sample planes followed by their guide
   VkDeviceAddress samples      = 0;  ///< kSampleFloats floats for each sample
   int32_t         src_width    = 0;
   int32_t         src_height   = 0;
@@ -105,8 +105,8 @@ static_assert(sizeof(RemapDownPushConstants) == 48);
 
 /// Push constants of `local_tone_layers_down` (scalar layout).
 struct LayersDownPushConstants {
-  VkDeviceAddress source       = 0;  ///< One R32F plane of the finer level for each sample
-  VkDeviceAddress output       = 0;  ///< One R32F plane of the coarser level for each sample
+  VkDeviceAddress source       = 0;  ///< Finer sample planes followed by their guide
+  VkDeviceAddress output       = 0;  ///< Coarser sample planes followed by their guide
   int32_t         src_width    = 0;
   int32_t         src_height   = 0;
   int32_t         dst_width    = 0;
@@ -118,11 +118,11 @@ static_assert(sizeof(LayersDownPushConstants) == 40);
 
 /// Push constants of `local_tone_collapse` (scalar layout).
 struct CollapsePushConstants {
-  VkDeviceAddress source        = 0;  ///< R32F plane, the Gaussian level of the source
+  VkDeviceAddress source        = 0;  ///< Log intensity at level zero or the guide at higher levels
   VkDeviceAddress layers        = 0;  ///< The layers of the level, or 0 at level 0
   VkDeviceAddress coarse_layers = 0;  ///< The layers of the coarser level, or 0 at the top level
   VkDeviceAddress coarse_result = 0;  ///< The result of the coarser level, or 0 at the top level
-  VkDeviceAddress output        = 0;  ///< R32F plane; can be the source plane
+  VkDeviceAddress output        = 0;  ///< R32F result plane
   VkDeviceAddress samples       = 0;  ///< kSampleFloats floats for each sample
   int32_t         width         = 0;
   int32_t         height        = 0;
@@ -147,9 +147,12 @@ struct ApplyPushConstants {
   int32_t         apply_mix       = 0;
   int32_t         has_mask        = 0;
   float           grade_mix       = 1.0F;
+  int32_t         sample_count    = 0;
+  VkDeviceAddress samples         = 0;
+  float           sigma           = 0.0F;
   int32_t         pad             = 0;
 };
-static_assert(sizeof(ApplyPushConstants) == 88);
+static_assert(sizeof(ApplyPushConstants) == 104);
 
 /// Push constants of the two copies (scalar layout).
 struct PlanePushConstants {
