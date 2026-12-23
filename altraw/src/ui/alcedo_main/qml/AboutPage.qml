@@ -32,6 +32,13 @@ ColumnLayout {
     // README.md "Acknowledgments": one entry per subject. `detail` is shown in parentheses after
     // the link name.
     readonly property var acknowledgements: [
+        { subject: qsTr("Community contributions"), links: [
+            { name: "ClearSights #1236", url: "https://github.com/zidage/AltRaw/pull/1236" },
+            { name: "ClearSights #798", url: "https://github.com/zidage/AltRaw/pull/798" },
+            { name: "steveyang137 #87", url: "https://github.com/zidage/AltRaw/pull/87" } ] },
+        { subject: qsTr("Screenshot photos"), links: [
+            { name: "pixls.us Play Raw", detail: "CC BY-SA 4.0",
+              url: "https://discuss.pixls.us/c/processing/playraw/" } ] },
         { subject: qsTr("Film simulation LUTs"), links: [
             { name: "JanLohse/spectral_film_lut", url: "https://github.com/JanLohse/spectral_film_lut" },
             { name: "andreavolpato/spektrafilm", url: "https://github.com/andreavolpato/spektrafilm" } ] },
