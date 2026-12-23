@@ -60,6 +60,7 @@
 #include "ui/alcedo_main/album_backend/export_queue.hpp"
 #include "ui/alcedo_main/album_backend/import_export.hpp"
 #include "ui/alcedo_main/album_backend/library_module.hpp"
+#include "ui/alcedo_main/album_backend/library_selection.hpp"
 #include "ui/alcedo_main/album_backend/project_handler.hpp"
 #include "ui/alcedo_main/album_backend/project_module.hpp"
 #include "ui/alcedo_main/album_backend/search_controller.hpp"
@@ -251,6 +252,65 @@ TEST_F(EditorWorkspaceSwitchQmlTest, ExportKeepsTheViewportAndLibraryQueueUntilE
   EXPECT_EQ(session->image_id(), image);
   EXPECT_TRUE(session->can_edit());
   EXPECT_EQ(queue->Targets(), queued);
+
+  // The second photo is already queued. The unrelated entry must survive both runs.
+  const auto batch_folder = PathToQString(temp_dir_ / "selection");
+  ASSERT_TRUE(QDir().mkpath(batch_folder));
+  handler->SaveExportFolder(batch_folder);
+  queue->AddTargets(
+      {QVariantMap{{"elementId", 90001}, {"imageId", 90002}, {"fileName", "unselected.dng"}}});
+  const auto before = queue->Targets();
+  ASSERT_EQ(before.size(), 2);
+  auto* selection = host.library()->selection();
+  selection->Replace(QVariantList{photo, host.library()->model().getItemAt(1)});
+  const auto label = QCoreApplication::translate("EditorWorkspace", "Export %1 Files").arg(2);
+  EXPECT_EQ(action->property("text").toString(), label);
+  ASSERT_TRUE(QMetaObject::invokeMethod(action, "clicked"));
+  EXPECT_EQ(action->property("text").toString(), label);
+  EXPECT_EQ(queue->Targets(), before);
+  back = action->parentItem()->findChild<QQuickItem*>("editorExportBack");
+  ASSERT_NE(back, nullptr);
+  ASSERT_TRUE(QMetaObject::invokeMethod(back, "clicked"));
+  EXPECT_EQ(queue->Targets(), before);
+
+  for (const bool cancel : {true, false}) {
+    finished.clear();
+    const auto previous_run = handler->ExportRunId();
+    ASSERT_TRUE(QMetaObject::invokeMethod(action, "clicked"));
+    ASSERT_TRUE(action->isEnabled());
+    ASSERT_TRUE(QMetaObject::invokeMethod(action, "clicked"));
+    ASSERT_TRUE(WaitUntil([&] { return handler->EditorExportActive(); }, 60000))
+        << handler->ExportStatus().toStdString() << AppQmlWarnings(*loaded).toStdString();
+    EXPECT_EQ(handler->ExportRunId(), previous_run + 1);
+    EXPECT_EQ(handler->ExportTotal(), 2);
+    EXPECT_EQ(queue->Targets().size(), 3);
+    if (cancel) {
+      back = action->parentItem()->findChild<QQuickItem*>("editorExportBack");
+      ASSERT_NE(back, nullptr);
+      ASSERT_TRUE(QMetaObject::invokeMethod(back, "clicked"));
+    }
+    ASSERT_TRUE(WaitUntil(
+        [&] { return !finished.empty() && stack->isEnabled() && !handler->EditorRestorePending(); },
+        120000))
+        << handler->ExportStatus().toStdString() << AppQmlWarnings(*loaded).toStdString();
+    EXPECT_EQ(handler->ExportFailed(), 0) << handler->ExportErrorSummary().toStdString();
+    EXPECT_EQ(handler->ExportSucceeded(), cancel ? 0 : 2);
+    EXPECT_EQ(handler->ExportSkipped(), cancel ? 2 : 0);
+    EXPECT_EQ(QDir(batch_folder).entryList(QDir::Files).size(), cancel ? 0 : 2);
+    EXPECT_EQ(restores.load(), cancel ? 2 : 3);
+    EXPECT_EQ(session->presentation_frame_sink(), sink);
+    EXPECT_TRUE(session->can_edit());
+    if (cancel) {
+      EXPECT_EQ(queue->Targets().size(), 3);
+      const auto statuses = handler->ExportItemStatuses();
+      ASSERT_EQ(statuses.size(), 2);
+      for (const auto& status : statuses) EXPECT_EQ(status.toString(), "queued");
+    }
+  }
+  EXPECT_EQ(queue->Targets(), QVariantList{before.back()});
+  selection->Clear();
+  EXPECT_EQ(action->property("text").toString(),
+            QCoreApplication::translate("EditorWorkspace", "Export…"));
   for (const auto& warning : loaded->qml_warnings) {
     const auto file = warning.url().fileName();
     EXPECT_FALSE(file == "EditorWorkspace.qml" || file == "ExportInspectorPanel.qml" ||

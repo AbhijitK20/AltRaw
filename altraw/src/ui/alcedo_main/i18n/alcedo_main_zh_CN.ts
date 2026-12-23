@@ -2457,6 +2457,10 @@ AltRaw 改用 %2。</translation>
         <source>Export cancelled.</source>
         <translation>已取消导出。</translation>
     </message>
+    <message>
+        <source>Export cancelled. Written %1 of %2 image(s).</source>
+        <translation>已取消导出。已写入 %1 张，共 %2 张。</translation>
+    </message>
 </context>
 <context>
     <name>AgentSessionCard</name>
@@ -6880,6 +6884,10 @@ Refresh the library afterwards; they are listed under the User category. Import 
     <message>
         <source>Export 1 File</source>
         <translation>导出 1 个文件</translation>
+    </message>
+    <message>
+        <source>Export %1 Files</source>
+        <translation>导出 %1 个文件</translation>
     </message>
 </context>
 <context>

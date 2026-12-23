@@ -141,7 +141,7 @@ Item {
             if (root.host) {
                 if (appModules.importExport.exportRunIsEditor && failed > 0)
                     root.host.showSnackbar(appModules.importExport.exportErrorSummary || appModules.importExport.exportStatus)
-                else if (appModules.importExport.exportRunIsEditor && succeeded === 0 && skipped > 0)
+                else if (appModules.importExport.exportRunIsEditor && skipped > 0)
                     root.host.showSnackbar(appModules.importExport.exportStatus)
                 else
                     root.host.showSnackbar(qsTr("Exported %1 image(s).").arg(succeeded))

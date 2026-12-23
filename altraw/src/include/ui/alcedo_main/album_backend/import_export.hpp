@@ -175,7 +175,7 @@ class ImportExportHandler final : public QObject {
       int ultraHdrMaxLengthSide, const QString& sdrFormatName, int sdrQuality, int sdrBitDepth,
       int sdrPngCompressionLevel, const QString& sdrTiffCompression, int ultraHdrQuality,
       bool ultraHdrDitherEnabled, const QVariantMap& recipeOptions,
-      const QVariantList& targetEntries, bool editorPhoto = false);
+      const QVariantList& targetEntries, bool fromEditor = false);
   /**
    * @brief The export run of an Edit in Photoshop handoff (edit_in_photoshop_handoff_plan.md, HO1).
    *
@@ -199,7 +199,7 @@ class ImportExportHandler final : public QObject {
   [[nodiscard]] bool ExportRunIsHandoff() const {
     return export_run_kind_ == ExportRunKind::Handoff;
   }
-  [[nodiscard]] bool ExportRunIsEditor() const { return export_run_kind_ == ExportRunKind::Editor; }
+  [[nodiscard]] bool        ExportRunIsEditor() const { return IsEditorRun(export_run_kind_); }
   [[nodiscard]] bool EditorExportActive() const { return export_inflight_ && ExportRunIsEditor(); }
   [[nodiscard]] bool EditorRestorePending() const { return editor_restore_pending_; }
   [[nodiscard]] auto EditorRestoreError() const -> QString { return editor_restore_error_; }
@@ -323,6 +323,7 @@ class ImportExportHandler final : public QObject {
  signals:
   void ImportStateChanged();
   void importStateChanged();
+  void EditorSelectionQueued(const QVariantList& items);
   void ExportStateChanged();
   void exportStateChanged();
   /// Emitted once when an export run ends (exportInFlight becomes false), after the final
@@ -341,9 +342,14 @@ class ImportExportHandler final : public QObject {
 
  private:
   enum class ImportPhaseState { Idle, Preparing, Reading, Finalizing };
-  /// The kind of an export run. A handoff run leaves the Export Queue state (ExportRunId,
-  /// exportItemStatuses, exportItemErrors) as the last export left it.
-  enum class ExportRunKind { Export, Handoff, Editor };
+  // Both editor actions restore the viewport. Only a selection joins the Library queue.
+  enum class ExportRunKind { Export, Handoff, Editor, EditorSelection };
+  static bool IsEditorRun(ExportRunKind kind) {
+    return kind == ExportRunKind::Editor || kind == ExportRunKind::EditorSelection;
+  }
+  static bool UsesExportQueue(ExportRunKind kind) {
+    return kind == ExportRunKind::Export || kind == ExportRunKind::EditorSelection;
+  }
 
   /// Result of writing a finished import to the project on finalize_thread_.
   struct ImportFinalizeOutcome {

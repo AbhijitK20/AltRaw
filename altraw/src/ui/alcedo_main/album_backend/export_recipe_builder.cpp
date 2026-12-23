@@ -598,7 +598,7 @@ void ExportRecipeBuilder::SaveLastUsedOptions(const ExportRecipeOptions& options
 }
 
 auto ExportRecipeBuilder::Start(const ExportRecipeOptions& options, const QVariantList& targets,
-                                bool editor_photo) -> std::optional<ExportRecipeError> {
+                                bool from_editor) -> std::optional<ExportRecipeError> {
   if (auto error = Validate(options)) {
     return error;
   }
@@ -615,7 +615,7 @@ auto ExportRecipeBuilder::Start(const ExportRecipeOptions& options, const QVaria
       OutputFolder(options), resize_enabled, long_edge,
       static_cast<int>(options.ultra_hdr_long_edge), options.format, options.quality,
       options.bit_depth, options.png_level, options.tiff_compression, options.ultra_hdr_quality,
-      options.ultra_hdr_dither, HandlerRecipeOptions(options), targets, editor_photo);
+      options.ultra_hdr_dither, HandlerRecipeOptions(options), targets, from_editor);
   if (import_export_->export_inflight()) {
     return std::nullopt;
   }
@@ -796,19 +796,18 @@ void ExportRecipeBuilder::SetInteractionPolicy(InteractionPolicyController* inte
   interaction_policy_ = interaction_policy;
 }
 
-auto ExportRecipeBuilder::StartEditorExport(const QVariantMap& options, uint elementId,
-                                            uint imageId) -> QVariantMap {
+auto ExportRecipeBuilder::StartEditorExport(const QVariantMap& options, const QVariantList& targets)
+    -> QVariantMap {
   if (const QString refusal = UserStateChangeRefusal(interaction_policy_); !refusal.isEmpty()) {
     return ErrorMap(ExportRecipeError{QString(), refusal}, QStringLiteral("started"));
   }
-  if (!elementId || !imageId || !import_export_ || import_export_->ExportInFlight() ||
+  if (targets.isEmpty() || !import_export_ || import_export_->ExportInFlight() ||
       import_export_->EditorRestorePending()) {
     return ErrorMap(
         ExportRecipeError{QStringLiteral("export"), tr("Cannot export this photo now.")},
         QStringLiteral("started"));
   }
-  const QVariantMap photo{{"elementId", elementId}, {"imageId", imageId}};
-  return ErrorMap(Start(FromVariantMap(options), {photo}, true), QStringLiteral("started"));
+  return ErrorMap(Start(FromVariantMap(options), targets, true), QStringLiteral("started"));
 }
 
 auto ExportRecipeBuilder::StartExport(const QVariantMap& options, const QVariantList& targets)

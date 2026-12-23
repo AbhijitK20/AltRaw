@@ -210,8 +210,9 @@ void EditorSliderToDisplayFixtureTest::CheckEditorExport(bool denoise) {
     renderer->ResetStats();
     const auto runs  = model->Stats().denoise_runs;
     const auto start = std::chrono::steady_clock::now();
-    const auto run =
-        recipe->StartEditorExport(options, session()->element_id(), session()->image_id());
+    const auto run   = recipe->StartEditorExport(
+        options,
+        {QVariantMap{{"elementId", session()->element_id()}, {"imageId", session()->image_id()}}});
     ASSERT_TRUE(run.value("started").toBool()) << run.value("message").toString().toStdString();
     ASSERT_TRUE(handler->EditorRestorePending());
     if (cancel) handler->CancelEditorExport();

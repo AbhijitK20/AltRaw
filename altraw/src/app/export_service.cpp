@@ -205,7 +205,13 @@ auto ExportService::RunExportRenderTask(const QueuedExport&          queued,
                                         const std::function<void()>& downloaded) -> ExportResult {
   const auto&  task = queued.task_;
   ExportResult result;
-  const auto   missing_photo = [&result, &task]() {
+  const auto   cancelled = [&task] { return task.cancel_requested_ && task.cancel_requested_(); };
+  // A waiting file can be cancelled before it needs any source I/O or GPU work.
+  if (cancelled()) {
+    result.failed_stage_ = "cancelled";
+    return result;
+  }
+  const auto missing_photo = [&result, &task]() {
     result.source_missing_ = true;
     result.failed_stage_   = "load-source";
     result.message_        = "ExportService: the photo " + std::to_string(task.sleeve_id_) +
@@ -319,7 +325,6 @@ auto ExportService::RunExportRenderTask(const QueuedExport&          queued,
     if (downloaded) {
       downloaded();
     }
-    const auto cancelled = [&task] { return task.cancel_requested_ && task.cancel_requested_(); };
     if (cancelled()) {
       result.failed_stage_ = "cancelled";
       return result;
@@ -468,7 +473,7 @@ void ExportService::ExportAll(
 
       if (export_ok) {
         succeeded->fetch_add(1, std::memory_order_acq_rel);
-      } else {
+      } else if (failed_stage != "cancelled") {
         failed->fetch_add(1, std::memory_order_acq_rel);
       }
 

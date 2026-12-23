@@ -1385,6 +1385,7 @@ Item {
                         active: false
                         sourceComponent: ExportInspectorPanel {
                             editorSession: root.editorSession
+                            selectionState: root.host.selectionState
                             onBackRequested: root.closeExport()
                             onMessageRequested: message => root.host.showSnackbar(message)
                         }
@@ -1410,12 +1411,14 @@ Item {
                              && !root.editorSession.persistInFlight && !root.editorSession.closeInFlight
                              && !appModules.importExport.exportInFlight && !root.exportingPhoto
                              && (!root.exportOpen || (page && page.settingsValid && !page.photoBusy))
-                    text: !page ? qsTr("Export…")
-                          : page.preparingPhoto ? qsTr("Preparing export…")
-                          : page.cancelling && page.runningPhoto ? qsTr("Cancelling…")
-                          : page.runningPhoto ? qsTr("Exporting…")
-                          : page.restoringPhoto ? qsTr("Restoring editing…")
-                          : qsTr("Export 1 File")
+                    readonly property int fileCount: page ? page.editorSelection.length
+                                                           : root.host.selectedCount
+                    text: page && page.preparingPhoto ? qsTr("Preparing export…")
+                          : page && page.cancelling && page.runningPhoto ? qsTr("Cancelling…")
+                          : page && page.runningPhoto ? qsTr("Exporting…")
+                          : page && page.restoringPhoto ? qsTr("Restoring editing…")
+                          : fileCount > 1 ? qsTr("Export %1 Files").arg(fileCount)
+                          : page ? qsTr("Export 1 File") : qsTr("Export…")
                     background: Rectangle {
                         radius: exportAction.buttonRadius
                         color: root.exportOpen

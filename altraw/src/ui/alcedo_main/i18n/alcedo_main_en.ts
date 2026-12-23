@@ -1609,6 +1609,10 @@ AltRaw uses %2 instead.</translation>
         <source>Export cancelled.</source>
         <translation>Export cancelled.</translation>
     </message>
+    <message>
+        <source>Export cancelled. Written %1 of %2 image(s).</source>
+        <translation>Export cancelled. Written %1 of %2 image(s).</translation>
+    </message>
 </context>
 <context>
     <name>AgentSessionCard</name>
@@ -4332,6 +4336,10 @@ Original source files on disk will be kept.</source>
     <message>
         <source>Export 1 File</source>
         <translation>Export 1 File</translation>
+    </message>
+    <message>
+        <source>Export %1 Files</source>
+        <translation>Export %1 Files</translation>
     </message>
 </context>
 <context>
